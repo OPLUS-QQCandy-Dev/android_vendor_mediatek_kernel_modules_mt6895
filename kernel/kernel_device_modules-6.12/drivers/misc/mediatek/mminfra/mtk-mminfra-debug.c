@@ -166,40 +166,43 @@ u32 voter_cnt[32] = {0};
 static void mminfra_gals_dump(void);
 #endif
 
-static bool mminfra_check_scmi_status(void)
+static int mminfra_check_scmi_status(void)
 {
-	if (!mm_no_scmi) {
-		if (tinfo)
-			return true;
+	struct scmi_tinysys_info_st *info;
+	u32 id;
+	int ret;
 
-		tinfo = get_scmi_tinysys_info();
+	if (mm_no_scmi)
+		return -EOPNOTSUPP;
+	if (tinfo)
+		return 0;
 
-		if (IS_ERR_OR_NULL(tinfo)) {
-			pr_notice("%s: tinfo is wrong!!\n", __func__);
-			tinfo = NULL;
-			return false;
-		}
-
-		if (IS_ERR_OR_NULL(tinfo->ph)) {
-			pr_notice("%s: tinfo->ph is wrong!!\n", __func__);
-			tinfo = NULL;
-			return false;
-		}
-
-		of_property_read_u32(tinfo->sdev->dev.of_node, "scmi-mminfra", &feature_id);
-		pr_notice("%s: get scmi_smi succeed id=%d!!\n", __func__, feature_id);
-		return true;
+	info = get_scmi_tinysys_info();
+	if (IS_ERR_OR_NULL(info) || IS_ERR_OR_NULL(info->ph) ||
+	    IS_ERR_OR_NULL(info->sdev)) {
+		pr_notice("%s: SCMI not ready\n", __func__);
+		return -EAGAIN;
 	}
-	pr_notice("%s: not support mminfra scmi\n", __func__);
-	return false;
+
+	ret = of_property_read_u32(info->sdev->dev.of_node, "scmi-mminfra", &id);
+	if (ret) {
+		pr_notice("%s: scmi-mminfra DT error=%d\n", __func__, ret);
+		return ret;
+	}
+
+	feature_id = id;
+	tinfo = info;
+	pr_notice("%s: get scmi_smi succeed id=%d!!\n", __func__, feature_id);
+	return 0;
 }
 
-static void do_mminfra_bkrs(bool is_restore)
+static int do_mminfra_bkrs(bool is_restore)
 {
 	int err;
 	u64 start_ts, start_osts, end_ts, end_osts;
 
-	if (mminfra_check_scmi_status()) {
+	err = mminfra_check_scmi_status();
+	if (!err) {
 		start_ts = sched_clock();
 		start_osts = __arch_counter_get_cntvct();
 
@@ -218,6 +221,7 @@ static void do_mminfra_bkrs(bool is_restore)
 			}
 		}
 	}
+	return err;
 }
 
 static void mminfra_clk_set(bool is_enable)
@@ -344,10 +348,11 @@ static void mtk_mminfra_gce_sram_en(void)
 static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 			unsigned long flags, void *data)
 {
-	int count;
+	int count, ret;
 	void __iomem *test_base;
 	static u32 bk_val;
-	u32 val;
+	u32 val, apsrc_val = 0;
+	bool apsrc_disabled = false;
 
 	if (flags == GENPD_NOTIFY_ON) {
 		count = atomic_inc_return(&clk_ref_cnt);
@@ -398,16 +403,33 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 			pr_notice("%s: enable clk ref_cnt=%d\n", __func__, count);
 	} else if (flags == GENPD_NOTIFY_PRE_OFF) {
 		if (!no_sleep_pd_cb) {
+			if (mminfra_bkrs) {
+				ret = mminfra_check_scmi_status();
+				if (ret)
+					return notifier_from_errno(ret);
+			}
 			if (!skip_apsrc) {
+				apsrc_val = readl(dbg->gce_base + GCE_GCTL_VALUE);
+				apsrc_disabled = true;
 				writel(0, dbg->gce_base + GCE_GCTL_VALUE);
 				pr_notice("%s: disable gce apsrc: %#x=%#x\n",
 					__func__, GCE_BASE + GCE_GCTL_VALUE,
 					readl(dbg->gce_base + GCE_GCTL_VALUE));
 			}
 			test_base = ioremap(bkrs_reg_pa, 4);
-			bk_val = readl_relaxed(test_base);
-			if (mminfra_bkrs)
-				do_mminfra_bkrs(false);
+			if (!test_base) {
+				ret = -ENOMEM;
+				goto cancel_power_off;
+			}
+			val = readl_relaxed(test_base);
+			if (mminfra_bkrs) {
+				ret = do_mminfra_bkrs(false);
+				if (ret) {
+					iounmap(test_base);
+					goto cancel_power_off;
+				}
+			}
+			bk_val = val;
 			iounmap(test_base);
 			count = atomic_read(&clk_ref_cnt);
 			if (count != 1) {
@@ -424,6 +446,12 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 	}
 
 	return NOTIFY_OK;
+
+cancel_power_off:
+	if (apsrc_disabled)
+		writel(apsrc_val, dbg->gce_base + GCE_GCTL_VALUE);
+	pr_notice("%s: cancel power off; ret=%d\n", __func__, ret);
+	return notifier_from_errno(ret);
 }
 
 #if IS_ENABLED(CONFIG_MTK_MMINFRA_DEBUG)
@@ -588,7 +616,7 @@ int mminfra_scmi_test(const char *val, const struct kernel_param *kp)
 		pr_notice("%s: invalid input: %s, result(%d)\n", __func__, val, ret);
 		return -EINVAL;
 	}
-	if (mminfra_check_scmi_status()) {
+	if (!mminfra_check_scmi_status()) {
 		if (test_case == 2 && arg0 == 0) {
 			writel(0x123, test_base);
 			pr_notice("%s: before BKRS read 0x1e800280 = 0x%x\n",
