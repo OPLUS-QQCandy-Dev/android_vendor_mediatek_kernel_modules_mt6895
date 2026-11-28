@@ -188,6 +188,7 @@ extern void spmi_dump_pmif_record_reg(int irq_0, int irq_1, int irq_2);
 extern void spmi_dump_spmimst_all_reg(void);
 /* pmic debug API declaration */
 extern int spmi_pmif_create_attr(struct device_driver *driver);
+extern int spmi_pmif_dbg_prepare(struct spmi_controller *ctrl);
 extern int spmi_pmif_dbg_init(struct spmi_controller *ctrl);
 extern void spmi_slvid_nack_cnt_add(unsigned int nack_m, unsigned int nack_p);
 extern void get_spmi_slvid_nack_cnt(unsigned int *buf);

@@ -20,6 +20,7 @@
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/smp.h>
 #include <linux/sched/clock.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
@@ -1620,12 +1621,23 @@ static char *wp;
 static unsigned int slvid_nack_cnt[spmi_nack_idx_cnt] = {0};
 static size_t wp_size;
 
+/* MT6895 publishes only after probe succeeds; early IRQ dumps are optional. */
+static struct pmif *spmi_pmif_dbg_get_arb(void)
+{
+	struct spmi_controller *ctrl = smp_load_acquire(&dbg_ctrl);
+
+	return ctrl ? spmi_controller_get_drvdata(ctrl) : NULL;
+}
+
 /* spmi & pmif debug mechanism */
 void spmi_dump_wdt_reg(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
+
+	if (!arb)
+		return;
 
 	start = arb->dbgregs[PMIF_WDT_EVENT_EN_0];
 	end = arb->dbgregs[PMIF_WDT_FLAG_1];
@@ -1659,7 +1671,7 @@ EXPORT_SYMBOL_GPL(spmi_dump_wdt_reg);
 
 struct spmi_acc_vio_info spmi_dump_pmif_acc_vio_reg(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
 	unsigned int chan, cmd, is_write, slvid, bytecnt, addr, wdata, rgn0, type, has_vio;
@@ -1668,6 +1680,9 @@ struct spmi_acc_vio_info spmi_dump_pmif_acc_vio_reg(void)
 		.chan = 0xFFFFFFFF,
 		.slvid = 16,
 	};
+
+	if (!arb)
+		return vio_info;
 
 	if (arb->dbgver == 2) {
 		start = arb->dbgregs[PMIC_ALL_ACC_VIO_INFO_0];
@@ -1833,9 +1848,12 @@ EXPORT_SYMBOL_GPL(spmi_dump_pmif_acc_vio_reg);
 
 void spmi_dump_pmic_acc_vio_reg(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
+
+	if (!arb)
+		return;
 
 	start = arb->dbgregs[PMIC_ACC_VIO_INFO_0];
 	end = arb->dbgregs[PMIC_ACC_VIO_INFO_5];
@@ -1856,9 +1874,12 @@ EXPORT_SYMBOL_GPL(spmi_dump_pmic_acc_vio_reg);
 
 static char *get_pmif_busy_reg_dump(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
+
+	if (!arb)
+		return "";
 
 	start = arb->dbgregs[PMIF_INF_BUSY_STA];
 	end = arb->dbgregs[PMIF_OTHER_BUSY_STA_1];
@@ -1897,12 +1918,15 @@ EXPORT_SYMBOL_GPL(spmi_dump_pmif_busy_reg);
 
 static char *get_pmif_swinf_reg_dump(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int swinf = 0, step, offset, tmp_dat, log_size = 0;
 	unsigned int cmd, is_write, slvid, bytecnt, addr;
 	unsigned int wd_31_0, rd_31_0;
 	unsigned int err, sbusy, done, qfillcnt, qfreecnt, qempty, qfull;
 	unsigned int req, fsm, en;
+
+	if (!arb)
+		return "";
 
 	step = arb->dbgregs[PMIF_SWINF_1_ACC] - arb->dbgregs[PMIF_SWINF_0_ACC];
 	log_size += snprintf(wp + log_size, wp_size - log_size, "\n[PMIF-M] ");
@@ -2035,10 +2059,13 @@ static char *get_pmif_swinf_reg_dump(void)
 
 static char *get_spmimst_all_reg_dump(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat;
 	unsigned int start, end, log_size = 0;
 	int i = 0;
+
+	if (!arb)
+		return "";
 
 	start = arb->spmimst_regs[SPMI_OP_ST_CTRL];
 	end = arb->spmimst_regs[SPMI_SLV_F_C_NACK_COUNT];
@@ -2130,10 +2157,13 @@ static void spmi_dump_pmif_swinf_reg_d(struct seq_file *m)
 
 void spmi_dump_pmif_all_reg(void)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat, log_size = 0;
 	unsigned int start, end;
 	int i = 0;
+
+	if (!arb)
+		return;
 
 	start = arb->dbgregs[PMIF_INIT_DONE];
 	end = arb->dbgregs[PMIF_RESERVED_0];
@@ -2192,9 +2222,12 @@ EXPORT_SYMBOL_GPL(spmi_dump_pmif_all_reg);
 
 static void spmi_dump_pmif_all_reg_d(struct seq_file *m)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset, tmp_dat = 0;
 	unsigned int start, end;
+
+	if (!arb)
+		return;
 
 	start = arb->dbgregs[PMIF_INIT_DONE];
 	end = arb->dbgregs[PMIF_RESERVED_0];
@@ -2223,10 +2256,13 @@ static void spmi_dump_pmif_all_reg_d(struct seq_file *m)
 
 void spmi_dump_pmif_record_reg(int irq_0, int irq_1, int irq_2)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int i = 0, step, offset, tmp_dat, dump = 0;
 	unsigned int chan, cmd, is_write, slvid, bytecnt, addr;
 	unsigned int wd_31_0, log_size = 0;
+
+	if (!arb)
+		return;
 
 	if ((irq_0 == 0) && (irq_1 == 0) && (irq_2 == 0))
 		dump = 1;
@@ -2379,10 +2415,13 @@ EXPORT_SYMBOL_GPL(spmi_dump_pmif_record_reg);
 
 static void spmi_dump_pmif_record_reg_d(struct seq_file *m)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int i = 0, step, offset, tmp_dat;
 	unsigned int chan, cmd, is_write, slvid, bytecnt, addr;
 	unsigned int wd_31_0;
+
+	if (!arb)
+		return;
 
 	step = arb->dbgregs[PMIF_MONITOR_RECORD_1_0] -
 		arb->dbgregs[PMIF_MONITOR_RECORD_0_0];
@@ -2636,8 +2675,14 @@ EXPORT_SYMBOL_GPL(spmi_slvid_nack_cnt_add);
 void get_spmi_slvid_nack_cnt(unsigned int *buf)
 {
 	int i = 0;
-	struct pmif *arb = spmi_controller_get_drvdata(dbg_ctrl);
+	struct pmif *arb = spmi_pmif_dbg_get_arb();
 	unsigned int offset = 0, rdata_soc = 0;
+
+	if (!arb) {
+		if (buf)
+			memset(buf, 0, sizeof(slvid_nack_cnt));
+		return;
+	}
 
 	/* Version number */
 	slvid_nack_cnt[0] = 0;
@@ -2654,8 +2699,8 @@ void get_spmi_slvid_nack_cnt(unsigned int *buf)
 			writel(0xFFFFFFFF, arb->spmimst_base[0] + offset);
 	}
 
-	/* Fill in SPMI-P NACK count */
-	for (i = 0; i < slvid_cnt; i++) {
+	/* Fill in SPMI-P NACK count only when that interface exists. */
+	for (i = 0; !IS_ERR_OR_NULL(arb->spmimst_base[1]) && i < slvid_cnt; i++) {
 		/* Read HW NACK counter register */
 		offset = arb->spmimst_regs[SPMI_SLV_3_0_NACK_COUNT] + (i / 4) * 0x4;
 		rdata_soc = readl(arb->spmimst_base[1] + offset);
@@ -2685,13 +2730,13 @@ void get_spmi_slvid_nack_cnt(unsigned int *buf)
 }
 EXPORT_SYMBOL_GPL(get_spmi_slvid_nack_cnt);
 
-int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
+int spmi_pmif_dbg_prepare(struct spmi_controller *ctrl)
 {
-	struct pmif *arb = spmi_controller_get_drvdata(ctrl);
+	struct pmif *arb;
 
-	dbg_ctrl = ctrl;
-	wp = d_log_buf;
-	wp_size = sizeof(d_log_buf);
+	if (IS_ERR_OR_NULL(ctrl))
+		return -EINVAL;
+	arb = spmi_controller_get_drvdata(ctrl);
 	if (of_device_is_compatible(ctrl->dev.parent->of_node,
 				    "mediatek,mt6893-spmi")) {
 		arb->dbgregs = mt6885_pmif_dbg_regs;
@@ -2764,6 +2809,20 @@ int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
 		arb->dbgregs = mt6xxx_pmif_dbg_regs;
 		arb->dbgver = 1;
 	}
+	return 0;
+}
+
+int spmi_pmif_dbg_init(struct spmi_controller *ctrl)
+{
+	int ret;
+
+	ret = spmi_pmif_dbg_prepare(ctrl);
+	if (ret)
+		return ret;
+	wp = d_log_buf;
+	wp_size = sizeof(d_log_buf);
+	/* Paired with the acquire load in spmi_pmif_dbg_get_arb(). */
+	smp_store_release(&dbg_ctrl, ctrl);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(spmi_pmif_dbg_init);

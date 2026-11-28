@@ -2624,8 +2624,8 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 	u16 hwcid_l_addr = 0x8, hwcid_h_addr = 0x9, test_w_addr = 0x3a7;
 #endif
 	ctrl = spmi_controller_alloc(&pdev->dev, sizeof(*arb));
-	if (!ctrl)
-		return -ENOMEM;
+	if (IS_ERR(ctrl))
+		return PTR_ERR(ctrl);
 
 	ctrl->cmd = pmif_arb_cmd;
 	ctrl->read_cmd = pmif_spmi_read_cmd;
@@ -2784,10 +2784,15 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 		goto err_put_ctrl;
 	}
 
-	/* enable debugger */
-	spmi_pmif_dbg_init(ctrl);
-	if (!mt6895)
+	/* IRQ handlers need register metadata before global debug publication. */
+	if (mt6895) {
+		err = spmi_pmif_dbg_prepare(ctrl);
+		if (err)
+			goto err_put_ctrl;
+	} else {
+		spmi_pmif_dbg_init(ctrl);
 		spmi_pmif_create_attr(&mtk_spmi_driver.driver);
+	}
 
 	if (!mt6895 || of_find_property(pdev->dev.of_node, "spmi-nack-monitor-list", NULL))
 		spmi_nack_monitor_list_parse(pdev);
@@ -2942,15 +2947,22 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 #if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 	/* add mrdump for reboot DB*/
-	pmif_spmi_mrdump_register(pdev, arb);
+	if (!mt6895)
+		pmif_spmi_mrdump_register(pdev, arb);
 #endif
 	platform_set_drvdata(pdev, ctrl);
 
 	err = spmi_controller_add(ctrl);
 	if (err)
 		goto err_domain_remove;
-	if (mt6895)
+	if (mt6895) {
+		/* No fallible probe operation may follow these global publications. */
+		spmi_pmif_dbg_init(ctrl);
 		spmi_pmif_create_attr(&mtk_spmi_driver.driver);
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
+		pmif_spmi_mrdump_register(pdev, arb);
+#endif
+	}
 
 	/* export symbol for pmif mpu */
 	// pmif_arb = arb;
