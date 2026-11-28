@@ -14,6 +14,8 @@
 
 #include "protocol.h"
 
+#define SCMI_PROTOCOL_SUPPORTED_VERSION 0x10000
+
 
 enum scmi_tinysys_protocol_cmd {
 	TINYSYS_COMMON_SET = 0x3,
@@ -77,6 +79,7 @@ static int scmi_tinysys_common_set(const struct scmi_protocol_handle *ph, u32 p0
 		return ret;
 
 	st = t->tx.buf;
+	st->reserv = cpu_to_le32(0);
 	st->p0 = cpu_to_le32(p0);
 	st->p1 = cpu_to_le32(p1);
 	st->p2 = cpu_to_le32(p2);
@@ -302,6 +305,7 @@ const struct scmi_protocol scmi_tinysys_protocol = {
 	.instance_init = &scmi_tinysys_protocol_init,
 	.ops = &tinysys_proto_ops,
 	.events = &tinysys_protocol_events,
+	.supported_version = SCMI_PROTOCOL_SUPPORTED_VERSION,
 	.vendor_id = tinysys_vendor_id,
 	.sub_vendor_id = tinysys_sub_vendor_id,
 };

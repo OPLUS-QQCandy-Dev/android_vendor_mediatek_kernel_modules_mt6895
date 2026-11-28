@@ -778,7 +778,7 @@ static void cmdq_mtcmos_mminfra_ao(struct cmdq *cmdq, bool on)
 #else
 			ret = 0;
 #endif
-		if (ret != 0)
+		if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 			cmdq_err("%s err:%d",
 				on ? "vote mminfra on" : "vote mminfra off",
 				ret);
@@ -838,7 +838,7 @@ static void cmdq_mtcmos_by_fast(struct cmdq *cmdq, bool on)
 #else
 			ret = 0;
 #endif
-			if (ret != 0)
+			if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 				cmdq_err("vote mminfra off err:%d", ret);
 		} else if (usage < 0)
 			cmdq_err("hwid:%u usage:%d cannot below zero",
