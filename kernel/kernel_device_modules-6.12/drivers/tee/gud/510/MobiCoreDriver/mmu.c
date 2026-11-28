@@ -25,6 +25,10 @@
 #include <linux/version.h>
 #include <linux/dma-buf.h>
 #ifdef CONFIG_DMA_SHARED_BUFFER
+#include <linux/module.h>
+MODULE_IMPORT_NS(DMA_BUF);
+#endif
+#ifdef CONFIG_ION
 #if KERNEL_VERSION(5, 4, 0) < LINUX_VERSION_CODE
 #include <linux/ion.h>
 #elif KERNEL_VERSION(4, 11, 12) < LINUX_VERSION_CODE
@@ -159,7 +163,11 @@ static inline long gup_local(struct mm_struct *mm, uintptr_t start,
 	if (write)
 		gup_flags |= FOLL_WRITE;
 
+#if KERNEL_VERSION(6, 5, 0) <= LINUX_VERSION_CODE
+	return pin_user_pages(start, nr_pages, gup_flags, pages);
+#else
 	return pin_user_pages(start, nr_pages, gup_flags, pages, NULL);
+#endif
 }
 #endif
 
@@ -687,8 +695,12 @@ void tee_mmu_buffer(struct tee_mmu *mmu, struct mcp_buffer_map *map)
 	if (mmu->dma_buf) {
 		/* ION */
 #if KERNEL_VERSION(3, 14, 0) < LINUX_VERSION_CODE
+#ifdef CONFIG_ION
 		if (!(((struct ion_buffer *)mmu->dma_buf->priv)->flags
 		   & ION_FLAG_CACHED)) {
+#else
+		if (mmu->attach->dev->coherent_dma_mask) {
+#endif
 			map->type |= WSM_UNCACHED;
 			mc_dev_devel("ION buffer Non cacheable");
 		} else {

@@ -151,3 +151,20 @@ define_mgk_ddk_ko(
 	],
 	local_defines = mobicore_local_defines,
 )
+
+# qqcandy's installed common510 daemon and secure firmware use API 9 / MCI 1.9.
+# Keep the generic 700 target intact; this target names the selected ABI.
+ddk_headers(
+    name = "qqcandy_mobicore_510_hdrs",
+    hdrs = glob(["510/MobiCoreDriver/**/*.h"]),
+    includes = ["510/MobiCoreDriver", "510/MobiCoreDriver/public", "510/MobiCoreDriver/public/GP"],
+    visibility = ["//visibility:private"],
+)
+
+define_mgk_ddk_ko(
+    name = "qqcandy-mcDrvModule-510",
+    srcs = glob(["510/MobiCoreDriver/*.c"]),
+    out = "510/MobiCoreDriver/mcDrvModule.ko",
+    header_deps = [":qqcandy_mobicore_510_hdrs"],
+    local_defines = ["NDEBUG"],
+)
