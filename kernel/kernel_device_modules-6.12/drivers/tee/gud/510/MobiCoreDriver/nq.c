@@ -52,7 +52,7 @@
 #define DEFAULT_TIMEOUT_MS	20000	/* We do nothing on timeout anyway */
 
 #if !defined(NQ_TEE_WORKER_THREADS)
-#define NQ_TEE_WORKER_THREADS	4
+#define NQ_TEE_WORKER_THREADS	1
 #endif
 
 static struct {
@@ -317,8 +317,6 @@ static int irq_bh_worker(void *arg)
 			 * Linux scheduler point of view.
 			 */
 			while (i < NQ_TEE_WORKER_THREADS) {
-				set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - i],
-					MIN_NICE);
 				if (wake_up_process(
 				l_ctx.tee_worker[NQ_TEE_WORKER_THREADS
 								 - 1 - i]))
@@ -369,8 +367,11 @@ cpumask_t tee_set_affinity(void)
 	 */
 	l_ctx.stat_set_affinity++;
 	if (!cpumask_subset(&old_affinity, to_cpumask(&affinity))) {
-		set_cpus_allowed_ptr(current, to_cpumask(&affinity));
-		l_ctx.stat_set_cpu_allowed++;
+		/* A kthread_bind() worker must retain the stock CPU. */
+		if (!(current->flags & PF_NO_SETAFFINITY)) {
+			set_cpus_allowed_ptr(current, to_cpumask(&affinity));
+			l_ctx.stat_set_cpu_allowed++;
+		}
 	}
 
 	return old_affinity;
@@ -489,8 +490,6 @@ int nq_session_notify(struct nq_session *session, u32 id, u32 payload)
 		 * Linux scheduler point of view.
 		 */
 		while (i < NQ_TEE_WORKER_THREADS) {
-			set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - i],
-				MIN_NICE);
 			if (wake_up_process(
 			l_ctx.tee_worker[NQ_TEE_WORKER_THREADS
 							 - 1 - i]))
@@ -1052,8 +1051,6 @@ static s32 tee_schedule(uintptr_t arg, unsigned int *timeout_ms)
 			 * Linux scheduler point of view.
 			 */
 			while (i < req_workers && j < NQ_TEE_WORKER_THREADS) {
-				set_user_nice(l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - j],
-					MIN_NICE);
 				if (wake_up_process(
 			    l_ctx.tee_worker[NQ_TEE_WORKER_THREADS - 1 - j]))
 					i++;
@@ -1263,9 +1260,6 @@ int nq_start(void)
 		l_ctx.tee_worker[cnt] = kthread_create(tee_worker,
 						       (void *)((uintptr_t)cnt),
 						       worker_name);
-#if defined(MC_BIG_CORE)
-		kthread_bind(l_ctx.tee_worker[cnt], MC_BIG_CORE);
-#endif
 
 		if (IS_ERR(l_ctx.tee_worker[cnt])) {
 			ret = PTR_ERR(l_ctx.tee_worker[cnt]);
@@ -1273,7 +1267,10 @@ int nq_start(void)
 			return ret;
 		}
 
-		set_user_nice(l_ctx.tee_worker[cnt], MIN_NICE);
+#if defined(MC_BIG_CORE)
+		kthread_bind(l_ctx.tee_worker[cnt], MC_BIG_CORE);
+#endif
+
 		wake_up_process(l_ctx.tee_worker[cnt]);
 	}
 

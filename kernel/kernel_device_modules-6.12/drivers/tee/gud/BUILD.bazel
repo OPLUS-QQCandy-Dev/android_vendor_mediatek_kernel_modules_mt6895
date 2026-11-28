@@ -166,5 +166,6 @@ define_mgk_ddk_ko(
     srcs = glob(["510/MobiCoreDriver/*.c"]),
     out = "510/MobiCoreDriver/mcDrvModule.ko",
     header_deps = [":qqcandy_mobicore_510_hdrs"],
-    local_defines = ["NDEBUG"],
+    # Register during first-stage; secure start runs at daemon admin-open.
+    local_defines = ["NDEBUG", "MC_DELAYED_TEE_START"],
 )
