@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Isolated candidate; the canonical device-module package is unchanged.
+load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+package(default_visibility = ["//visibility:public"])
+
+ddk_module(
+    name = "bootprof",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["bootprof_main.c"],
+    deps = ["//kernel_device_modules-6.12:headers"],
+    out = "bootprof.ko",
+)
