@@ -1358,6 +1358,7 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	mutex_lock(&rtc->lock);
 	if (rtc_is_shutdown) {
 		dev_notice(rtc->rtc_dev->dev.parent, "WARNING, rtc already shutdown, can't set alm.\n");
+		ret = -ESHUTDOWN;
 		goto exit;
 	}
 
@@ -1391,7 +1392,9 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 			rtc->addr_base + RTC_PDN2, RTC_PDN2_PWRON_ALARM, 0);
 	if (ret < 0)
 		goto exit;
-	mtk_rtc_write_trigger(rtc);
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret < 0)
+		goto exit;
 
 	ret = rtc_bulk_read(rtc, rtc->addr_base + RTC_AL_SEC,
 			       data, RTC_OFFSET_COUNT * 2);
