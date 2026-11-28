@@ -2248,6 +2248,18 @@ static void rcs_irq_disable(struct irq_data *data)
 	arb->rcs_enable_hwirq[hwirq] = false;
 }
 
+static int mt6895_rcs_irq_set_wake(struct irq_data *data, unsigned int on)
+{
+	struct pmif *arb = irq_data_get_irq_chip_data(data);
+
+	/* This flat IRQ domain has no irq_data.parent_data hierarchy. */
+	return irq_set_irq_wake(arb->rcs_irq, on);
+}
+
+/* Wake propagation takes the EINT parent lock under a child descriptor lock. */
+static struct lock_class_key mt6895_rcs_irq_lock_class;
+static struct lock_class_key mt6895_rcs_irq_request_class;
+
 static const struct irq_chip rcs_irq_chip = {
 	.name			= "rcs_irq",
 	.irq_bus_lock		= rcs_irq_lock,
@@ -2279,6 +2291,9 @@ static int rcs_irq_map(struct irq_domain *d, unsigned int virq,
 
 	irq_set_chip_data(virq, arb);
 	irq_set_chip(virq, &arb->irq_chip);
+	if (arb->irq_chip.irq_set_wake == mt6895_rcs_irq_set_wake)
+		irq_set_lockdep_class(virq, &mt6895_rcs_irq_lock_class,
+				      &mt6895_rcs_irq_request_class);
 	irq_set_nested_thread(virq, 1);
 	irq_set_parent(virq, arb->rcs_irq);
 	irq_set_noprobe(virq);
@@ -2375,9 +2390,11 @@ static int rcs_irq_register(struct platform_device *pdev,
 	if (!arb->rcs_enable_hwirq)
 		return -ENOMEM;
 
-	if (arb->rcs_irq == irq)
+	if (arb->rcs_irq == irq) {
 		arb->irq_chip = rcs_irq_chip;
-	else if (arb->rcs_irq_m2 == irq)
+		if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6895-spmi"))
+			arb->irq_chip.irq_set_wake = mt6895_rcs_irq_set_wake;
+	} else if (arb->rcs_irq_m2 == irq)
 		arb->irq_chip_m2 = rcs_irq_chip_m2;
 	else if (arb->rcs_irq_p == irq)
 		arb->irq_chip_p = rcs_irq_chip_p;
