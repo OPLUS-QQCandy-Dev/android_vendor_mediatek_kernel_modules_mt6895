@@ -1260,6 +1260,43 @@ err_exit:
 	return ret;
 }
 
+static int mtk_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled)
+{
+	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
+	unsigned int value = enabled ? RTC_IRQ_EN_AL : 0;
+	unsigned int irqen;
+	int ret;
+
+	mutex_lock(&rtc_shutdown_lock);
+	mutex_lock(&rtc->lock);
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping)) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
+	if (rtc_is_shutdown) {
+		ret = -ESHUTDOWN;
+		goto out_unlock;
+	}
+
+	power_on_mclk(rtc);
+	ret = rtc_update_bits(rtc, rtc->addr_base + RTC_IRQ_EN,
+			      RTC_IRQ_EN_AL, value);
+	if (ret)
+		goto out_power;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		goto out_power;
+	ret = rtc_read(rtc, rtc->addr_base + RTC_IRQ_EN, &irqen);
+	if (!ret && (irqen & RTC_IRQ_EN_AL) != value)
+		ret = -EIO;
+out_power:
+	power_down_mclk(rtc);
+out_unlock:
+	mutex_unlock(&rtc->lock);
+	mutex_unlock(&rtc_shutdown_lock);
+	return ret;
+}
+
 static int mtk_rtc_set_default_alarm(struct mt6685_rtc *rtc, const struct rtc_time *alm_time)
 {
 	u16 data[RTC_OFFSET_COUNT];
@@ -1477,6 +1514,7 @@ static const struct rtc_class_ops mtk_rtc_ops = {
 	.set_time   = mtk_rtc_set_time,
 	.read_alarm = mtk_rtc_read_alarm,
 	.set_alarm  = mtk_rtc_set_alarm,
+	.alarm_irq_enable = mtk_rtc_alarm_irq_enable,
 };
 
 static int rtc_nvram_read(void *priv, unsigned int offset, void *val,
