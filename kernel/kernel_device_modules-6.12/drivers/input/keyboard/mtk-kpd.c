@@ -14,11 +14,13 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_gpio.h>
 #include <linux/of_irq.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeup.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #define KPD_NAME	"mtk-kpd"
 
@@ -46,6 +48,13 @@ struct mtk_keypad {
 	struct clk *clk;
 	void __iomem *base;
 	unsigned int irqnr;
+	bool irq_wake_enabled;
+	int volume_down_gpio;
+	int volume_down_irq;
+	u32 volume_down_debounce_us;
+	bool volume_down_enabled;
+	bool volume_down_irq_wake;
+	struct delayed_work volume_down_work;
 	u32 key_debounce;
 	u32 use_extend_type;
 	u32 hw_map_num;
@@ -134,6 +143,111 @@ static irqreturn_t kpd_irq_handler(int irq, void *dev_id)
 	disable_irq_nosync(keypad->irqnr);
 	tasklet_schedule(&keypad->tasklet);
 	return IRQ_HANDLED;
+}
+
+/* Older Oplus boards route volume-down through GPIO EINT, not KP_MEM. */
+static void kpd_volume_down_work(struct work_struct *work)
+{
+	struct mtk_keypad *keypad = container_of(to_delayed_work(work),
+				struct mtk_keypad, volume_down_work);
+	int value = gpio_get_value_cansleep(keypad->volume_down_gpio);
+
+	if (value < 0)
+		return;
+
+	input_report_key(keypad->input_dev, KEY_VOLUMEDOWN, !value);
+	input_sync(keypad->input_dev);
+}
+
+static irqreturn_t kpd_volume_down_irq(int irq, void *data)
+{
+	struct mtk_keypad *keypad = data;
+
+	__pm_wakeup_event(keypad->suspend_lock, 500);
+	mod_delayed_work(system_wq, &keypad->volume_down_work,
+			 usecs_to_jiffies(keypad->volume_down_debounce_us));
+	return IRQ_HANDLED;
+}
+
+static int kpd_volume_down_prepare(struct platform_device *pdev,
+				   struct mtk_keypad *keypad)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *node;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *state;
+	int ret;
+
+	if (!of_find_property(dev->of_node, "keypad,volume-down", NULL))
+		return 0;
+
+	keypad->volume_down_gpio = of_get_named_gpio(dev->of_node,
+						   "keypad,volume-down", 0);
+	if (keypad->volume_down_gpio < 0)
+		return dev_err_probe(dev, keypad->volume_down_gpio,
+				     "cannot get volume-down GPIO\n");
+
+	ret = devm_gpio_request_one(dev, keypad->volume_down_gpio, GPIOF_IN,
+				    "kpd-volume-down");
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot request volume-down GPIO\n");
+
+	pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(pinctrl))
+		return dev_err_probe(dev, PTR_ERR(pinctrl), "cannot get key pinctrl\n");
+	state = pinctrl_lookup_state(pinctrl, "volume_down_as_int");
+	if (IS_ERR(state))
+		return dev_err_probe(dev, PTR_ERR(state), "cannot get volume-down state\n");
+	ret = pinctrl_select_state(pinctrl, state);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot select volume-down state\n");
+
+	keypad->volume_down_irq = gpio_to_irq(keypad->volume_down_gpio);
+	if (keypad->volume_down_irq < 0)
+		return dev_err_probe(dev, keypad->volume_down_irq,
+				     "cannot get volume-down IRQ\n");
+
+	keypad->volume_down_debounce_us = 32000;
+	node = of_find_compatible_node(NULL, NULL, "mediatek, VOLUME_DOWN-eint");
+	if (node && of_device_is_available(node))
+		of_property_read_u32(node, "debounce", &keypad->volume_down_debounce_us);
+	of_node_put(node);
+
+	INIT_DELAYED_WORK(&keypad->volume_down_work, kpd_volume_down_work);
+	input_set_capability(keypad->input_dev, EV_KEY, KEY_VOLUMEDOWN);
+	keypad->volume_down_enabled = true;
+	return 0;
+}
+
+static int kpd_volume_down_start(struct mtk_keypad *keypad)
+{
+	int ret;
+
+	if (!keypad->volume_down_enabled)
+		return 0;
+
+	ret = request_irq(keypad->volume_down_irq, kpd_volume_down_irq,
+			  IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
+			  "kpd-volume-down", keypad);
+	if (ret)
+		return ret;
+
+	ret = enable_irq_wake(keypad->volume_down_irq);
+	keypad->volume_down_irq_wake = !ret;
+	/* Sample a key already held when the module is loaded. */
+	mod_delayed_work(system_wq, &keypad->volume_down_work, 0);
+	return 0;
+}
+
+static void kpd_volume_down_stop(struct mtk_keypad *keypad)
+{
+	if (!keypad->volume_down_enabled)
+		return;
+
+	if (keypad->volume_down_irq_wake)
+		disable_irq_wake(keypad->volume_down_irq);
+	free_irq(keypad->volume_down_irq, keypad);
+	cancel_delayed_work_sync(&keypad->volume_down_work);
 }
 
 static int kpd_get_dts_info(struct mtk_keypad *keypad,
@@ -259,6 +373,10 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 	if (keypad->use_extend_type)
 		kpd_double_key_enable(keypad->base, 1);
 
+	ret = kpd_volume_down_prepare(pdev, keypad);
+	if (ret)
+		goto err_unprepare_clk;
+
 	ret = input_register_device(keypad->input_dev);
 	if (ret) {
 		pr_notice("register input device failed (%d)\n", ret);
@@ -270,6 +388,7 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 	keypad->suspend_lock = wakeup_source_register(NULL, "kpd wakelock");
 	if (!keypad->suspend_lock) {
 		pr_notice("wakeup source init failed.\n");
+		ret = -ENOMEM;
 		goto err_unregister_device;
 	}
 
@@ -279,16 +398,21 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 	writew((u16)(keypad->key_debounce & KPD_DEBOUNCE_MASK),
 			keypad->base + KP_DEBOUNCE);
 
+	ret = kpd_volume_down_start(keypad);
+	if (ret)
+		goto err_irq;
+
 	/* register IRQ */
 	ktf_keypad = keypad;
 	ret = request_irq(keypad->irqnr, kpd_irq_handler, IRQF_TRIGGER_NONE,
 			KPD_NAME, keypad);
 	if (ret) {
 		pr_notice("register IRQ failed (%d)\n", ret);
-		goto err_irq;
+		goto err_volume_down;
 	}
 
 	ret = enable_irq_wake(keypad->irqnr);
+	keypad->irq_wake_enabled = !ret;
 	if (ret < 0)
 		pr_notice("irq %d enable irq wake fail\n", keypad->irqnr);
 
@@ -297,8 +421,11 @@ static int kpd_pdrv_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_volume_down:
+	kpd_volume_down_stop(keypad);
 err_irq:
 	tasklet_kill(&keypad->tasklet);
+	wakeup_source_unregister(keypad->suspend_lock);
 
 err_unregister_device:
 	input_unregister_device(keypad->input_dev);
@@ -313,7 +440,13 @@ static void kpd_pdrv_remove(struct platform_device *pdev)
 {
 	struct mtk_keypad *keypad = platform_get_drvdata(pdev);
 
+	enable_kpd(keypad->base, 0);
+	if (keypad->irq_wake_enabled)
+		disable_irq_wake(keypad->irqnr);
+	disable_irq(keypad->irqnr);
 	tasklet_kill(&keypad->tasklet);
+	free_irq(keypad->irqnr, keypad);
+	kpd_volume_down_stop(keypad);
 	wakeup_source_unregister(keypad->suspend_lock);
 	input_unregister_device(keypad->input_dev);
 	clk_disable_unprepare(keypad->clk);
