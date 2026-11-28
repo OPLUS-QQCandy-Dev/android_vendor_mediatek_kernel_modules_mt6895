@@ -26,5 +26,8 @@ late_initcall_sync(tcpc_class_complete_init);
 MODULE_DESCRIPTION("Richtek TypeC Port Late Sync Driver");
 MODULE_AUTHOR("Jeff Chang <jeff_chang@richtek.com>");
 MODULE_VERSION("1.0.0_MTK");
+
+/* Let QQcandy register the ADC, TCPC and BC1.2 role consumers first. */
+MODULE_SOFTDEP("pre: mt6375-adc tcpc_mt6375 mt6375-charger mtk_chg_type_det extcon-mtk-usb");
 #endif	/* CONFIG_TCPC_CLASS */
 MODULE_LICENSE("GPL");
