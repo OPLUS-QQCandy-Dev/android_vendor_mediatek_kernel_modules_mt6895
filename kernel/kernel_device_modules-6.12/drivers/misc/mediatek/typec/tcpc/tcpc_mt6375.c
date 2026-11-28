@@ -458,6 +458,10 @@ static int mt6375_write_helper(struct mt6375_tcpc_data *ddata, u32 reg,
 	struct tcpc_device *tcpc = ddata->tcpc;
 	int ret = 0;
 
+	/* Probe checks the chip before registering the TCPC suspend state. */
+	if (!tcpc)
+		return regmap_bulk_write(ddata->rmap, reg, data, count);
+
 	atomic_inc(&tcpc->suspend_pending);
 	wait_event(tcpc->resume_wait_que, !atomic_read(&tcpc->is_suspended) ||
 		   !ddata->dev->parent->power.is_suspended);
@@ -471,6 +475,10 @@ static int mt6375_read_helper(struct mt6375_tcpc_data *ddata, u32 reg,
 {
 	struct tcpc_device *tcpc = ddata->tcpc;
 	int ret = 0;
+
+	/* Probe checks the chip before registering the TCPC suspend state. */
+	if (!tcpc)
+		return regmap_bulk_read(ddata->rmap, reg, data, count);
 
 	atomic_inc(&tcpc->suspend_pending);
 	wait_event(tcpc->resume_wait_que, !atomic_read(&tcpc->is_suspended) ||
