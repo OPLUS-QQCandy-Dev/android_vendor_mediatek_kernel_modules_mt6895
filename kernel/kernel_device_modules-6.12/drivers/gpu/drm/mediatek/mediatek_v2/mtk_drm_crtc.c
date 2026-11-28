@@ -4404,6 +4404,31 @@ bool mtk_crtc_is_dual_pipe(struct drm_crtc *crtc)
 	return false;
 }
 
+/* These MT6895 cross-dispsys links are mux/mutex routing IDs, not devices. */
+static bool mtk_crtc_is_mt6895_dual_pipe_link(struct mtk_drm_private *priv,
+					    enum mtk_ddp_comp_id comp_id)
+{
+	if (priv->data->mmsys_id != MMSYS_MT6895)
+		return false;
+
+	switch (comp_id) {
+	case DDP_COMPONENT_DLO_ASYNC2:
+	case DDP_COMPONENT_DLO_ASYNC4:
+	case DDP_COMPONENT_DLI_ASYNC0:
+	case DDP_COMPONENT_DLI_ASYNC6:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool mtk_crtc_is_dual_pipe_virtual_comp(struct mtk_drm_private *priv,
+					      enum mtk_ddp_comp_id comp_id)
+{
+	return mtk_ddp_comp_get_type(comp_id) == MTK_DISP_VIRTUAL ||
+		mtk_crtc_is_mt6895_dual_pipe_link(priv, comp_id);
+}
+
 void mtk_crtc_prepare_dual_pipe_path(struct device *dev, struct mtk_drm_private *priv,
 	struct mtk_drm_crtc *mtk_crtc)
 {
@@ -4431,11 +4456,14 @@ void mtk_crtc_prepare_dual_pipe_path(struct device *dev, struct mtk_drm_private 
 		DDPDBG("prepare comp id in dual pipe %s, type=%d\n",
 				mtk_dump_comp_str_id(comp_id),
 				mtk_ddp_comp_get_type(comp_id));
-		if (mtk_ddp_comp_get_type(comp_id) == MTK_DISP_VIRTUAL ||
+		if (mtk_crtc_is_dual_pipe_virtual_comp(priv, comp_id) ||
 			mtk_ddp_comp_get_type(comp_id) == MTK_DISP_PWM) {
 			struct mtk_ddp_comp *comp;
 
-			comp = kzalloc(sizeof(*comp), GFP_KERNEL);
+			if (mtk_crtc_is_mt6895_dual_pipe_link(priv, comp_id))
+				comp = devm_kzalloc(dev, sizeof(*comp), GFP_KERNEL);
+			else
+				comp = kzalloc(sizeof(*comp), GFP_KERNEL);
 			if (!comp) {
 				DDPPR_ERR("%s allocate comp fail\n", __func__);
 				return;
@@ -4505,7 +4533,7 @@ void mtk_crtc_prepare_dual_pipe(struct mtk_drm_crtc *mtk_crtc)
 	}
 
 	for_each_comp_id_in_dual_pipe(comp_id, mtk_crtc->path_data, i, j) {
-		if (mtk_ddp_comp_get_type(comp_id) == MTK_DISP_VIRTUAL ||
+		if (mtk_crtc_is_dual_pipe_virtual_comp(priv, comp_id) ||
 			mtk_ddp_comp_get_type(comp_id) == MTK_DISP_PWM) {
 			continue;
 		} else if (mtk_ddp_comp_get_type(comp_id) == MTK_DISP_DSC) {
@@ -26923,8 +26951,8 @@ int mtk_crtc_find_comp(struct drm_crtc *crtc, unsigned int ddp_mode,
 	i = j = 0;
 	for_each_comp_in_dual_pipe(comp, mtk_crtc, i, j)
 		if (comp->id == comp_id &&
-				mtk_ddp_comp_get_type(comp_id) !=
-				MTK_DISP_VIRTUAL)
+				!mtk_crtc_is_dual_pipe_virtual_comp(
+					crtc->dev->dev_private, comp_id))
 			return comp->id;
 
 	return -1;
@@ -26967,8 +26995,8 @@ int mtk_crtc_find_next_comp(struct drm_crtc *crtc, unsigned int ddp_mode,
 			for (k = j + 1; k < __mtk_crtc_dual_path_len(mtk_crtc, i); k++) {
 				temp_comp = mtk_crtc_get_dual_comp(crtc, i, k);
 				id = temp_comp->id;
-				if (mtk_ddp_comp_get_type(id) !=
-						MTK_DISP_VIRTUAL)
+				if (!mtk_crtc_is_dual_pipe_virtual_comp(
+						crtc->dev->dev_private, id))
 					return id;
 			}
 
@@ -27016,7 +27044,8 @@ int mtk_crtc_find_prev_comp(struct drm_crtc *crtc, unsigned int ddp_mode,
 				return -1;
 		}
 
-		if (mtk_ddp_comp_get_type(comp->id) != MTK_DISP_VIRTUAL) {
+		if (!mtk_crtc_is_dual_pipe_virtual_comp(
+				crtc->dev->dev_private, comp->id)) {
 			real_comp_id = comp->id;
 			real_comp_path_idx = i;
 		}
