@@ -14334,6 +14334,8 @@ void mtk_crtc_addon_connector_connect(struct drm_crtc *crtc,
 		struct mtk_ddp_config cfg;
 		bool flush = false;
 		struct cmdq_pkt *handle = NULL;
+		u32 trace_cookie = 0;
+		int trace_ret;
 
 		if (_handle) {
 			handle = _handle;
@@ -14470,12 +14472,18 @@ void mtk_crtc_addon_connector_connect(struct drm_crtc *crtc,
 		}
 
 		if (flush) {
+			trace_cookie = mtk_qqcandy_drm_trace_addon(crtc,
+				"connector_submit", 0, 0, 0);
 			if (mtk_drm_helper_get_opt(priv->helper_opt,
 					MTK_DRM_OPT_IDLEMGR_ASYNC)) {
+				mtk_qqcandy_drm_trace_addon(crtc,
+					"connector_async_submit", trace_cookie, 0, 1);
 				mtk_drm_idle_async_flush(crtc,
 						USER_ADDON_CONNECT_CONNECTOR, handle);
 			} else {
-				cmdq_pkt_flush(handle);
+				trace_ret = cmdq_pkt_flush(handle);
+				mtk_qqcandy_drm_trace_addon(crtc,
+					"connector_flush_done", trace_cookie, trace_ret, 0);
 				cmdq_pkt_destroy(handle);
 			}
 		}
@@ -14490,6 +14498,8 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 	struct cmdq_pkt *handle;
 	struct cmdq_client *client = mtk_crtc->gce_obj.client[CLIENT_CFG];
 	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
+	u32 trace_cookie;
+	int trace_ret;
 
 	mtk_crtc_pkt_create(&handle, crtc, client);
 
@@ -14498,6 +14508,7 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 		return;
 	}
 
+	trace_cookie = mtk_qqcandy_drm_trace_addon(crtc, "addon_begin", 0, 0, 0);
 	_mtk_crtc_atmoic_addon_module_connect(crtc, mtk_crtc->ddp_mode,
 					      &crtc_state->lye_state, handle, skip_cwb);
 
@@ -14508,9 +14519,12 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 
 	if (mtk_drm_helper_get_opt(priv->helper_opt,
 			MTK_DRM_OPT_IDLEMGR_ASYNC)) {
+		mtk_qqcandy_drm_trace_addon(crtc, "addon_async_submit", trace_cookie, 0, 1);
 		mtk_drm_idle_async_flush(crtc, USER_ADDON_CONNECT_MODULE, handle);
 	} else {
-		cmdq_pkt_flush(handle);
+		mtk_qqcandy_drm_trace_addon(crtc, "addon_submit", trace_cookie, 0, 0);
+		trace_ret = cmdq_pkt_flush(handle);
+		mtk_qqcandy_drm_trace_addon(crtc, "addon_flush_done", trace_cookie, trace_ret, 0);
 		cmdq_pkt_destroy(handle);
 	}
 }

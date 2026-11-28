@@ -25,6 +25,7 @@
 #include <linux/of_graph.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <video/mipi_display.h>
 #include <video/videomode.h>
 #include <linux/vmalloc.h>
@@ -85,6 +86,127 @@
 //#include "mtk_reg_disp_bdg.h"
 /* ************end bridge ic ************* */
 //#define DSI_SELF_PATTERN
+
+/*
+ * This is a diagnostic window, not a display repair.  Snapshot software state
+ * only: no extra clock, PHY, runtime-PM, or register operations are permitted.
+ * The final record marks truncation; a partial trace cannot prove completion.
+ */
+static bool qqcandy_first_enable_trace = true;
+module_param(qqcandy_first_enable_trace, bool, 0644);
+MODULE_PARM_DESC(qqcandy_first_enable_trace, "Bounded MT6895 qqcandy display trace");
+static unsigned int qqcandy_trace_limit = 256;
+module_param(qqcandy_trace_limit, uint, 0644);
+MODULE_PARM_DESC(qqcandy_trace_limit, "Trace record cap (0 disables, maximum 512)");
+static atomic_t qqcandy_trace_seq = ATOMIC_INIT(0);
+static atomic_t qqcandy_trace_cookie = ATOMIC_INIT(0);
+
+static bool mtk_qqcandy_drm_trace_target(struct mtk_dsi *dsi)
+{
+	return READ_ONCE(qqcandy_first_enable_trace) &&
+		READ_ONCE(qqcandy_trace_limit) && dsi && dsi->dev &&
+		!IS_ERR_OR_NULL(dsi->panel) &&
+		dsi->panel->dev &&
+		of_machine_is_compatible("mediatek,MT6895") &&
+		of_device_is_compatible(dsi->panel->dev->of_node,
+				"oplus21143,tianma,nt36672c,vdo");
+}
+
+void mtk_qqcandy_drm_trace(struct mtk_dsi *dsi, const char *event,
+			u32 cookie, int ret, int aux)
+{
+	unsigned int seq, limit;
+	struct device *dev;
+
+	if (!mtk_qqcandy_drm_trace_target(dsi))
+		return;
+	limit = min_t(unsigned int, READ_ONCE(qqcandy_trace_limit), 512);
+	if ((unsigned int)atomic_read(&qqcandy_trace_seq) >= limit)
+		return;
+	seq = atomic_inc_return(&qqcandy_trace_seq);
+	if (seq > limit)
+		return;
+	if (seq == limit)
+		event = "trace_limit";
+	dev = dsi->dev;
+	/* Values can race with other owners; they are observations, not PM holds. */
+	pr_info("QQCANDY_DRM_TRACE v=1 seq=%u event=%s cookie=%u ret=%d aux=%d dsi=%d slave=%u output=%u clkref=%d prepared=%u enabled=%u pm_active=%u pm_enabled=%u pm_usage=%d phy_init=%d phy_power=%d dsc=%d\n",
+		seq, event, cookie, ret, aux, dsi->ddp_comp.id,
+		READ_ONCE(dsi->is_slave), READ_ONCE(dsi->output_en),
+		READ_ONCE(dsi->clk_refcnt), READ_ONCE(dsi->panel->prepared),
+		READ_ONCE(dsi->panel->enabled), pm_runtime_active(dev),
+		pm_runtime_enabled(dev), atomic_read(&dev->power.usage_count),
+		!IS_ERR_OR_NULL(dsi->phy) ? READ_ONCE(dsi->phy->init_count) : -1,
+		!IS_ERR_OR_NULL(dsi->phy) ? READ_ONCE(dsi->phy->power_count) : -1,
+		(dsi->ext && dsi->ext->params) ?
+			!!READ_ONCE(dsi->ext->params->dsc_params.enable) : -1);
+}
+
+u32 mtk_qqcandy_drm_trace_addon(struct drm_crtc *crtc, const char *event,
+			u32 cookie, int ret, int async)
+{
+	struct mtk_ddp_comp *comp;
+	struct mtk_dsi *dsi;
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_drm_private *priv;
+
+	if (!READ_ONCE(qqcandy_first_enable_trace) || !crtc || !crtc->dev)
+		return 0;
+	priv = crtc->dev->dev_private;
+	if (!priv || !priv->data || priv->data->mmsys_id != MMSYS_MT6895)
+		return 0;
+	mtk_crtc = to_mtk_crtc(crtc);
+	comp = mtk_ddp_comp_request_output(mtk_crtc);
+	if (!comp || comp->id != DDP_COMPONENT_DSI0)
+		return 0;
+	dsi = container_of(comp, struct mtk_dsi, ddp_comp);
+	if (!mtk_qqcandy_drm_trace_target(dsi))
+		return 0;
+	if (!cookie)
+		cookie = atomic_inc_return(&qqcandy_trace_cookie);
+	mtk_qqcandy_drm_trace(dsi, event, cookie, ret, async);
+	return cookie;
+}
+
+static int mtk_qqcandy_panel_prepare(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	mtk_qqcandy_drm_trace(dsi, "panel_prepare_begin", 0, 0, 0);
+	ret = drm_panel_prepare(dsi->panel);
+	mtk_qqcandy_drm_trace(dsi, "panel_prepare_done", 0, ret, 0);
+	return ret;
+}
+
+static int mtk_qqcandy_panel_enable(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	mtk_qqcandy_drm_trace(dsi, "panel_enable_begin", 0, 0, 0);
+	ret = drm_panel_enable(dsi->panel);
+	mtk_qqcandy_drm_trace(dsi, "panel_enable_done", 0, ret, 0);
+	return ret;
+}
+
+static int mtk_qqcandy_panel_disable(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	mtk_qqcandy_drm_trace(dsi, "panel_disable_begin", 0, 0, 0);
+	ret = drm_panel_disable(dsi->panel);
+	mtk_qqcandy_drm_trace(dsi, "panel_disable_done", 0, ret, 0);
+	return ret;
+}
+
+static int mtk_qqcandy_panel_unprepare(struct mtk_dsi *dsi)
+{
+	int ret;
+
+	mtk_qqcandy_drm_trace(dsi, "panel_unprepare_begin", 0, 0, 0);
+	ret = drm_panel_unprepare(dsi->panel);
+	mtk_qqcandy_drm_trace(dsi, "panel_unprepare_done", 0, ret, 0);
+	return ret;
+}
 
 int dbg_always_ultra;
 module_param(dbg_always_ultra, int, 0644);
@@ -2332,14 +2454,17 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	struct device *dev = dsi->dev;
 	struct mtk_ddp_comp *comp = &dsi->ddp_comp;
 	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
-	int ret;
+	int ret, trace_ret;
 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(dsi->phy);
 
 	DDPDBG("%s+\n", __func__);
 
+	mtk_qqcandy_drm_trace(dsi, "poweron_begin", 0, 0, 0);
 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
-		if (++dsi->clk_refcnt != 1)
+		if (++dsi->clk_refcnt != 1) {
+			mtk_qqcandy_drm_trace(dsi, "poweron_ref_only", 0, 0, 0);
 			return 0;
+		}
 	}
 
 	if (dsi->encoder.dev)
@@ -2419,17 +2544,21 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 			}
 		}
 
-		pm_runtime_get_sync(dsi->host.dev);
+		trace_ret = pm_runtime_get_sync(dsi->host.dev);
+		mtk_qqcandy_drm_trace(dsi, "pm_get_done", 0, trace_ret, 0);
 
-		phy_power_on(dsi->phy);
+		trace_ret = phy_power_on(dsi->phy);
+		mtk_qqcandy_drm_trace(dsi, "phy_on_done", 0, trace_ret, 0);
 
 		ret = clk_prepare_enable(dsi->engine_clk);
+		mtk_qqcandy_drm_trace(dsi, "engine_clk_on_done", 0, ret, 0);
 		if (ret < 0) {
 			dev_err(dev, "Failed to enable engine clock: %d\n", ret);
 			goto err_phy_power_off;
 		}
 
 		ret = clk_prepare_enable(dsi->digital_clk);
+		mtk_qqcandy_drm_trace(dsi, "digital_clk_on_done", 0, ret, 0);
 		if (ret < 0) {
 			dev_err(dev, "Failed to enable digital clock: %d\n", ret);
 			goto err_disable_engine_clk;
@@ -2457,6 +2586,7 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	DDPDBG("%s-\n", __func__);
 
+	mtk_qqcandy_drm_trace(dsi, "poweron_done", 0, 0, 0);
 	return 0;
 
 err_disable_engine_clk:
@@ -2471,6 +2601,7 @@ err_refcount:
 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL)
 		dsi->clk_refcnt--;
 
+	mtk_qqcandy_drm_trace(dsi, "poweron_error", 0, ret, 0);
 	return ret;
 }
 
@@ -4958,9 +5089,12 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 {
 	DDPDBG("%s +\n", __func__);
+	mtk_qqcandy_drm_trace(dsi, "poweroff_begin", 0, 0, 0);
 #ifndef CONFIG_FPGA_EARLY_PORTING
 
 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
+		int trace_ret;
+
 		if (dsi->clk_refcnt == 0) {
 			DDPAEE("%s:%d, %s invalid cnt:%d\n",
 				__func__, __LINE__,
@@ -4968,8 +5102,10 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 			return;
 		}
 
-		if (--dsi->clk_refcnt != 0)
+		if (--dsi->clk_refcnt != 0) {
+			mtk_qqcandy_drm_trace(dsi, "poweroff_ref_only", 0, 0, 0);
 			return;
+		}
 
 		if (skip_clk_prepare) {
 			skip_clk_prepare = 0;
@@ -4981,8 +5117,10 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 		writel(0, dsi->regs + DSI_START);
 		writel(0, dsi->regs + dsi->driver_data->reg_cmdq0_ofs);
 
-		phy_power_off(dsi->phy);
-		pm_runtime_put_sync(dsi->host.dev);
+		trace_ret = phy_power_off(dsi->phy);
+		mtk_qqcandy_drm_trace(dsi, "phy_off_done", 0, trace_ret, 0);
+		trace_ret = pm_runtime_put_sync(dsi->host.dev);
+		mtk_qqcandy_drm_trace(dsi, "pm_put_done", 0, trace_ret, 0);
 	}
 #endif
 #ifdef OPLUS_FEATURE_DISPLAY
@@ -4991,6 +5129,7 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 		dsi->ext->funcs->panel_poweroff(dsi->panel);
 	}
 #endif /* OPLUS_FEATURE_DISPLAY */
+	mtk_qqcandy_drm_trace(dsi, "poweroff_done", 0, 0, 0);
 	DDPDBG("%s -\n", __func__);
 }
 
@@ -5015,6 +5154,8 @@ static void mtk_dsi_enter_ulps(struct mtk_dsi *dsi, bool async)
 		priv = mtk_crtc->base.dev->dev_private;
 	else if (dsi->encoder.dev)
 		priv = dsi->encoder.dev->dev_private;
+
+	mtk_qqcandy_drm_trace(dsi, "ulps_enter_begin", 0, 0, async);
 
 	/* reset enter_ulps_done before waiting */
 	reset_dsi_wq(&dsi->enter_ulps_done);
@@ -5041,6 +5182,7 @@ static void mtk_dsi_enter_ulps(struct mtk_dsi *dsi, bool async)
 	if (async == false) {
 		/* wait enter_ulps_done */
 		ret = wait_dsi_wq(&dsi->enter_ulps_done, 2 * HZ);
+		mtk_qqcandy_drm_trace(dsi, "ulps_enter_wait", 0, ret, 0);
 
 		if (ret)
 			DDPDBG("%s success\n", __func__);
@@ -5060,6 +5202,7 @@ static void mtk_dsi_enter_ulps(struct mtk_dsi *dsi, bool async)
 		}
 
 		mtk_dsi_ulps_enter_end(dsi, priv);
+		mtk_qqcandy_drm_trace(dsi, "ulps_enter_done", 0, ret, 0);
 	}
 }
 
@@ -5094,6 +5237,7 @@ static void mtk_dsi_exit_ulps(struct mtk_dsi *dsi, bool async)
 		return;
 	}
 
+	mtk_qqcandy_drm_trace(dsi, "ulps_exit_begin", 0, 0, async);
 	dsi->ulps_wakeup_prd = wake_up_prd;
 
 	/* check lane_num before exit ulps */
@@ -5154,6 +5298,7 @@ static void mtk_dsi_exit_ulps(struct mtk_dsi *dsi, bool async)
 	if (async == false) {
 		/* wait exit_ulps_done */
 		ret = wait_dsi_wq(&dsi->exit_ulps_done, 2 * HZ);
+		mtk_qqcandy_drm_trace(dsi, "ulps_exit_wait", 0, ret, 0);
 		if (ret)
 			DDPDBG("%s success\n", __func__);
 		else {
@@ -5171,6 +5316,7 @@ static void mtk_dsi_exit_ulps(struct mtk_dsi *dsi, bool async)
 			}
 		}
 		mtk_dsi_ulps_exit_end(dsi, async);
+		mtk_qqcandy_drm_trace(dsi, "ulps_exit_done", 0, ret, 0);
 	}
 }
 
@@ -5469,6 +5615,7 @@ static int mtk_preconfig_dsi_enable(struct mtk_dsi *dsi)
 #endif
 	mtk_dsi_clk_hs_mode(dsi, 1);
 
+	mtk_qqcandy_drm_trace(dsi, "preconfig_hs_requested", 0, 0, 1);
 	return 0;
 }
 
@@ -6279,6 +6426,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 
 	DDPINFO("%s +\n", __func__);
 
+	mtk_qqcandy_drm_trace(dsi, "output_enable_begin", 0, 0, force_lcm_update);
 	if (!mtk_crtc || !mtk_state || !priv || !crtc) {
 		DDPPR_ERR("Fail to get mtk_crtc, mtk_state, priv or crtc, %s,%d\n",
 			__FILE__, __LINE__);
@@ -6301,6 +6449,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 		mtk_dsi_gce_event_cfg(dsi, &dsi->ddp_comp, NULL);
 
 	if (dsi->output_en) {
+		mtk_qqcandy_drm_trace(dsi, "output_enable_already_on", 0, 0, 0);
 		if (mtk_dsi_doze_status_change(dsi)) {
 			mtk_dsi_pre_cmd(dsi, crtc);
 			mtk_output_en_doze_switch(dsi);
@@ -6312,6 +6461,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 
 	if (dsi->slave_dsi) {
 		ret = mtk_preconfig_dsi_enable(dsi->slave_dsi);
+		mtk_qqcandy_drm_trace(dsi->slave_dsi, "preconfig_done", 0, ret, 1);
 		if (ret < 0) {
 			dev_err(dsi->dev, "config slave dsi fail: %d", ret);
 			goto out;
@@ -6319,6 +6469,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 	}
 
 	ret = mtk_preconfig_dsi_enable(dsi);
+	mtk_qqcandy_drm_trace(dsi, "preconfig_done", 0, ret, 0);
 	if (ret < 0) {
 		dev_err(dsi->dev, "config dsi fail: %d", ret);
 		goto out;
@@ -6327,7 +6478,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 	if (dsi->panel) {
 		DDP_PROFILE("[PROFILE] %s panel init start\n", __func__);
 		if (((!dsi->doze_enabled && !dsi->pending_switch) || force_lcm_update)
-			&& drm_panel_prepare(dsi->panel)) {
+			&& mtk_qqcandy_panel_prepare(dsi)) {
 			DDPPR_ERR("failed to prepare the panel\n");
 			goto out;
 		}
@@ -6578,7 +6729,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 		mtk_dsi_start(dsi);
 
 	if (dsi->panel) {
-		if (!dsi->pending_switch && drm_panel_enable(dsi->panel)) {
+		if (!dsi->pending_switch && mtk_qqcandy_panel_enable(dsi)) {
 			DDPPR_ERR("failed to enable the panel\n");
 			goto err_dsi_power_off;
 		}
@@ -6616,10 +6767,12 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 	dsi->doze_enabled = new_doze_state;
 
 out:
+	mtk_qqcandy_drm_trace(dsi, "output_enable_end", 0, 0, force_lcm_update);
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_DDIC);
 	return;
 
 err_dsi_power_off:
+	mtk_qqcandy_drm_trace(dsi, "output_enable_unwind", 0, 0, force_lcm_update);
 	mtk_dsi_stop(dsi);
 	mtk_dsi_poweroff(dsi);
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_DDIC);
@@ -6724,6 +6877,7 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi, struct cmdq_pkt *cmdq_ha
 	bool skip_panel_switch = mtk_dsi_skip_panel_switch(dsi);
 
 	DDPINFO("%s+ doze_enabled:%d\n", __func__, new_doze_state);
+	mtk_qqcandy_drm_trace(dsi, "output_disable_begin", 0, 0, force_lcm_update);
 	if (!dsi->output_en)
 		return;
 
@@ -6731,7 +6885,7 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi, struct cmdq_pkt *cmdq_ha
 
 	/* 1. If not doze mode, turn off backlight */
 	if (dsi->panel && ((!new_doze_state && !skip_panel_switch) || force_lcm_update)) {
-		if (drm_panel_disable(dsi->panel)) {
+		if (mtk_qqcandy_panel_disable(dsi)) {
 			DRM_ERROR("failed to disable the panel\n");
 			return;
 		}
@@ -6800,7 +6954,7 @@ SKIP_WAIT_FRAME_DONE:
 				dsi->ext->funcs->panel_deinit(dsi->panel);
 				CRTC_MMP_MARK(crtc_idx, dsi_suspend, 2, 2);
 			}
-			if (drm_panel_unprepare(dsi->panel))
+			if (mtk_qqcandy_panel_unprepare(dsi))
 				DRM_ERROR("failed to unprepare the panel\n");
 			CRTC_MMP_MARK(crtc_idx, dsi_suspend, 2, 3);
 #ifdef OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT
@@ -6844,6 +6998,7 @@ SKIP_WAIT_FRAME_DONE:
 	}
 	dsi->output_en = false;
 	dsi->doze_enabled = new_doze_state;
+	mtk_qqcandy_drm_trace(dsi, "output_disable_done", 0, 0, force_lcm_update);
 
 	/* usually inside NST_LOCK(atomic commit) or CRTC_LOCK(for esd recover) */
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_DDIC);
@@ -17968,8 +18123,11 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 #ifndef CONFIG_MTK_DISP_NO_LK
 	/* set ccf reference cnt = 1 */
-	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL)
-		pm_runtime_get_sync(dev);
+	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
+		int trace_ret = pm_runtime_get_sync(dev);
+
+		mtk_qqcandy_drm_trace(dsi, "handoff_pm_get_done", 0, trace_ret, 0);
+	}
 #endif
 
 	pwr_node = of_parse_phandle(dev->of_node, "pwr-handle", 0);
@@ -17982,15 +18140,19 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 		dsi->ddp_comp.id == DDP_COMPONENT_DSI0) || dsi->is_slave) {
 #ifndef CONFIG_MTK_DISP_NO_LK
 		if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
-			phy_power_on(dsi->phy);
+			int trace_ret = phy_power_on(dsi->phy);
+
+			mtk_qqcandy_drm_trace(dsi, "handoff_phy_on_done", 0, trace_ret, 0);
 			/* only prepare dsi clk after vdisp api been attached */
 			if (!pwr_node) {
 				ret = clk_prepare_enable(dsi->engine_clk);
+				mtk_qqcandy_drm_trace(dsi, "handoff_engine_clk_done", 0, ret, 0);
 				if (ret < 0)
 					DDPPR_ERR("%s Failed to enable engine clock: %d\n",
 						__func__, ret);
 
 				ret = clk_prepare_enable(dsi->digital_clk);
+				mtk_qqcandy_drm_trace(dsi, "handoff_digital_clk_done", 0, ret, 0);
 				if (ret < 0)
 					DDPPR_ERR("%s Failed to enable digital clock: %d\n",
 						__func__, ret);
@@ -18009,6 +18171,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 #endif
 	}
 
+	mtk_qqcandy_drm_trace(dsi, "probe_handoff", 0, 0, 0);
 	platform_set_drvdata(pdev, dsi);
 
 	ret = component_add(&pdev->dev, &mtk_dsi_component_ops);

@@ -222,6 +222,12 @@ struct mtk_dsi {
 	bool modes_filled;
 };
 
+/* Bounded qqcandy diagnostics; never obtains power or accesses MMIO. */
+void mtk_qqcandy_drm_trace(struct mtk_dsi *dsi, const char *event,
+			u32 cookie, int ret, int aux);
+u32 mtk_qqcandy_drm_trace_addon(struct drm_crtc *crtc, const char *event,
+			u32 cookie, int ret, int async);
+
 enum dsi_porch_type;
 extern int dsi_cmd_v2_dbg[DSI_CMD_V2_SCN_NUM];
 extern int esd_flush_fail_flag;
