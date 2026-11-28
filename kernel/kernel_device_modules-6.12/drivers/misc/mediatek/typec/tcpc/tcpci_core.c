@@ -365,20 +365,32 @@ struct tcpc_device *tcpc_dev_get_by_name(const char *name)
 }
 EXPORT_SYMBOL(tcpc_dev_get_by_name);
 
+static void tcpc_device_stop(struct tcpc_device *tcpc)
+{
+	disable_delayed_work_sync(&tcpc->event_init_work);
+#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+#if CONFIG_USB_PD_REV30
+	if (tcpc->bat_psy) {
+		power_supply_unreg_notifier(&tcpc->bat_nb);
+		disable_delayed_work_sync(&tcpc->bat_update_work);
+		power_supply_put(tcpc->bat_psy);
+	}
+#endif /* CONFIG_USB_PD_REV30 */
+	disable_delayed_work_sync(&tcpc->tx_pending_work);
+	tcpci_event_deinit(tcpc);
+#endif /* CONFIG_USB_POWER_DELIVERY */
+	tcpci_timer_deinit(tcpc);
+	destroy_workqueue(tcpc->evt_wq);
+}
+
 static void tcpc_device_release(struct device *dev)
 {
 	struct tcpc_device *tcpc = to_tcpc_device(dev);
+	int i;
 
-	pr_info("%s : %s device release\n", __func__, dev_name(dev));
-	PD_WARN_ON(tcpc == NULL);
-	/* Un-init pe thread */
-#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
-	tcpci_event_deinit(tcpc);
-#endif /* CONFIG_USB_POWER_DELIVERY */
-	/* Un-init timer thread */
-	tcpci_timer_deinit(tcpc);
-	/* Un-init Mutex */
-	/* Do initialization */
+	for (i = 0; i < TCP_NOTIFY_IDX_NR; i++)
+		srcu_cleanup_notifier_head(&tcpc->evt_nh[i]);
+	kfree(tcpc);
 }
 
 static void tcpc_event_init_work(struct work_struct *work);
@@ -390,13 +402,15 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 	int ret = 0, i = 0;
 
 	pr_info("%s register tcpc device (%s)\n", __func__, tcpc_desc->name);
-	tcpc = devm_kzalloc(parent, sizeof(*tcpc), GFP_KERNEL);
-	if (!tcpc) {
-		pr_err("%s : allocate tcpc memory failed\n", __func__);
-		return NULL;
-	}
+	tcpc = kzalloc(sizeof(*tcpc), GFP_KERNEL);
+	if (!tcpc)
+		return ERR_PTR(-ENOMEM);
 
 	tcpc->evt_wq = alloc_ordered_workqueue("%s", 0, tcpc_desc->name);
+	if (!tcpc->evt_wq) {
+		kfree(tcpc);
+		return ERR_PTR(-ENOMEM);
+	}
 	for (i = 0; i < TCP_NOTIFY_IDX_NR; i++)
 		srcu_init_notifier_head(&tcpc->evt_nh[i]);
 
@@ -413,7 +427,6 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 	tcpc->dev.release = tcpc_device_release;
 	dev_set_drvdata(&tcpc->dev, tcpc);
 	tcpc->drv_data = drv_data;
-	dev_set_name(&tcpc->dev, "%s", tcpc_desc->name);
 	tcpc->desc = *tcpc_desc;
 	tcpc->ops = ops;
 	tcpc->typec_local_rp_level = tcpc_desc->rp_lvl;
@@ -424,65 +437,82 @@ struct tcpc_device *tcpc_device_register(struct device *parent,
 	tcpc->tcpc_vconn_supply = tcpc_desc->vconn_supply;
 	ratelimit_state_init(&tcpc->alert_rs, HZ, 500);
 
+	device_initialize(&tcpc->dev);
 	device_set_of_node_from_dev(&tcpc->dev, parent);
-
-	ret = device_register(&tcpc->dev);
-	if (ret) {
-		kfree(tcpc);
-		return ERR_PTR(ret);
-	}
-	device_init_wakeup(&tcpc->dev, true);
-
-	tcpci_timer_init(tcpc);
 	INIT_DELAYED_WORK(&tcpc->event_init_work, tcpc_event_init_work);
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
-	tcpci_event_init(tcpc);
 	init_waitqueue_head(&tcpc->tx_wait_que);
 	atomic_set(&tcpc->tx_pending, 0);
 	mutex_init(&tcpc->rxbuf_lock);
 	INIT_DELAYED_WORK(&tcpc->tx_pending_work, tcpc_tx_pending_work_func);
-	pd_core_init(tcpc);
 #endif /* CONFIG_USB_POWER_DELIVERY */
 
+	ret = dev_set_name(&tcpc->dev, "%s", tcpc_desc->name);
+	if (ret)
+		goto err_put_device;
+
+	ret = tcpci_timer_init(tcpc);
+	if (ret)
+		goto err_put_device;
+
+#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+	ret = pd_core_init(tcpc);
+	if (ret)
+		goto err_put_device;
+
+	ret = tcpci_event_init(tcpc);
+	if (ret)
+		goto err_put_device;
+#endif /* CONFIG_USB_POWER_DELIVERY */
+
+	ret = device_add(&tcpc->dev);
+	if (ret)
+		goto err_put_device;
+	device_init_wakeup(&tcpc->dev, true);
+
 	return tcpc;
+
+err_put_device:
+	tcpc_device_stop(tcpc);
+	put_device(&tcpc->dev);
+	return ERR_PTR(ret);
 }
 EXPORT_SYMBOL(tcpc_device_register);
 
 int tcpc_device_irq_enable(struct tcpc_device *tcpc)
 {
-	int ret;
-
-	if (tcpc->user_complete) {
-		dev_info(&tcpc->dev, "%s: already done\n", __func__);
-		return 0;
-	}
-	tcpc->user_complete = true;
-
-	if (!tcpc->ops->init) {
-		pr_notice("%s Please implment tcpc ops init function\n",
-		__func__);
-		return -EINVAL;
-	}
+	int ret = 0;
 
 	tcpci_lock_typec(tcpc);
+	if (tcpc->user_complete) {
+		dev_info(&tcpc->dev, "%s: already done\n", __func__);
+		goto unlock;
+	}
+
+	if (!tcpc->ops->init) {
+		pr_notice("%s: missing tcpc ops init\n", __func__);
+		ret = -EINVAL;
+		goto unlock;
+	}
+
 	ret = tcpci_init(tcpc, false);
 	if (ret < 0) {
-		tcpci_unlock_typec(tcpc);
-		pr_err("%s tcpc init fail\n", __func__);
-		return ret;
+		pr_err("%s: tcpc init failed\n", __func__);
+		goto unlock;
 	}
 
 	ret = tcpc_typec_init(tcpc, tcpc->desc.role_def);
-	tcpci_unlock_typec(tcpc);
 	if (ret < 0) {
-		pr_err("%s : tcpc typec init fail\n", __func__);
-		return ret;
+		pr_err("%s: tcpc typec init failed\n", __func__);
+		goto unlock;
 	}
 
+	tcpc->user_complete = true;
 	schedule_delayed_work(&tcpc->event_init_work, 0);
-
 	pr_info("%s : tcpc irq enable OK!\n", __func__);
-	return 0;
+unlock:
+	tcpci_unlock_typec(tcpc);
+	return ret;
 }
 EXPORT_SYMBOL(tcpc_device_irq_enable);
 
@@ -841,6 +871,7 @@ void tcpc_device_unregister(struct device *dev, struct tcpc_device *tcpc)
 	if (!tcpc)
 		return;
 
+	tcpc_device_stop(tcpc);
 	tcpc_typec_deinit(tcpc);
 	device_unregister(&tcpc->dev);
 

@@ -1236,12 +1236,12 @@ int tcpci_event_init(struct tcpc_device *tcpc)
 	tcpc->event_task = kthread_run(tcpc_event_thread_fn, tcpc,
 				       "tcpc_event_%s", tcpc->desc.name);
 
-	return 0;
+	return PTR_ERR_OR_ZERO(tcpc->event_task);
 }
 
 int tcpci_event_deinit(struct tcpc_device *tcpc)
 {
-	if (tcpc->event_task != NULL)
+	if (!IS_ERR_OR_NULL(tcpc->event_task))
 		kthread_stop(tcpc->event_task);
 
 	return 0;

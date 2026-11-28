@@ -502,8 +502,6 @@ int tcpci_timer_init(struct tcpc_device *tcpc)
 
 	init_waitqueue_head(&tcpc->timer_wait_que);
 	tcpc->timer_tick = 0;
-	tcpc->timer_task = kthread_run(tcpc_timer_thread_fn, tcpc,
-				       "tcpc_timer_%s", tcpc->desc.name);
 	for (i = 0; i < PD_TIMER_NR; i++) {
 		alarm_init(&tcpc->tcpc_timer[i].alarm,
 			   ALARM_REALTIME, tcpc_timer_call);
@@ -511,12 +509,20 @@ int tcpci_timer_init(struct tcpc_device *tcpc)
 		tcpc->tcpc_timer[i].en = false;
 	}
 
+	tcpc->timer_task = kthread_run(tcpc_timer_thread_fn, tcpc,
+				       "tcpc_timer_%s", tcpc->desc.name);
+	if (IS_ERR(tcpc->timer_task))
+		return PTR_ERR(tcpc->timer_task);
+
 	pr_info("%s : init OK\n", __func__);
 	return 0;
 }
 
 int tcpci_timer_deinit(struct tcpc_device *tcpc)
 {
+	if (IS_ERR_OR_NULL(tcpc->timer_task))
+		return 0;
+
 	kthread_stop(tcpc->timer_task);
 	mutex_lock(&tcpc->timer_lock);
 	tcpc_reset_timer_range(tcpc, 0, PD_TIMER_NR);

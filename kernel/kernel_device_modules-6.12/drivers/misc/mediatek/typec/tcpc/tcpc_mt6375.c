@@ -2319,8 +2319,8 @@ static int mt6375_register_tcpcdev(struct mt6375_tcpc_data *ddata)
 	struct tcpc_device *tcpc = NULL;
 
 	tcpc = tcpc_device_register(ddata->dev, desc, &mt6375_tcpc_ops, ddata);
-	if (IS_ERR_OR_NULL(tcpc))
-		return -EINVAL;
+	if (IS_ERR(tcpc))
+		return PTR_ERR(tcpc);
 	ddata->tcpc = tcpc;
 
 #if CONFIG_USB_PD_DISABLE_PE
@@ -2515,7 +2515,6 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	if (!ddata)
 		return -ENOMEM;
 	ddata->dev = &pdev->dev;
-	platform_set_drvdata(pdev, ddata);
 
 	ddata->rmap = dev_get_regmap(ddata->dev->parent, NULL);
 	if (!ddata->rmap) {
@@ -2550,22 +2549,22 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	ret = mt6375_register_tcpcdev(ddata);
-	if (ret < 0) {
-		dev_err(ddata->dev, "failed to register tcpcdev(%d)\n", ret);
-		return ret;
-	}
-
 	ret = mt6375_check_revision(ddata);
 	if (ret < 0) {
 		dev_notice(ddata->dev, "failed to check revision(%d)\n", ret);
-		goto err;
+		return ret;
 	}
 
 	ret = mt6375_sw_reset(ddata);
 	if (ret < 0) {
 		dev_err(ddata->dev, "failed to reset sw(%d)\n", ret);
-		goto err;
+		return ret;
+	}
+
+	ret = mt6375_register_tcpcdev(ddata);
+	if (ret < 0) {
+		dev_err(ddata->dev, "failed to register tcpcdev(%d)\n", ret);
+		return ret;
 	}
 
 	if (ddata->desc->en_fod) {
@@ -2615,6 +2614,7 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 #ifdef OPLUS_FEATURE_CHG_BASIC
 	device_init_wakeup(ddata->dev, true);
 #endif
+	platform_set_drvdata(pdev, ddata);
 	dev_info(ddata->dev, "%s successfully!\n", __func__);
 	return 0;
 err:
