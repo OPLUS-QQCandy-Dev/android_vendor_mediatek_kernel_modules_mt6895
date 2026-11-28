@@ -34,7 +34,9 @@ define_mgk_ddk_ko(
         "mtk-emi.c"
     ],
 
-    hdrs = glob(["**/*.h"]),
+    hdrs = glob(["**/*.h"]) + [
+        "//kernel-6.12:drivers/interconnect/internal.h",
+    ],
     copts = [
         "-I$(srctree)/drivers/interconnect",
     ],
