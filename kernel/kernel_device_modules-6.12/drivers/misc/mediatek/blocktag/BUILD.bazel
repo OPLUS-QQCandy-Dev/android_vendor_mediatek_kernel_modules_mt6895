@@ -52,6 +52,7 @@ define_mgk_ddk_ko(
 	hdrs = [
 		"blocktag-trace.h",
 		"//kernel-6.12:drivers/mmc/core/queue.h",
+		"//kernel-6.12:drivers/mmc/host/cqhci.h",
 	],
 
 	ko_deps = [
