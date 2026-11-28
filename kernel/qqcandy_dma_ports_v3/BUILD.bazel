@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Isolated source candidate; canonical A/B inputs are unchanged.
+load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+package(default_visibility = ["//visibility:public"])
+
+ddk_module(
+    name = "mtk-cqdma",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["drivers/dma/mediatek/mtk-cqdma.c"],
+    hdrs = [
+        "//kernel-6.12:drivers/dma/virt-dma.h",
+        "//kernel-6.12:drivers/dma/dmaengine.h",
+    ],
+    deps = ["//kernel_device_modules-6.12:headers"],
+    copts = ["-I$(ROOT_DIR)/kernel-6.12/drivers/dma"],
+    out = "mtk-cqdma.ko",
+)
+
+ddk_module(
+    name = "mtk-uart-apdma",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["drivers/dma/mediatek/mtk-uart-apdma.c"],
+    hdrs = [
+        "//kernel-6.12:drivers/dma/virt-dma.h",
+        "//kernel-6.12:drivers/dma/dmaengine.h",
+        "//kernel-6.12:drivers/tty/serial/8250/8250.h",
+        "//kernel-6.12:drivers/tty/serial/serial_mctrl_gpio.h",
+    ],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/sda:irq-dbg.mgk_64_k612.6.12.user",
+    ],
+    copts = [
+        "-I$(ROOT_DIR)/kernel-6.12/drivers/dma",
+        "-I$(ROOT_DIR)/kernel-6.12/drivers/tty/serial/8250",
+    ],
+    out = "mtk-uart-apdma.ko",
+)
+
+ddk_module(
+    name = "8250_mtk",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["drivers/tty/serial/8250/8250_mtk.c"],
+    hdrs = [
+        "//kernel-6.12:drivers/tty/serial/8250/8250.h",
+        "//kernel-6.12:drivers/tty/serial/serial_base.h",
+        "//kernel-6.12:drivers/tty/serial/serial_mctrl_gpio.h",
+        "drivers/tty/serial/8250/8250_mtk.h",
+        "drivers/dma/mediatek/mtk-uart-apdma.h",
+        "drivers/misc/mediatek/uarthub/common/uarthub_drv_export.h",
+    ],
+    includes = ["."],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":mtk-uart-apdma",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/sda:irq-dbg.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/dma/mediatek:apdma_headers",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/uarthub:uarthub_drv_headers",
+    ],
+    copts = [
+        "-Werror",
+        "-I$(ROOT_DIR)/kernel-6.12/$(src)",
+        "-I$(ROOT_DIR)/kernel-6.12/drivers/tty/serial/8250",
+    ],
+    out = "8250_mtk.ko",
+)
