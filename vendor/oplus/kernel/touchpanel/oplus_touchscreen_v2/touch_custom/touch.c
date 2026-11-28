@@ -14,6 +14,13 @@
 #endif
 #include "touch.h"
 
+#ifdef CONFIG_OPLUS_TP_BOOT_PROJECT_FALLBACK
+#include <linux/kstrtox.h>
+
+/* Exported by oplusboot after parsing oplusboot.prjname. */
+extern char prj_name[];
+#endif
+
 #define MAX_CMDLINE_PARAM_LEN 512
 char tp_dsi_display_primary[MAX_CMDLINE_PARAM_LEN];
 char tp_dsi_display_secondary[MAX_CMDLINE_PARAM_LEN];
@@ -82,13 +89,29 @@ bool tp_judge_ic_match(char *tp_ic_name)
 }
 EXPORT_SYMBOL(tp_judge_ic_match);
 
+/* Keep a valid project DT authoritative; this fallback is local to TP matching. */
+static unsigned int tp_get_match_project(void)
+{
+	unsigned int project = get_project();
+#ifdef CONFIG_OPLUS_TP_BOOT_PROJECT_FALLBACK
+	unsigned int boot_project;
+
+	if (!project && !kstrtouint(prj_name, 10, &boot_project)) {
+		pr_info("[TP] project DT unavailable, using boot project %u\n",
+			boot_project);
+		return boot_project;
+	}
+#endif
+	return project;
+}
+
 int tp_judge_ic_match_commandline(struct panel_info *panel_data)
 {
 	int prj_id = 0;
 	int i = 0;
 	struct touch_custom_data *p_touch_custom_data = NULL;
 
-	prj_id = get_project();
+	prj_id = tp_get_match_project();
 
 	p_touch_custom_data = kzalloc(sizeof(struct touch_custom_data), GFP_KERNEL|GFP_DMA);
 	if (p_touch_custom_data == NULL) {

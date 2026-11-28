@@ -13,6 +13,7 @@ def define_oplus_local_modules():
     kernel_build_variant = "{}_{}".format(target, variant)
     kernel_version = oplus_ddk_get_kernel_version()
     bazel_support_target = oplus_ddk_get_target()
+    tp_custom_local_defines = ["CONFIG_OPLUS_FEATURE_OPROJECT"]
 
     if bazel_support_target == "canoe" :
         oplusboot_ko_deps = [
@@ -52,7 +53,9 @@ def define_oplus_local_modules():
         if version_compare(kernel_version, "6.12") :
             tp_custom_ko_deps = [
                 "//kernel_device_modules-{}/drivers/soc/oplus/boot:oplus_bsp_boot_projectinfo".format(kernel_version),
+                "//kernel_device_modules-{}/drivers/soc/oplus/boot:oplusboot".format(kernel_version),
             ]
+            tp_custom_local_defines += ["CONFIG_OPLUS_TP_BOOT_PROJECT_FALLBACK"]
             tp_common_ko_deps = [
                 "//vendor/oplus/kernel/touchpanel/oplus_touchscreen_v2:oplus_bsp_tp_custom",
                 "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:mtk_disp_notify".format(kernel_version),
@@ -453,7 +456,7 @@ def define_oplus_local_modules():
         ko_deps = tp_custom_ko_deps + oplus_bsp_boot_projectinfo_ko_deps,
         includes = ["."],
         copts = copts,
-        local_defines = ["CONFIG_OPLUS_FEATURE_OPROJECT"],
+        local_defines = tp_custom_local_defines,
     )
 
     define_oplus_ddk_module(
