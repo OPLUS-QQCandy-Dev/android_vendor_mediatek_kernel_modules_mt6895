@@ -46,6 +46,26 @@ static int mtk_rtc_write_trigger(struct mt6685_rtc *rtc);
 
 static int counter;
 
+/* Private lifetime state; keep the shared MT6685 register ABI unchanged. */
+struct mtk_rtc_lifecycle {
+	struct mt6685_rtc rtc;
+	bool stopping;
+	bool irq_requested;
+	bool irq_wake_enabled;
+	bool wakeup_enabled;
+	bool irq_control_changed;
+	unsigned int irq_control;
+#ifdef SUPPORT_PWR_OFF_ALARM
+	bool notifier_registered;
+	struct wakeup_source *suspend_lock;
+#endif
+};
+
+static struct mtk_rtc_lifecycle *mtk_rtc_lifecycle(struct mt6685_rtc *rtc)
+{
+	return container_of(rtc, struct mtk_rtc_lifecycle, rtc);
+}
+
 static const struct rtc_time default_alm = {
 	.tm_year = 1970 - RTC_MIN_YEAR,
 	.tm_mon = 1,
@@ -306,7 +326,6 @@ static void mtk_rtc_enable_k_eosc(struct device *dev)
 #ifdef SUPPORT_PWR_OFF_ALARM
 
 static u32 bootmode = NORMAL_BOOT;
-static struct wakeup_source *mt6685_rtc_suspend_lock;
 static struct mutex rtc_shutdown_lock;
 static bool rtc_pm_notifier_registered;
 static bool kpoc_alarm;
@@ -322,6 +341,9 @@ static int rtc_pm_event(struct notifier_block *notifier, unsigned long pm_event,
 {
 	struct mt6685_rtc *rtc = container_of(notifier,
 		struct mt6685_rtc, pm_nb);
+
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping))
+		return NOTIFY_DONE;
 
 	switch (pm_event) {
 	case PM_SUSPEND_PREPARE:
@@ -361,6 +383,8 @@ static void mtk_rtc_work_queue(struct work_struct *work)
 	unsigned int msecs;
 
 	ret = wait_for_completion_timeout(&rtc->comp, msecs_to_jiffies(30000));
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping))
+		return;
 	if (!ret) {
 		dev_notice(rtc->rtc_dev->dev.parent, "%s timeout\n", __func__);
 		WARN_ON(1);
@@ -380,6 +404,8 @@ static void mtk_rtc_delayed_work_queue(struct work_struct *work)
 	unsigned int msecs;
 
 	ret = wait_for_completion_timeout(&rtc->comp, msecs_to_jiffies(30000));
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping))
+		return;
 	if (!ret) {
 		dev_notice(rtc->rtc_dev->dev.parent, "%s timeout\n", __func__);
 		WARN_ON(1);
@@ -394,7 +420,11 @@ static void mtk_rtc_delayed_work_queue(struct work_struct *work)
 
 static void mtk_rtc_reboot(struct mt6685_rtc *rtc)
 {
-	__pm_stay_awake(mt6685_rtc_suspend_lock);
+	struct mtk_rtc_lifecycle *lifetime = mtk_rtc_lifecycle(rtc);
+
+	if (READ_ONCE(lifetime->stopping))
+		return;
+	__pm_stay_awake(lifetime->suspend_lock);
 
 	init_completion(&rtc->comp);
 //	schedule_work_on(cpumask_first(cpu_online_mask), &rtc->work);
@@ -802,6 +832,9 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 	struct rtc_time nowtm, tm;
 	u8 ext_rtc_con = 0;
 #endif
+
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping))
+		return IRQ_NONE;
 
 	mutex_lock(&rtc->lock);
 
@@ -1415,9 +1448,7 @@ int rtc_alarm_set_power_on(struct device *dev, struct rtc_wkalrm *alm)
 	else
 		alm->enabled = 3;
 
-	mtk_rtc_set_alarm(dev, alm);
-
-	return err;
+	return mtk_rtc_set_alarm(dev, alm);
 }
 
 static int mtk_rtc_ioctl(struct device *dev, unsigned int cmd, unsigned long arg)
@@ -1453,10 +1484,14 @@ static int rtc_nvram_read(void *priv, unsigned int offset, void *val,
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(priv);
 	unsigned int ival;
-	int ret;
+	int ret = 0;
 	u8 *buf = val;
 
 	mutex_lock(&rtc->lock);
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping)) {
+		ret = -ENODEV;
+		goto out;
+	}
 
 	for (; bytes; bytes--) {
 		ret = rtc_field_read(rtc,
@@ -1478,12 +1513,16 @@ static int rtc_nvram_write(void *priv, unsigned int offset, void *val,
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(priv);
 	unsigned int ival;
-	int ret;
+	int ret = 0;
 	u8 *buf = val;
 
 	power_on_mclk(rtc);
 
 	mutex_lock(&rtc->lock);
+	if (READ_ONCE(mtk_rtc_lifecycle(rtc)->stopping)) {
+		ret = -ENODEV;
+		goto out;
+	}
 
 	for (; bytes; bytes--) {
 		ival = *buf++;
@@ -1521,8 +1560,63 @@ static int mtk_rtc_set_spare(struct device *dev)
 	return ret;
 }
 
+/* Quiesce callbacks before devres releases the RTC device, IRQ and regmap. */
+static void mtk_rtc_cleanup(struct platform_device *pdev)
+{
+	struct mt6685_rtc *rtc = platform_get_drvdata(pdev);
+	struct mtk_rtc_lifecycle *lifetime = mtk_rtc_lifecycle(rtc);
+	int ret;
+
+	WRITE_ONCE(lifetime->stopping, true);
+	/* Wait for class operations and reject new ones until devres unregisters. */
+	mutex_lock(&rtc->rtc_dev->ops_lock);
+	rtc->rtc_dev->ops = NULL;
+	mutex_unlock(&rtc->rtc_dev->ops_lock);
+	if (lifetime->irq_requested) {
+		disable_irq(rtc->irq);
+		lifetime->irq_requested = false;
+	}
+	if (lifetime->irq_wake_enabled) {
+		disable_irq_wake(rtc->irq);
+		lifetime->irq_wake_enabled = false;
+	}
+#ifdef SUPPORT_PWR_OFF_ALARM
+#if IS_ENABLED(CONFIG_PM)
+	if (lifetime->notifier_registered) {
+		unregister_pm_notifier(&rtc->pm_nb);
+		lifetime->notifier_registered = false;
+	}
+#endif
+	rtc_pm_notifier_registered = false;
+	/* A running KPOC worker must leave its wait without initiating a reboot. */
+	complete_all(&rtc->comp);
+	cancel_work_sync(&rtc->work);
+	cancel_delayed_work_sync(&rtc->delay_work);
+	kpoc_alarm = false;
+	if (lifetime->suspend_lock) {
+		__pm_relax(lifetime->suspend_lock);
+		wakeup_source_unregister(lifetime->suspend_lock);
+		lifetime->suspend_lock = NULL;
+	}
+#endif
+	if (lifetime->irq_control_changed) {
+		mutex_lock(&rtc->lock);
+		ret = rtc_update_bits(rtc, SCK_TOP_INT_CON0,
+				EN_RTC_INTERRUPT, lifetime->irq_control);
+		mutex_unlock(&rtc->lock);
+		if (ret)
+			dev_warn(&pdev->dev, "failed to restore RTC interrupt control: %d\n", ret);
+		lifetime->irq_control_changed = false;
+	}
+	if (lifetime->wakeup_enabled) {
+		device_init_wakeup(&pdev->dev, false);
+		lifetime->wakeup_enabled = false;
+	}
+}
+
 static int mtk_rtc_probe(struct platform_device *pdev)
 {
+	struct mtk_rtc_lifecycle *lifetime;
 	struct mt6685_rtc *rtc;
 	struct device_node *np = pdev->dev.of_node;
 	int ret;
@@ -1531,133 +1625,131 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	struct tag_bootmode *tag = NULL;
 #endif
 
-	if (!of_device_is_available(np)) {
-		dev_err(&pdev->dev, "rtc disabled\n");
-		return -1;
-	}
+	if (!of_device_is_available(np))
+		return -ENODEV;
 
-	rtc = devm_kzalloc(&pdev->dev, sizeof(struct mt6685_rtc), GFP_KERNEL);
-	if (!rtc) {
-		//dev_err(&pdev->dev, "devm_kzalloc failed\n");
+	lifetime = devm_kzalloc(&pdev->dev, sizeof(*lifetime), GFP_KERNEL);
+	if (!lifetime)
 		return -ENOMEM;
-	}
+	rtc = &lifetime->rtc;
 
 	rtc->data = of_device_get_match_data(&pdev->dev);
-	if (!rtc->data) {
-		dev_err(&pdev->dev, "of_device_get_match_data failed\n");
+	if (!rtc->data)
 		return -ENODEV;
-	}
 
-	if (of_property_read_u32(pdev->dev.of_node, "base", &rtc->addr_base))
+	if (of_property_read_u32(np, "base", &rtc->addr_base))
 		rtc->addr_base = RTC_DSN_ID;
-
 	pr_notice("%s: rtc->addr_base =0x%x\n", __func__, rtc->addr_base);
 
 	mutex_init(&rtc->lock);
 	mutex_init(&rtc->clk_lock);
 	mutex_init(&rtc_shutdown_lock);
-
 	platform_set_drvdata(pdev, rtc);
+#ifdef SUPPORT_PWR_OFF_ALARM
+	INIT_WORK(&rtc->work, mtk_rtc_work_queue);
+	INIT_DELAYED_WORK(&rtc->delay_work, mtk_rtc_delayed_work_queue);
+	init_completion(&rtc->comp);
+	rtc_pm_notifier_registered = false;
+	kpoc_alarm = false;
+#endif
 
 	rtc->rtc_dev = devm_rtc_allocate_device(&pdev->dev);
-	if (IS_ERR(rtc->rtc_dev)) {
-		dev_err(&pdev->dev, "Failed devm_rtc_allocate_device: %p\n", rtc->rtc_dev);
+	if (IS_ERR(rtc->rtc_dev))
 		return PTR_ERR(rtc->rtc_dev);
-	}
-
 	rtc->regmap = dev_get_regmap(pdev->dev.parent, NULL);
-	if (!rtc->regmap) {
-		pr_err("%s: get regmap failed\n", __func__);
+	if (!rtc->regmap)
 		return -ENODEV;
-	}
 
 #ifdef SUPPORT_PWR_OFF_ALARM
 	if (rtc->data->chip_version == MT6687_SERIES)
 		rtc->ext_sts_support = device_property_read_bool(&pdev->dev, "nvmem-cells");
 
-	mt6685_rtc_suspend_lock =
-		wakeup_source_register(NULL, "mt6685-rtc suspend wakelock");
+	lifetime->suspend_lock =
+		wakeup_source_register(&pdev->dev, "mt6685-rtc suspend wakelock");
+	if (!lifetime->suspend_lock)
+		return -ENOMEM;
 
 	of_chosen = of_find_node_by_path("/chosen");
 	if (!of_chosen)
 		of_chosen = of_find_node_by_path("/chosen@0");
-
 	if (of_chosen) {
-		tag = (struct tag_bootmode *)of_get_property(
-			of_chosen, "atag,boot", NULL);
-		if (!tag)
-			dev_err(&pdev->dev,
-			"%s: failed to get atag,boot\n", __func__);
-		else {
-			dev_notice(&pdev->dev,
-				"%s, bootmode:%d\n", __func__, tag->bootmode);
+		tag = (struct tag_bootmode *)of_get_property(of_chosen, "atag,boot", NULL);
+		if (tag) {
+			dev_notice(&pdev->dev, "%s, bootmode:%d\n", __func__, tag->bootmode);
 			bootmode = tag->bootmode;
+		} else {
+			dev_warn(&pdev->dev, "missing atag,boot\n");
 		}
-	} else
-		dev_err(&pdev->dev,
-			"%s: failed to get /chosen and /chosen@0\n", __func__);
+		of_node_put(of_chosen);
+	}
 
 #if IS_ENABLED(CONFIG_PM)
 	rtc->pm_nb.notifier_call = rtc_pm_event;
 	rtc->pm_nb.priority = 0;
-	if (register_pm_notifier(&rtc->pm_nb))
-		dev_err(&pdev->dev, "rtc pm faile\n");
-	else
-		rtc_pm_notifier_registered = true;
-#endif /* CONFIG_PM */
-
-	INIT_WORK(&rtc->work, mtk_rtc_work_queue);
-	INIT_DELAYED_WORK(&rtc->delay_work, mtk_rtc_delayed_work_queue);
+	ret = register_pm_notifier(&rtc->pm_nb);
+	if (ret)
+		goto err_cleanup;
+	lifetime->notifier_registered = true;
+	rtc_pm_notifier_registered = true;
+#endif
 #endif
 
-	/* Obtain interrupt ID from DTS or MFD */
 	rtc->irq = platform_get_irq(pdev, 0);
-	if (rtc->irq < 0) {
-		dev_err(&pdev->dev, "Failed to get irq(%d)\n", rtc->irq);
-		rtc_pm_notifier_registered = false;
-		unregister_pm_notifier(&rtc->pm_nb);
-		return rtc->irq;
+	if (rtc->irq <= 0) {
+		ret = rtc->irq < 0 ? rtc->irq : -EINVAL;
+		goto err_cleanup;
 	}
-
 	ret = devm_request_threaded_irq(&pdev->dev, rtc->irq, NULL,
-					mtk_rtc_irq_handler_thread,
-					IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
-					"mt6685-rtc", rtc);
-	if (ret) {
-		dev_err(&pdev->dev, "Failed to request alarm IRQ: %d: %d\n",
-			rtc->irq, ret);
-		rtc_pm_notifier_registered = false;
-		unregister_pm_notifier(&rtc->pm_nb);
-		return ret;
-	}
+				mtk_rtc_irq_handler_thread,
+				IRQF_ONESHOT | IRQF_TRIGGER_HIGH, "mt6685-rtc", rtc);
+	if (ret)
+		goto err_cleanup;
+	lifetime->irq_requested = true;
 
-	/*Enable SCK_TOP rtc interrupt*/
+	/* Restore the pre-probe enable bit if any later setup step fails. */
+	ret = rtc_read(rtc, SCK_TOP_INT_CON0, &lifetime->irq_control);
+	if (ret)
+		goto err_cleanup;
+	lifetime->irq_control &= EN_RTC_INTERRUPT;
+	lifetime->irq_control_changed = true;
 	ret = rtc_update_bits(rtc, SCK_TOP_INT_CON0, EN_RTC_INTERRUPT, 1);
-	if (ret < 0)
-		dev_err(&pdev->dev, "Failed to update RTC interrupt control register\n");
+	if (ret)
+		goto err_cleanup;
 
-	device_init_wakeup(&pdev->dev, 1);
-
+	ret = device_init_wakeup(&pdev->dev, true);
+	if (ret)
+		goto err_cleanup;
+	lifetime->wakeup_enabled = true;
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
 
-	if (rtc->data->spare_reg_fields)
-		if (mtk_rtc_set_spare(&pdev->dev))
-			dev_info(&pdev->dev, "spare is not supported\n");
+	if (rtc->data->spare_reg_fields) {
+		ret = mtk_rtc_set_spare(&pdev->dev);
+		if (ret)
+			goto err_cleanup;
+	}
+	ret = enable_irq_wake(rtc->irq);
+	if (ret)
+		goto err_cleanup;
+	lifetime->irq_wake_enabled = true;
+	rtc->cali_is_supported = !!rtc->data->cali_reg_fields;
+	rtc_is_shutdown = 0;
 
+	/* Publish last: HCTOSYS may run immediately once rtc0 is registered. */
 	ret = devm_rtc_register_device(rtc->rtc_dev);
-	if (ret) {
-		dev_err(&pdev->dev, "register rtc device failed\n");
-	};
-
-	enable_irq_wake(rtc->irq);
-
-	if (rtc->data->cali_reg_fields)
-		rtc->cali_is_supported = true;
-
+	if (ret)
+		goto err_cleanup;
 	power_on_mclk(rtc);
 	power_down_mclk(rtc);
-	rtc_is_shutdown = 0;
 	return 0;
+
+err_cleanup:
+	mtk_rtc_cleanup(pdev);
+	return dev_err_probe(&pdev->dev, ret, "RTC setup failed\n");
+}
+
+static void mtk_rtc_remove(struct platform_device *pdev)
+{
+	mtk_rtc_cleanup(pdev);
 }
 
 static void mtk_rtc_shutdown(struct platform_device *pdev)
@@ -1808,6 +1900,7 @@ static struct platform_driver mtk_rtc_driver = {
 		.of_match_table = mt6685_rtc_of_match,
 	},
 	.probe	= mtk_rtc_probe,
+	.remove = mtk_rtc_remove,
 	.shutdown = mtk_rtc_shutdown,
 };
 
