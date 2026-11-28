@@ -563,7 +563,7 @@ extern unsigned long oplus_esd_triggered;
 extern bool oplus_apollo_unsupported(void);
 #endif
 
-static struct drm_device *drm_dev;
+static struct drm_device *dsi_drm_dev;
 static enum dsi_cmd_verion dsi_cmd_ver;
 
 struct mtk_panel_ext *mtk_dsi_get_panel_ext(struct mtk_ddp_comp *comp);
@@ -4294,6 +4294,7 @@ void dump_cur_pos(struct mtk_drm_crtc *mtk_crtc)
 
 int mtk_dsi_fifo_mon_trigger_start_set(bool is_trig_start)
 {
+	struct drm_device *drm_dev = smp_load_acquire(&dsi_drm_dev);
 	struct drm_crtc *crtc;
 	int ret = 0;
 	unsigned int *addr = NULL;
@@ -4306,7 +4307,7 @@ int mtk_dsi_fifo_mon_trigger_start_set(bool is_trig_start)
 	}
 
 	/* this debug cmd only for crtc0 */
-	crtc = list_first_entry(&(drm_dev)->mode_config.crtc_list,
+	crtc = list_first_entry_or_null(&drm_dev->mode_config.crtc_list,
 				typeof(*crtc), head);
 	if (IS_ERR_OR_NULL(crtc)) {
 		DDPINFO("%s failed to find crtc\n", __func__);
@@ -4327,6 +4328,7 @@ EXPORT_SYMBOL(mtk_dsi_fifo_mon_trigger_start_set);
 
 int mtk_hrt_issue_flag_set(bool is_hrt_issue)
 {
+	struct drm_device *drm_dev = smp_load_acquire(&dsi_drm_dev);
 	struct drm_crtc *crtc;
 	int ret = 0;
 	unsigned int *addr = NULL;
@@ -4339,7 +4341,7 @@ int mtk_hrt_issue_flag_set(bool is_hrt_issue)
 	}
 
 	/* this debug cmd only for crtc0 */
-	crtc = list_first_entry(&(drm_dev)->mode_config.crtc_list,
+	crtc = list_first_entry_or_null(&drm_dev->mode_config.crtc_list,
 				typeof(*crtc), head);
 	if (IS_ERR_OR_NULL(crtc)) {
 		DDPINFO("%s failed to find crtc\n", __func__);
@@ -4389,6 +4391,7 @@ EXPORT_SYMBOL(mtk_hrt_issue_flag_set);
 
 static void hrt_issue_timer_callback(struct timer_list *timer)
 {
+	struct drm_device *drm_dev = smp_load_acquire(&dsi_drm_dev);
 	struct drm_crtc *crtc;
 	int ret = 0;
 	unsigned int *addr = NULL;
@@ -4401,7 +4404,7 @@ static void hrt_issue_timer_callback(struct timer_list *timer)
 	}
 
 	/* this debug cmd only for crtc0 */
-	crtc = list_first_entry(&(drm_dev)->mode_config.crtc_list,
+	crtc = list_first_entry_or_null(&drm_dev->mode_config.crtc_list,
 				typeof(*crtc), head);
 	if (IS_ERR_OR_NULL(crtc)) {
 		DDPINFO("%s failed to find crtc\n", __func__);
@@ -12551,6 +12554,7 @@ transfer_cmd:
 
 int mtk_mipi_dsi_cmd(void *dsi, void *handle, struct mtk_dsi_cmd_option *cmd_opt, const struct mtk_dsi_cmd_msg *cmd_msg)
 {
+	struct drm_device *drm_dev = smp_load_acquire(&dsi_drm_dev);
 	struct mtk_dsi *mtk_dsi;
 	struct mtk_drm_private *private;
 	struct mtk_ddp_comp *output_comp;
@@ -17119,7 +17123,7 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
 	if ((mtk_dsi_cmd_version() == DSI_CMD_V2) && dsi->driver_data->support_rd_cmdq)
 		mtk_dsi_mask(dsi, DSI_RX_CON(dsi->driver_data), RX_DATA_SRAM_MODE, RX_DATA_SRAM_MODE);
 
-	drm_dev = drm;
+	smp_store_release(&dsi_drm_dev, drm);
 	DDPMSG("%s-, dsi_cmd_ver=%d\n", __func__, dsi_cmd_ver);
 	return 0;
 
@@ -17138,6 +17142,8 @@ static void mtk_dsi_unbind(struct device *dev, struct device *master,
 	if (dsi->is_slave)
 		return;
 
+	if (READ_ONCE(dsi_drm_dev) == drm)
+		WRITE_ONCE(dsi_drm_dev, NULL);
 	mtk_dsi_destroy_conn_enc(dsi);
 	mipi_dsi_host_unregister(&dsi->host);
 	mtk_ddp_comp_unregister(drm, &dsi->ddp_comp);

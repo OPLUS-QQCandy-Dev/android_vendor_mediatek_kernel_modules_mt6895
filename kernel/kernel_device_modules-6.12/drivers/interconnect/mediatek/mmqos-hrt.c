@@ -383,13 +383,13 @@ void mtk_mmqos_init_hrt(struct mmqos_hrt *hrt)
 {
 	if (!hrt)
 		return;
-	mmqos_hrt = hrt;
-	atomic_set(&mmqos_hrt->lock_count, 0);
-	INIT_DELAYED_WORK(&mmqos_hrt->work, delay_work_handler);
-	BLOCKING_INIT_NOTIFIER_HEAD(&mmqos_hrt->hrt_bw_throttle_notifier);
-	mutex_init(&mmqos_hrt->blocking_lock);
-	init_waitqueue_head(&mmqos_hrt->hrt_wait);
-	mutex_init(&mmqos_hrt->hrt_rec.lock);
+	atomic_set(&hrt->lock_count, 0);
+	INIT_DELAYED_WORK(&hrt->work, delay_work_handler);
+	BLOCKING_INIT_NOTIFIER_HEAD(&hrt->hrt_bw_throttle_notifier);
+	mutex_init(&hrt->blocking_lock);
+	init_waitqueue_head(&hrt->hrt_wait);
+	mutex_init(&hrt->hrt_rec.lock);
+	smp_store_release(&mmqos_hrt, hrt);
 }
 EXPORT_SYMBOL_GPL(mtk_mmqos_init_hrt);
 

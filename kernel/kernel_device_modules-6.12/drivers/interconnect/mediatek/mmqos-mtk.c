@@ -372,14 +372,19 @@ static int update_mm_clk(struct notifier_block *nb,
 
 void mtk_mmqos_is_dualpipe_enable(bool is_enable)
 {
-	gmmqos->dual_pipe_enable = is_enable;
-	pr_notice("%s: %d\n", __func__, gmmqos->dual_pipe_enable);
+	struct mtk_mmqos *mmqos = smp_load_acquire(&gmmqos);
+
+	if (!mmqos)
+		return;
+
+	mmqos->dual_pipe_enable = is_enable;
+	pr_notice("%s: %d\n", __func__, is_enable);
 }
 EXPORT_SYMBOL_GPL(mtk_mmqos_is_dualpipe_enable);
 
 s32 mtk_mmqos_system_qos_update(unsigned short qos_status)
 {
-	struct mtk_mmqos *mmqos = gmmqos;
+	struct mtk_mmqos *mmqos = smp_load_acquire(&gmmqos);
 
 	if (IS_ERR_OR_NULL(mmqos)) {
 		pr_notice("%s is not ready\n", __func__);
@@ -2298,7 +2303,7 @@ void mmqos_hrt_dump(void)
 {
 	u32 larb_id = 0;
 
-	if (mmqos_state == MMQOS_DISABLE) {
+	if (!smp_load_acquire(&gmmqos) || mmqos_state == MMQOS_DISABLE) {
 		MMQOS_DBG("mmqos not enable");
 		return;
 	}
@@ -2393,6 +2398,30 @@ static int get_from_larb_ssc_map(larb_sub_comm_ostdl *larb_ssc_ostdl, int larb_i
 	return -1;
 }
 
+static void mmqos_put_device(void *data)
+{
+	put_device(data);
+}
+
+static struct device *mmqos_get_smi_supplier(struct device *consumer,
+					    struct platform_device *supplier)
+{
+	struct device *dev;
+	int ret;
+
+	if (!supplier)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	dev = &supplier->dev;
+	if (!dev_get_drvdata(dev)) {
+		put_device(dev);
+		return ERR_PTR(-EPROBE_DEFER);
+	}
+
+	ret = devm_add_action_or_reset(consumer, mmqos_put_device, dev);
+	return ret ? ERR_PTR(ret) : dev;
+}
+
 static bool mmqos_met_not_freerun;
 int mtk_mmqos_probe(struct platform_device *pdev)
 {
@@ -2427,26 +2456,10 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 	mmqos = devm_kzalloc(&pdev->dev, sizeof(*mmqos), GFP_KERNEL);
 	if (!mmqos)
 		return -ENOMEM;
-	gmmqos = mmqos;
-
 	mmqos->dev = &pdev->dev;
 	smi_imu = devm_kzalloc(&pdev->dev, sizeof(*smi_imu), GFP_KERNEL);
 	if (!smi_imu)
 		return -ENOMEM;
-
-	last_rec = kzalloc(sizeof(*last_rec), GFP_KERNEL);
-	if (!last_rec)
-		return -ENOMEM;
-
-#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC) && IS_ENABLED(CONFIG_ARM64)
-	va = (unsigned long) last_rec;
-	pa = __pa_nodebug(va);
-	if (va && pa) {
-		ret = mrdump_mini_add_extra_file(va, pa, PAGE_SIZE, "LAST_MMQOS");
-		if (ret)
-			MMQOS_DBG("failed:%d va:%#lx pa:%pa", ret, va, &pa);
-	}
-#endif
 
 	chn_bw_rec = devm_kzalloc(&pdev->dev,
 		sizeof(*chn_bw_rec), GFP_KERNEL);
@@ -2466,23 +2479,30 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 	larb_ssc_ostdl.size = 0;
 	of_for_each_phandle(
 		&it, ret, pdev->dev.of_node, "mediatek,larbs-supply", NULL, 0) {
-		np = of_node_get(it.node);
+		np = it.node;
 		if (!of_device_is_available(np))
 			continue;
 		larb_pdev = of_find_device_by_node(np);
 		if (!larb_pdev) {
-			larb_pdev = of_platform_device_create(
-				np, NULL, &pdev->dev);
-			if (!larb_pdev || !larb_pdev->dev.driver) {
-				of_node_put(np);
-				return -EPROBE_DEFER;
-			}
+			larb_pdev = of_platform_device_create(np, NULL, &pdev->dev);
+			if (larb_pdev)
+				get_device(&larb_pdev->dev);
+		}
+		larb_dev = mmqos_get_smi_supplier(&pdev->dev, larb_pdev);
+		if (IS_ERR(larb_dev)) {
+			of_node_put(np);
+			return PTR_ERR(larb_dev);
 		}
 		if (of_property_read_u32(np, "mediatek,larb-id", &id))
 			id = num_larbs;
-		smi_imu->larb_imu[id].dev = &larb_pdev->dev;
-		if (!of_parse_phandle_with_fixed_args(np, "mediatek,smi-ssc-ostdl", 1, 0, &args)
-			&& larb_ssc_ostdl.size < MMQOS_MAX_LARB_SSC_OSTDL) {
+		if ((unsigned int)id >= MTK_LARB_NR_MAX) {
+			of_node_put(np);
+			return -EINVAL;
+		}
+		smi_imu->larb_imu[id].dev = larb_dev;
+		if (larb_ssc_ostdl.size < MMQOS_MAX_LARB_SSC_OSTDL &&
+		    !of_parse_phandle_with_fixed_args(np, "mediatek,smi-ssc-ostdl", 1, 0, &args)) {
+			of_node_put(args.np);
 			larb_ssc_ostdl.larb_ids[larb_ssc_ostdl.size] = id;
 			larb_ssc_ostdl.sub_comm_port[larb_ssc_ostdl.size] = args.args[0];
 			MMQOS_DBG("larb id:%d sub comm:%d", id,
@@ -2570,7 +2590,7 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 			INIT_LIST_HEAD(&comm_node->list);
 			list_add_tail(&comm_node->list, &mmqos->comm_list);
 			INIT_LIST_HEAD(&comm_node->comm_port_list);
-			comm_node->icc_path = of_icc_get(&pdev->dev,
+			comm_node->icc_path = devm_of_icc_get(&pdev->dev,
 				mmqos_desc->comm_icc_path_names[
 						MASK_8(node->id)]);
 			if (IS_ERR_OR_NULL(comm_node->icc_path)) {
@@ -2578,10 +2598,10 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 					"get icc_path fail:%s\n",
 					mmqos_desc->comm_icc_path_names[
 						MASK_8(node->id)]);
-				ret = -EINVAL;
+				ret = comm_node->icc_path ? PTR_ERR(comm_node->icc_path) : -EINVAL;
 				goto err;
 			}
-			comm_node->icc_hrt_path = of_icc_get(&pdev->dev,
+			comm_node->icc_hrt_path = devm_of_icc_get(&pdev->dev,
 				mmqos_desc->comm_icc_hrt_path_names[
 						MASK_8(node->id)]);
 			if (IS_ERR_OR_NULL(comm_node->icc_hrt_path)) {
@@ -2589,23 +2609,27 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 					"get icc_hrt_path fail:%s\n",
 					mmqos_desc->comm_icc_hrt_path_names[
 						MASK_8(node->id)]);
-				ret = -EINVAL;
+				ret = comm_node->icc_hrt_path ?
+					PTR_ERR(comm_node->icc_hrt_path) : -EINVAL;
 				goto err;
 			}
 			np = of_parse_phandle(pdev->dev.of_node,
 					      "mediatek,commons-supply",
 					      MASK_8(node->id));
 			if (!of_device_is_available(np)) {
-				pr_notice("get common(%d) dev fail\n",
-					  MASK_8(node->id));
-				break;
+				of_node_put(np);
+				dev_notice(&pdev->dev, "common(%d) supplier unavailable\n",
+					   MASK_8(node->id));
+				ret = -EINVAL;
+				goto err;
 			}
 			comm_pdev = of_find_device_by_node(np);
-			if (comm_pdev)
-				comm_node->comm_dev = &comm_pdev->dev;
-			else
-				pr_notice("comm(%d) pdev is null\n",
-					  MASK_8(node->id));
+			of_node_put(np);
+			comm_node->comm_dev = mmqos_get_smi_supplier(&pdev->dev, comm_pdev);
+			if (IS_ERR(comm_node->comm_dev)) {
+				ret = PTR_ERR(comm_node->comm_dev);
+				goto err;
+			}
 			comm_node->comm_reg =
 				devm_regulator_get_optional(comm_node->comm_dev,
 						   "mmdvfs-dvfsrc-vcore");
@@ -2661,8 +2685,6 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 			larb_node->channel_v2 = comm_port_node->channel_v2;
 			larb_node->is_write = node_desc->is_write;
 			larb_node->bw_ratio = node_desc->bw_ratio;
-			/* init disable dualpipe */
-			gmmqos->dual_pipe_enable = false;
 
 			for (j = 0; j < MMQOS_MAX_REPORT_LARB_NUM; j++) {
 				if (node->id == mmqos_desc->report_bw_larbs[j]) {
@@ -2700,8 +2722,6 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 		data->nodes[i] = node;
 	}
 	data->num_nodes = mmqos_desc->num_nodes;
-	mmqos->prov.data = data;
-
 
 	mmqos->max_ratio = mmqos_desc->max_ratio;
 	if (mmqos_desc->max_disp_ostdl == 0)
@@ -2761,18 +2781,40 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 #endif
 	MMQOS_DBG("hrt_total_bw: %d", hrt->hrt_total_bw);
 
+	/* The crash dump registry can retain this address for the boot. */
+	if (!last_rec) {
+		last_rec = kzalloc(PAGE_SIZE, GFP_KERNEL);
+		if (!last_rec) {
+			ret = -ENOMEM;
+			goto err;
+		}
+
+#if IS_ENABLED(CONFIG_MTK_AEE_IPANIC) && IS_ENABLED(CONFIG_ARM64)
+		va = (unsigned long)last_rec;
+		pa = __pa_nodebug(va);
+		if (pa) {
+			ret = mrdump_mini_add_extra_file(va, pa, PAGE_SIZE, "LAST_MMQOS");
+			if (ret)
+				MMQOS_DBG("failed:%d va:%#lx pa:%pa", ret, va, &pa);
+		}
+#endif
+	}
 	hrt->md_scen = mmqos_desc->md_scen;
 	mtk_mmqos_init_hrt(hrt);
 	g_hrt = hrt;
+	rt_mutex_init(&mmqos->bw_lock);
+	platform_set_drvdata(pdev, mmqos);
+
+	/* Expose the topology only after the bandwidth state is usable. */
+	smp_store_release(&gmmqos, mmqos);
+	smp_store_release(&mmqos->prov.data, data);
+
 	mmqos->nb.notifier_call = update_mm_clk;
 	register_mmdvfs_notifier(&mmqos->nb);
 	ret = mtk_mmqos_register_hrt_sysfs(&pdev->dev);
 	if (ret)
 		dev_notice(&pdev->dev, "sysfs create fail\n");
-	platform_set_drvdata(pdev, mmqos);
 	devm_kfree(&pdev->dev, smi_imu);
-
-	rt_mutex_init(&gmmqos->bw_lock);
 
 	/* create proc file */
 	dir = proc_mkdir("mmqos", NULL);
@@ -2820,6 +2862,8 @@ int mtk_mmqos_v2_probe(struct platform_device *pdev)
 	int ret, probe_ret;
 
 	probe_ret = mtk_mmqos_probe(pdev);
+	if (probe_ret)
+		return probe_ret;
 
 	ret = of_property_read_u32(pdev->dev.of_node, "vmmrc-base", &base_tmp);
 	if (ret >= 0) {
@@ -2941,9 +2985,13 @@ void mtk_mmqos_remove(struct platform_device *pdev)
 	//destroy_workqueue(mmqos->wq);
 	mtk_mmqos_unregister_hrt_sysfs(&pdev->dev);
 
-	/* destroy work queue */
-	cancel_delayed_work_sync(&mmqos_delayed_work);
-	destroy_workqueue(mmqos_wq);
+	if (mmqos_wq) {
+		cancel_delayed_work_sync(&mmqos_delayed_work);
+		destroy_workqueue(mmqos_wq);
+		mmqos_wq = NULL;
+	}
+
+	WRITE_ONCE(gmmqos, NULL);
 }
 
 void clear_chnn_bw(void)
@@ -3442,15 +3490,18 @@ u32 larb_port_ostdl;
 
 struct device *get_larb_dev(int larb_id)
 {
+	struct mtk_mmqos *mmqos = smp_load_acquire(&gmmqos);
 	struct icc_onecell_data *icc_data;
 	struct icc_node *node;
 	struct larb_node *larb_node;
 	int i;
 
-	if (larb_id < 0)
+	if (larb_id < 0 || !mmqos)
 		return NULL;
 
-	icc_data = (struct icc_onecell_data *)gmmqos->prov.data;
+	icc_data = smp_load_acquire(&mmqos->prov.data);
+	if (!icc_data)
+		return NULL;
 	for (i = 0; i < icc_data->num_nodes; i++)
 		if (icc_data->nodes[i]->id == SLAVE_LARB(larb_id)) {
 			node = icc_data->nodes[i];

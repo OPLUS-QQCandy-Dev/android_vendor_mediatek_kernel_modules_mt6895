@@ -75,8 +75,6 @@ struct mmdvfs_drv_data {
 	bool mmdvfs_v3_vcp_cb_ready;
 };
 
-static struct regulator *vcore_reg_id;
-
 #define MMDVFS_RECORD_NUM (10)
 struct mmdvfs_opp_record {
 	struct notifier_block nb;
@@ -85,7 +83,7 @@ struct mmdvfs_opp_record {
 	u8 opp_level[MMDVFS_RECORD_NUM];
 };
 
-static struct mmdvfs_opp_record *mmdvfs_dbg;
+static struct mmdvfs_opp_record mmdvfs_dbg;
 
 static u32 log_level;
 enum mmdvfs_log_level {
@@ -225,13 +223,13 @@ static int mmdvfs_dbg_log_cb(struct notifier_block *nb,
 	int i;
 
 	pr_notice("[smi] mmdvfs dump opp level start\n");
-	for (i = mmdvfs_dbg->idx; i < MMDVFS_RECORD_NUM; i++) {
+	for (i = mmdvfs_dbg.idx; i < MMDVFS_RECORD_NUM; i++) {
 		pr_notice("[smi] (time, opp_level) = (%18llu, %d))\n",
-				mmdvfs_dbg->time[i], mmdvfs_dbg->opp_level[i]);
+				mmdvfs_dbg.time[i], mmdvfs_dbg.opp_level[i]);
 	}
-	for (i = 0; i < mmdvfs_dbg->idx; i++) {
+	for (i = 0; i < mmdvfs_dbg.idx; i++) {
 		pr_notice("[smi] (time, opp_level) = (%18llu, %d))\n",
-				mmdvfs_dbg->time[i], mmdvfs_dbg->opp_level[i]);
+				mmdvfs_dbg.time[i], mmdvfs_dbg.opp_level[i]);
 	}
 	pr_notice("[smi] mmdvfs opp level end\n");
 
@@ -254,7 +252,7 @@ static void set_all_clk(struct mmdvfs_drv_data *drv_data,
 		opp_level = 0;
 
 	if (drv_data->ccf_ena_support && ap_ccf_mutex)
-		mmdvfs_set_ccf_enable_mutex(true);
+		mutex_lock(&drv_data->ccf_enable_mutex);
 	mutex_lock(&drv_data->lp_mutex);
 	do {
 		if (drv_data->ccf_ena_support) {
@@ -294,16 +292,16 @@ static void set_all_clk(struct mmdvfs_drv_data *drv_data,
 	} while (0);
 	mutex_unlock(&drv_data->lp_mutex);
 	if (drv_data->ccf_ena_support && ap_ccf_mutex)
-		mmdvfs_set_ccf_enable_mutex(false);
+		mutex_unlock(&drv_data->ccf_enable_mutex);
 
 	blocking_notifier_call_chain(&mmdvfs_notifier_list, opp_level, NULL);
 	if (log_level & 1 << log_freq)
 		pr_notice("set clk to opp level:%d\n", opp_level);
 
 	/* Record mmdvfs opp log*/
-	mmdvfs_dbg->time[mmdvfs_dbg->idx] = ktime_get();
-	mmdvfs_dbg->opp_level[mmdvfs_dbg->idx] = opp_level;
-	mmdvfs_dbg->idx = (mmdvfs_dbg->idx + 1) % MMDVFS_RECORD_NUM;
+	mmdvfs_dbg.time[mmdvfs_dbg.idx] = ktime_get();
+	mmdvfs_dbg.opp_level[mmdvfs_dbg.idx] = opp_level;
+	mmdvfs_dbg.idx = (mmdvfs_dbg.idx + 1) % MMDVFS_RECORD_NUM;
 	if (record_opp_fp) {
 		record_opp_fp(opp_level);
 	}
@@ -381,6 +379,7 @@ static const struct of_device_id of_mmdvfs_match_tbl[] = {
 struct mmdvfs_dbg_data {
 	struct mmdvfs_drv_data *drv_data;
 	struct regulator *reg;
+	struct regulator *vcore_reg;
 	s32 force_step;
 	s32 vote_step;
 	bool is_notifier_registered;
@@ -388,7 +387,12 @@ struct mmdvfs_dbg_data {
 	struct clk *aov_clk[AOV_CLK_NUM];
 };
 
-struct mmdvfs_dbg_data *dbg_data;
+static struct mmdvfs_dbg_data *mmdvfs_debug_data;
+
+static struct mmdvfs_dbg_data *mmdvfs_get_dbg_data(void)
+{
+	return smp_load_acquire(&mmdvfs_debug_data);
+}
 
 static ap_ccf ap_ccf_fp;
 void mmdvfs_ap_ccf_enable_notifier_set_fp(ap_ccf fp)
@@ -399,6 +403,7 @@ EXPORT_SYMBOL_GPL(mmdvfs_ap_ccf_enable_notifier_set_fp);
 
 int mmdvfs_set_ccf_enable_mutex(bool lock)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	struct mmdvfs_drv_data *drv_data;
 
 	if (!dbg_data)  {
@@ -421,6 +426,7 @@ EXPORT_SYMBOL_GPL(mmdvfs_set_ccf_enable_mutex);
 
 int mmdvfs_set_vcp_cb_ready(bool enable)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	struct mmdvfs_drv_data *drv_data;
 
 	if (!dbg_data)  {
@@ -440,6 +446,7 @@ EXPORT_SYMBOL_GPL(mmdvfs_set_vcp_cb_ready);
 
 int mmdvfs_ap_ccf_enable(bool enable)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	struct mmdvfs_drv_data *drv_data;
 
 	if (!dbg_data)  {
@@ -486,6 +493,7 @@ EXPORT_SYMBOL_GPL(mmdvfs_ap_ccf_enable);
  */
 void mmdvfs_set_lp_mode(bool lp_mode)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	struct mmdvfs_drv_data *drv_data;
 	struct mmdvfs_mux_data *mux;
 	int i;
@@ -539,6 +547,7 @@ MODULE_PARM_DESC(lp_mode, "set low power mode");
 
 int mmdvfs_dbg_clk_set(int step, bool is_force)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	struct mmdvfs_drv_data *drv_data;
 	s32 ret = 0;
 	u32 v_real = 0;
@@ -591,8 +600,8 @@ int mmdvfs_dbg_clk_set(int step, bool is_force)
 				|| (last_force_step >= 0 && step < last_force_step)) {
 				regulator_set_voltage(
 					dbg_data->reg, volt, INT_MAX);
-				if (!IS_ERR(vcore_reg_id)) {
-					v_real = regulator_get_voltage(vcore_reg_id);
+				if (!IS_ERR_OR_NULL(dbg_data->vcore_reg)) {
+					v_real = regulator_get_voltage(dbg_data->vcore_reg);
 					pr_notice("%s: step=%d volt=%d r_volt=%d is_force=%d\n",
 							__func__, step, volt, v_real, is_force);
 				}
@@ -601,8 +610,8 @@ int mmdvfs_dbg_clk_set(int step, bool is_force)
 				set_all_clk(drv_data, volt, false, true);
 				regulator_set_voltage(
 					dbg_data->reg, volt, INT_MAX);
-				if (!IS_ERR(vcore_reg_id)) {
-					v_real = regulator_get_voltage(vcore_reg_id);
+				if (!IS_ERR_OR_NULL(dbg_data->vcore_reg)) {
+					v_real = regulator_get_voltage(dbg_data->vcore_reg);
 					pr_notice("%s: step=%d volt=%d r_volt=%d is_force=%d\n",
 							__func__, step, volt, v_real, is_force);
 				}
@@ -671,14 +680,16 @@ module_param(log_level, uint, 0644);
 MODULE_PARM_DESC(log_level, "mmdvfs log level");
 
 #define MAX_DUMP (PAGE_SIZE - 1)
-struct mmdvfs_drv_data *drv_data;
 int dump_setting(char *buf, const struct kernel_param *kp)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
+	struct mmdvfs_drv_data *drv_data;
 	u32 i, j;
 	int length = 0;
 
-	if (!drv_data)
+	if (!dbg_data)
 		return 0;
+	drv_data = dbg_data->drv_data;
 
 	length += snprintf(buf + length, MAX_DUMP  - length,
 		"mux number:%d\n", drv_data->num_muxes);
@@ -732,9 +743,16 @@ static struct kernel_param_ops dump_param_ops = {.get = dump_setting};
 module_param_cb(dump_setting, &dump_param_ops, NULL, 0444);
 MODULE_PARM_DESC(dump_setting, "dump mmdvfs current setting");
 
+static void mmdvfs_remove_opp_table(void *data)
+{
+	dev_pm_opp_of_remove_table(data);
+}
+
 static int mmdvfs_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct mmdvfs_drv_data *drv_data;
+	struct mmdvfs_dbg_data *dbg_data;
 	struct regulator *reg;
 	u32 num_mux = 0, num_hopping = 0;
 	u32 num_clksrc, hopping_rate, num_hopping_rate;
@@ -824,6 +842,9 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	ret = dev_pm_opp_of_add_table(dev);
 	if (ret)
 		return ret;
+	ret = devm_add_action_or_reset(dev, mmdvfs_remove_opp_table, dev);
+	if (ret)
+		return ret;
 
 	freq = 0;
 	while (!IS_ERR(opp = dev_pm_opp_find_freq_ceil(dev, &freq))) {
@@ -864,11 +885,10 @@ static int mmdvfs_probe(struct platform_device *pdev)
 		}
 	}
 
-	vcore_reg_id = regulator_get(dev, "_vcore");
-	if (IS_ERR(vcore_reg_id)) {
-		pr_info("regulator_get vcore_reg_id failed: %ld\n",
-				PTR_ERR(vcore_reg_id));
-	}
+	dbg_data->vcore_reg = devm_regulator_get(dev, "_vcore");
+	if (IS_ERR(dbg_data->vcore_reg))
+		dev_info(dev, "get _vcore regulator failed: %ld\n",
+			 PTR_ERR(dbg_data->vcore_reg));
 
 	of_property_for_each_string(dev->of_node, "mediatek,mux-lp",
 				    lp_mux_prop, lp_clksrc_name) {
@@ -887,9 +907,6 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	mutex_init(&drv_data->lp_mutex);
 	mutex_init(&drv_data->ccf_enable_mutex);
 	drv_data->last_opp_level = MAX_OPP_NUM;
-	mmdvfs_dbg = kzalloc(sizeof(*mmdvfs_dbg), GFP_KERNEL);
-	if (!mmdvfs_dbg)
-		return -ENOMEM;
 
 	mmdvfs_clk_node = of_parse_phandle(dev->of_node, "mediatek,mmdvfs-clk", 0);
 	if (!mmdvfs_clk_node)
@@ -901,19 +918,35 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	}
 	pr_notice("%s: ccf_ena_support:%d\n", __func__, drv_data->ccf_ena_support);
 
-	mmdvfs_dbg->nb.notifier_call = mmdvfs_dbg_log_cb;
-	mtk_smi_dbg_register_notifier(&mmdvfs_dbg->nb);
-
 	drv_data->nb.notifier_call = regulator_event_notify;
 	ret = devm_regulator_register_notifier(reg, &drv_data->nb);
-	if (ret)
-		pr_notice("Failed to register notifier: %d\n", ret);
+	if (ret) {
+		dev_notice(dev, "Failed to register notifier: %d\n", ret);
+		return ret;
+	}
 
-	return ret;
+	mmdvfs_dbg.nb.notifier_call = mmdvfs_dbg_log_cb;
+	mtk_smi_dbg_register_notifier(&mmdvfs_dbg.nb);
+	platform_set_drvdata(pdev, dbg_data);
+	smp_store_release(&mmdvfs_debug_data, dbg_data);
+
+	return 0;
+}
+
+static void mmdvfs_remove(struct platform_device *pdev)
+{
+	struct mmdvfs_dbg_data *dbg_data = platform_get_drvdata(pdev);
+
+	WRITE_ONCE(mmdvfs_debug_data, NULL);
+	if (dbg_data->is_notifier_registered)
+		devm_regulator_unregister_notifier(dbg_data->reg, &dbg_data->drv_data->nb);
+	mtk_smi_dbg_unregister_notifier(&mmdvfs_dbg.nb);
 }
 
 void mtk_mmdvfs_aov_enable(const bool enable)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
+
 	if (!dbg_data)
 		return;
 	dbg_data->is_aov_enable = enable;
@@ -922,6 +955,7 @@ EXPORT_SYMBOL_GPL(mtk_mmdvfs_aov_enable);
 
 static int mmdvfs_set_aov_clk(bool is_sys_resume)
 {
+	struct mmdvfs_dbg_data *dbg_data = mmdvfs_get_dbg_data();
 	int err = 0, i;
 	struct clk *parent;
 
@@ -1000,6 +1034,7 @@ static const struct dev_pm_ops mmdvfs_pm_ops = {
 
 static struct platform_driver mmdvfs_drv = {
 	.probe = mmdvfs_probe,
+	.remove = mmdvfs_remove,
 	.driver = {
 		.name = "mtk-mmdvfs",
 		.of_match_table = of_mmdvfs_match_tbl,

@@ -385,9 +385,15 @@ static void power_reset_imp(struct mtk_smi_pd *smi_pd)
 
 void mtk_smi_common_bw_set(struct device *dev, const u32 port, const u32 val)
 {
-	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
-	struct mtk_smi *common = dev_get_drvdata(larb->smi_common);
+	struct mtk_smi_larb *larb = dev ? dev_get_drvdata(dev) : NULL;
+	struct mtk_smi *common;
 	u32 orig_val, write_val;
+
+	if (!larb || !larb->smi_common)
+		return;
+	common = dev_get_drvdata(larb->smi_common);
+	if (!common)
+		return;
 
 	if (port >= SMI_COMMON_LARB_NR_MAX) { /* max: 8 input larbs. */
 		dev_notice(dev, "%s port invalid:%d, val:%u.\n", __func__,
@@ -426,9 +432,15 @@ bool is_other_ostd_existed(const u32 value, bool is_write)
 
 void mtk_smi_common_ostdl_set(struct device *dev, const u32 port, bool is_write, const u32 val)
 {
-	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
-	struct mtk_smi *common = dev_get_drvdata(larb->smi_common);
+	struct mtk_smi_larb *larb = dev ? dev_get_drvdata(dev) : NULL;
+	struct mtk_smi *common;
 	u32 orig_val, write_val;
+
+	if (!larb || !larb->smi_common)
+		return;
+	common = dev_get_drvdata(larb->smi_common);
+	if (!common)
+		return;
 
 	if (port >= SMI_COMMON_LARB_NR_MAX) { /* max: 8 input larbs. */
 		dev_notice(dev, "%s port invalid:%d, val:%u.\n", __func__,
@@ -473,7 +485,10 @@ static void __mtk_smi_larb_bw_set(struct device *dev, const u32 port, const u32 
 
 void mtk_smi_larb_bw_set(struct device *dev, const u32 port, const u32 val)
 {
-	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+	struct mtk_smi_larb *larb = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!larb)
+		return;
 
 	if (port >= SMI_LARB_PORT_NR_MAX) { /* max: 32 ports for a larb */
 		dev_notice(dev, "%s port invalid:%d, val:%u.\n", __func__,
@@ -499,7 +514,10 @@ EXPORT_SYMBOL_GPL(mtk_smi_larb_bw_set);
 
 void mtk_smi_larb_port_dis_ultra(struct device *dev, const u32 port, bool is_dis_ultra)
 {
-	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+	struct mtk_smi_larb *larb = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!larb)
+		return;
 
 	if (port >= SMI_LARB_PORT_NR_MAX) { /* max: 32 ports for a larb */
 		dev_notice(dev, "%s port invalid:%d\n", __func__,
@@ -562,7 +580,10 @@ static inline bool is_larb_port_can_be_hrt(struct device *dev, const u32 port)
 
 void mtk_smi_set_hrt_perm(struct device *dev, const u32 port, bool is_hrt)
 {
-	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+	struct mtk_smi_larb *larb = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!larb)
+		return;
 
 	if (port >= SMI_LARB_PORT_NR_MAX) { /* max: 32 ports for a larb */
 		dev_notice(dev, "%s port invalid:%d\n", __func__,

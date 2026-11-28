@@ -1477,7 +1477,10 @@ void mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 {
 	int ret = 0;
 	struct arm_smccc_res ares;
-	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	struct mtk_dvfsrc *dvfsrc = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!dvfsrc)
+		return;
 
 	switch (cmd) {
 	case MTK_DVFSRC_CMD_BW_REQUEST:
@@ -1587,7 +1590,12 @@ EXPORT_SYMBOL(mtk_dvfsrc_send_request);
 
 int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
 {
-	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+	struct mtk_dvfsrc *dvfsrc = dev ? dev_get_drvdata(dev) : NULL;
+
+	if (!dvfsrc)
+		return -ENODEV;
+	if (!data)
+		return -EINVAL;
 
 	switch (cmd) {
 	case MTK_DVFSRC_CMD_VCORE_LEVEL_QUERY:
@@ -1765,6 +1773,7 @@ unregister_icc:
 unregister_regulator:
 	platform_device_unregister(dvfsrc->regulator);
 err:
+	platform_set_drvdata(pdev, NULL);
 	return ret;
 }
 
@@ -2390,8 +2399,11 @@ static void mtk_dvfsrc_remove(struct platform_device *pdev)
 {
 	struct mtk_dvfsrc *dvfsrc = platform_get_drvdata(pdev);
 
-	platform_device_unregister(dvfsrc->regulator);
+	platform_device_unregister(dvfsrc->dvfsrc_start);
+	platform_device_unregister(dvfsrc->devfreq);
 	platform_device_unregister(dvfsrc->icc);
+	platform_device_unregister(dvfsrc->regulator);
+	platform_set_drvdata(pdev, NULL);
 }
 
 static const struct of_device_id mtk_dvfsrc_of_match[] = {

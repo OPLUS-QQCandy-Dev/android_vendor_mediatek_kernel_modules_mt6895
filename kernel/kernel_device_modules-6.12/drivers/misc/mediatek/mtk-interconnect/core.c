@@ -368,7 +368,7 @@ static struct icc_node *of_icc_get_from_provider(struct of_phandle_args *spec)
 	rt_mutex_lock(&icc_lock);
 	list_for_each_entry(provider, &icc_providers, provider_list) {
 		if (provider->dev->of_node == spec->np)
-			node = provider->xlate(spec, provider->data);
+			node = provider->xlate(spec, smp_load_acquire(&provider->data));
 		if (!IS_ERR(node))
 			break;
 	}

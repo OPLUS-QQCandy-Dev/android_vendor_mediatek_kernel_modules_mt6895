@@ -557,7 +557,7 @@ int led_brightness_changed_event_to_aal(struct notifier_block *nb, unsigned long
 		PQ_ERR("%s: led_conf is NULL!\n", __func__);
 		return -1;
 	}
-	crtc = disp_pq_get_crtc_from_connector(led_conf->connector_id, g_drm_dev);
+	crtc = disp_pq_get_crtc_from_connector(led_conf->connector_id, smp_load_acquire(&g_drm_dev));
 	if (crtc == NULL) {
 		led_conf->aal_enable = 0;
 		PQ_ERR("%s: connector_id(%d) failed to get crtc!\n", __func__,
@@ -3448,8 +3448,6 @@ static int disp_aal_bind(struct device *dev, struct device *master,
 	struct drm_device *drm_dev = data;
 	int ret;
 
-	if (!g_drm_dev)
-		g_drm_dev = drm_dev;
 	ret = mtk_ddp_comp_register(drm_dev, &priv->ddp_comp);
 	if (ret < 0) {
 		dev_err(dev, "Failed to register component %s: %d\n",
@@ -3457,6 +3455,8 @@ static int disp_aal_bind(struct device *dev, struct device *master,
 		return ret;
 	}
 
+	if (!READ_ONCE(g_drm_dev))
+		smp_store_release(&g_drm_dev, drm_dev);
 	return 0;
 }
 
@@ -3466,6 +3466,8 @@ static void disp_aal_unbind(struct device *dev, struct device *master,
 	struct mtk_disp_aal *priv = dev_get_drvdata(dev);
 	struct drm_device *drm_dev = data;
 
+	if (READ_ONCE(g_drm_dev) == drm_dev)
+		WRITE_ONCE(g_drm_dev, NULL);
 	mtk_ddp_comp_unregister(drm_dev, &priv->ddp_comp);
 }
 
