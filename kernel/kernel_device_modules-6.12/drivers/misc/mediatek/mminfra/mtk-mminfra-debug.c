@@ -6,6 +6,7 @@
 
 #include <linux/module.h>
 #if IS_ENABLED(CONFIG_MTK_MMINFRA)
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -166,6 +167,27 @@ u32 voter_cnt[32] = {0};
 static void mminfra_gals_dump(void);
 #endif
 
+/* Observes existing locals only. Not a rollback/state-machine implementation. */
+static unsigned int qqcandy_mm_trace_limit = 512;
+module_param_named(qqcandy_mm_trace_limit, qqcandy_mm_trace_limit, uint, 0644);
+MODULE_PARM_DESC(qqcandy_mm_trace_limit, "MT6895 MM_INFRA notifier records (0 disables, max 1024)");
+static atomic_t qqcandy_mm_trace_records = ATOMIC_INIT(0);
+
+static void qqcandy_mm_trace(const char *phase, unsigned long flags,
+			     int ret, u32 value, u32 expected)
+{
+	unsigned int limit = min_t(unsigned int, READ_ONCE(qqcandy_mm_trace_limit), 1024);
+
+	if (!limit || atomic_read(&qqcandy_mm_trace_records) >= limit ||
+	    !(of_machine_is_compatible("mediatek,MT6895") ||
+	      of_machine_is_compatible("mediatek,mt6895")))
+		return;
+	if ((unsigned int)atomic_inc_return(&qqcandy_mm_trace_records) > limit)
+		return;
+	pr_notice("qqcandy-mm phase=%s event=%lu ret=%d ref=%d value=%#x expected=%#x\n",
+		  phase, flags, ret, atomic_read(&clk_ref_cnt), value, expected);
+}
+
 static int mminfra_check_scmi_status(void)
 {
 	struct scmi_tinysys_info_st *info;
@@ -221,6 +243,7 @@ static int do_mminfra_bkrs(bool is_restore)
 			}
 		}
 	}
+	qqcandy_mm_trace(is_restore ? "restore" : "backup", 0, err, 0, 0);
 	return err;
 }
 
@@ -354,6 +377,8 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 	u32 val, apsrc_val = 0;
 	bool apsrc_disabled = false;
 
+	qqcandy_mm_trace("notify-entry", flags, 0, 0, 0);
+
 	if (flags == GENPD_NOTIFY_ON) {
 		count = atomic_inc_return(&clk_ref_cnt);
 		if (!no_sleep_pd_cb) {
@@ -370,6 +395,7 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 			cmdq_util_mmuen_devapc_disable();
 			test_base = ioremap(bkrs_reg_pa, 4);
 			val = readl_relaxed(test_base);
+			qqcandy_mm_trace("hre", flags, val == bk_val ? 0 : -EIO, val, bk_val);
 			if (val != bk_val) {
 				pr_notice("%s: HRE restore failed %#x=%x\n",
 					__func__, bkrs_reg_pa, val);
@@ -405,8 +431,10 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 		if (!no_sleep_pd_cb) {
 			if (mminfra_bkrs) {
 				ret = mminfra_check_scmi_status();
-				if (ret)
+				if (ret) {
+					qqcandy_mm_trace("readiness-cancel", flags, ret, 0, 0);
 					return notifier_from_errno(ret);
+				}
 			}
 			if (!skip_apsrc) {
 				apsrc_val = readl(dbg->gce_base + GCE_GCTL_VALUE);
@@ -429,12 +457,14 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 					goto cancel_power_off;
 				}
 			}
+			qqcandy_mm_trace("backup-published", flags, 0, val, bk_val);
 			bk_val = val;
 			iounmap(test_base);
 			count = atomic_read(&clk_ref_cnt);
 			if (count != 1) {
 				pr_notice("%s: wrong clk ref_cnt=%d in PRE_OFF\n",
 					__func__, count);
+				qqcandy_mm_trace("ref-mismatch", flags, 0, count, 1);
 				return NOTIFY_OK;
 			}
 			mminfra_clk_set(false);
@@ -445,11 +475,13 @@ static int mtk_mminfra_pd_callback(struct notifier_block *nb,
 			pr_notice("%s: disable clk ref_cnt=%d\n", __func__, count);
 	}
 
+	qqcandy_mm_trace("notify-exit", flags, 0, 0, 0);
 	return NOTIFY_OK;
 
 cancel_power_off:
 	if (apsrc_disabled)
 		writel(apsrc_val, dbg->gce_base + GCE_GCTL_VALUE);
+	qqcandy_mm_trace("cancel", flags, ret, apsrc_val, 0);
 	pr_notice("%s: cancel power off; ret=%d\n", __func__, ret);
 	return notifier_from_errno(ret);
 }

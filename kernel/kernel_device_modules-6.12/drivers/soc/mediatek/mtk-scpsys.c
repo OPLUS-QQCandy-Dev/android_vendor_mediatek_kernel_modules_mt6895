@@ -2,6 +2,7 @@
 /*
  * Copyright (c) 2015 Pengutronix, Sascha Hauer <kernel@pengutronix.de>
  */
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -607,6 +608,37 @@ static void scpsys_extb_iso_up(struct scp_domain *scpd)
 	writel(val, ctl_addr);
 }
 
+/* qqcandy diagnostic: no register reads or power operations in this path.
+ * A successful provider-exit alone is not a genpd OFF/ON notification.
+ */
+static unsigned int qqcandy_pd_trace_limit = 512;
+module_param_named(qqcandy_pd_trace_limit, qqcandy_pd_trace_limit, uint, 0644);
+MODULE_PARM_DESC(qqcandy_pd_trace_limit, "MT6895 mm_infra phase records (0 disables, max 1024)");
+static atomic_t qqcandy_pd_trace_records = ATOMIC_INIT(0);
+static atomic_t qqcandy_pd_trace_calls = ATOMIC_INIT(0);
+
+static unsigned int qqcandy_pd_trace_begin(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+
+	if (!READ_ONCE(qqcandy_pd_trace_limit) || strcmp(genpd->name, "mm_infra") ||
+	    !of_device_is_compatible(scpd->scp->dev->of_node, "mediatek,mt6895-scpsys"))
+		return 0;
+	return (unsigned int)atomic_inc_return(&qqcandy_pd_trace_calls);
+}
+
+static void qqcandy_pd_trace(unsigned int call, const char *dir,
+			     const char *phase, int ret)
+{
+	unsigned int limit = min_t(unsigned int, READ_ONCE(qqcandy_pd_trace_limit), 1024);
+
+	if (!call || !limit || atomic_read(&qqcandy_pd_trace_records) >= limit)
+		return;
+	if ((unsigned int)atomic_inc_return(&qqcandy_pd_trace_records) > limit)
+		return;
+	pr_notice("qqcandy-pd call=%u dir=%s phase=%s ret=%d\n", call, dir, phase, ret);
+}
+
 static int scpsys_power_on(struct generic_pm_domain *genpd)
 {
 	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
@@ -615,6 +647,9 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	u32 val;
 	int ret, tmp;
 	unsigned int pd_start_time, pd_end_time;
+	unsigned int qq_call = qqcandy_pd_trace_begin(genpd);
+
+	qqcandy_pd_trace(qq_call, "on", "entry", 0);
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
 		pd_start_time = jiffies_to_msecs(jiffies);
@@ -628,10 +663,12 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	}
 
 	ret = scpsys_regulator_enable(scpd);
+	qqcandy_pd_trace(qq_call, "on", "regulator", ret);
 	if (ret < 0)
 		goto err_regulator;
 
 	ret = scpsys_clk_enable(scpd->clk, MAX_CLKS);
+	qqcandy_pd_trace(qq_call, "on", "basic-clk", ret);
 
 	if (ret)
 		goto err_clk;
@@ -640,6 +677,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		pr_info("%s: %s: scpsys_clk_enable clk\n", __func__, genpd->name);
 
 	ret = scpsys_clk_enable(scpd->lp_clk, MAX_CLKS);
+	qqcandy_pd_trace(qq_call, "on", "lp-clk", ret);
 	if (ret)
 		goto err_lp_clk;
 
@@ -654,6 +692,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	else
 		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp > 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	qqcandy_pd_trace(qq_call, "on", "ack1", ret);
 	if (ret < 0)
 		goto err_pwr_ack;
 
@@ -669,6 +708,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	else
 		ret = readx_poll_timeout_atomic(scpsys_sta_2nd_is_on, scpd, tmp, tmp > 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	qqcandy_pd_trace(qq_call, "on", "ack2", ret);
 	if (ret < 0)
 		goto err_pwr_ack;
 
@@ -740,6 +780,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 
 	if (!MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_CLK)) {
 		ret = scpsys_clk_enable(scpd->subsys_clk, MAX_SUBSYS_CLKS);
+		qqcandy_pd_trace(qq_call, "on", "subsys-clk", ret);
 		if (ret < 0)
 			goto err_pwr_ack;
 
@@ -750,21 +791,25 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		}
 
 		ret = scpsys_clk_enable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
+		qqcandy_pd_trace(qq_call, "on", "subsys-lp-clk", ret);
 		if (ret < 0)
 			goto err_pwr_ack;
 	}
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_L2TCM_SRAM)) {
 		ret = scpsys_sram_table_enable(scpd);
+		qqcandy_pd_trace(qq_call, "on", "sram-table", ret);
 		if (ret < 0)
 			goto err_sram;
 	}
 
 	ret = scpsys_sram_enable(scpd, ctl_addr);
+	qqcandy_pd_trace(qq_call, "on", "sram", ret);
 	if (ret < 0)
 		goto err_sram;
 
 	ret = scpsys_bus_protect_disable(scpd, MAX_STEPS - 1);
+	qqcandy_pd_trace(qq_call, "on", "bus-protect", ret);
 	if (ret < 0)
 		goto err_sram;
 
@@ -772,6 +817,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 		scpsys_clk_disable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
 
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
+	qqcandy_pd_trace(qq_call, "on", "lp_clk-disabled", 0);
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE)) {
 		pd_end_time = jiffies_to_msecs(jiffies);
@@ -780,6 +826,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 				genpd->name, (pd_end_time - pd_start_time));
 	}
 
+	qqcandy_pd_trace(qq_call, "on", "provider-exit", 0);
 	return 0;
 
 err_sram:
@@ -796,6 +843,7 @@ err_clk:
 err_regulator:
 	dev_err(scp->dev, "Failed to power on regulator %s(%d)\n", genpd->name, ret);
 
+	qqcandy_pd_trace(qq_call, "on", "error-exit", ret);
 	return ret;
 }
 
@@ -807,12 +855,16 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	u32 val;
 	int ret, tmp;
 	unsigned int pd_start_time, pd_end_time;
+	unsigned int qq_call = qqcandy_pd_trace_begin(genpd);
+
+	qqcandy_pd_trace(qq_call, "off", "entry", 0);
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_PROFILE))
 		pd_start_time = jiffies_to_msecs(jiffies);
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_BYPASS_OFF)) {
 		dev_err(scp->dev, "bypass power off %s for bringup\n", genpd->name);
+		qqcandy_pd_trace(qq_call, "off", "bypass", 0);
 		return 0;
 	}
 
@@ -825,24 +877,29 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	}
 
 	ret = scpsys_clk_enable(scpd->lp_clk, MAX_CLKS);
+	qqcandy_pd_trace(qq_call, "off", "lp-clk", ret);
 	if (ret)
 		goto err_lp_clk;
 
 	ret = scpsys_clk_enable(scpd->subsys_lp_clk, MAX_SUBSYS_CLKS);
+	qqcandy_pd_trace(qq_call, "off", "subsys-lp-clk", ret);
 	if (ret < 0)
 		goto err_subsys_lp_clk;
 
 	ret = scpsys_bus_protect_enable(scpd);
+	qqcandy_pd_trace(qq_call, "off", "bus-protect", ret);
 	if (ret < 0)
 		goto out;
 
 	if (MTK_SCPD_CAPS(scpd, MTK_SCPD_L2TCM_SRAM)) {
 		ret = scpsys_sram_table_disable(scpd);
+		qqcandy_pd_trace(qq_call, "off", "sram-table", ret);
 		if (ret < 0)
 			goto out;
 	}
 
 	ret = scpsys_sram_disable(scpd, ctl_addr);
+	qqcandy_pd_trace(qq_call, "off", "sram", ret);
 	if (ret < 0)
 		goto out;
 
@@ -913,6 +970,7 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	else
 		ret = readx_poll_timeout_atomic(scpsys_sta_is_on, scpd, tmp, tmp == 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	qqcandy_pd_trace(qq_call, "off", "ack1", ret);
 	if (ret < 0)
 		goto out;
 
@@ -927,10 +985,12 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	else
 		ret = readx_poll_timeout_atomic(scpsys_sta_2nd_is_on, scpd, tmp, tmp == 0,
 				MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	qqcandy_pd_trace(qq_call, "off", "ack2", ret);
 	if (ret < 0)
 		goto out;
 
 	scpsys_clk_disable(scpd->clk, MAX_CLKS);
+	qqcandy_pd_trace(qq_call, "off", "clk-disabled", 0);
 
 	if (strcmp("isp_main", genpd->name) == 0)
 		pr_info("%s: %s: scpsys_clk_disable clk\n", __func__, genpd->name);
@@ -938,6 +998,7 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	scpsys_clk_disable(scpd->lp_clk, MAX_CLKS);
 
 	ret = scpsys_regulator_disable(scpd);
+	qqcandy_pd_trace(qq_call, "off", "regulator-off", ret);
 	if (ret < 0)
 		goto out;
 
@@ -948,6 +1009,7 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 				genpd->name, (pd_end_time - pd_start_time));
 	}
 
+	qqcandy_pd_trace(qq_call, "off", "provider-exit", 0);
 	return 0;
 
 err_subsys_lp_clk:
@@ -960,6 +1022,7 @@ out:
 	val = scpsys_regulator_is_enabled(scpd);
 	dev_err(scp->dev, "Failed to power off domain %s(%d %d)\n", genpd->name, ret, val);
 
+	qqcandy_pd_trace(qq_call, "off", "error-exit", ret);
 	return ret;
 }
 
