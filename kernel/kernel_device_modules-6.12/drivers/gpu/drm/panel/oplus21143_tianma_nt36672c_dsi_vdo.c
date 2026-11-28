@@ -23,10 +23,15 @@
 
 #include "mtk_panel_ext.h"
 #include "mtk_drm_graphics_base.h"
+#include "mtk_disp_notify.h"
 
 #define QQCANDY_BIAS_ADDR 0x3e
 #define QQCANDY_DEFAULT_BRIGHTNESS 1023
 #define QQCANDY_MAX_BRIGHTNESS 4095
+
+/* Touch control payload values from touchpanel_common.h. */
+#define QQCANDY_LCD_CTL_TP_LOAD_FW 0x10
+#define QQCANDY_LCD_CTL_CS_ON 0x19
 
 struct qqcandy_panel {
 	struct drm_panel panel;
@@ -582,6 +587,7 @@ static int qqcandy_prepare(struct drm_panel *panel)
 		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 		qqcandy_brightness >> 8, qqcandy_brightness & 0xff,
 	};
+	int blank;
 	int ret;
 
 	ret = qqcandy_power_on(panel);
@@ -595,6 +601,13 @@ static int qqcandy_prepare(struct drm_panel *panel)
 	usleep_range(5000, 5100);
 	gpiod_set_value_cansleep(ctx->reset, 1);
 	usleep_range(15000, 15100);
+
+	/* Restore the stock touch handoff after the LCD reset. */
+	blank = QQCANDY_LCD_CTL_CS_ON;
+	mtk_disp_notifier_call_chain(MTK_DISP_EVENT_FOR_TOUCH, &blank);
+	usleep_range(5000, 5100);
+	blank = QQCANDY_LCD_CTL_TP_LOAD_FW;
+	mtk_disp_notifier_call_chain(MTK_DISP_EVENT_FOR_TOUCH, &blank);
 
 	ctx->transfer_error = 0;
 	qqcandy_panel_init(ctx);
