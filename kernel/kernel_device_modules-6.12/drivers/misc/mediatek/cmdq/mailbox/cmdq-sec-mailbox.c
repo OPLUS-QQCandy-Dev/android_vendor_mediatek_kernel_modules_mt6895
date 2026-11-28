@@ -328,7 +328,7 @@ void cmdq_sec_mbox_enable(void *chan)
 			mtk_mminfra_on_off(true, cmdq->mminfra_all_on_pwr_idx, MM_TYPE_CMDQ) :
 			pm_runtime_get_sync(cmdq->mbox.dev);
 
-		if (ret != 0)
+		if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 			cmdq_err("%s vote mminfra on err:%d", __func__, ret);
 		if (mminfra_power_cb && !mminfra_power_cb())
 			cmdq_err("hwid:%hu usage:%d mminfra power not enable",
@@ -412,7 +412,7 @@ void cmdq_sec_mbox_disable(void *chan)
 		ret = cmdq->pwr_control_by_mminfra ?
 			mtk_mminfra_on_off(false, cmdq->mminfra_all_on_pwr_idx, MM_TYPE_CMDQ) :
 			pm_runtime_put_sync(cmdq->mbox.dev);
-		if (ret != 0)
+		if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 			cmdq_err("%s vote mminfra off err:%d", __func__, ret);
 	}
 	mutex_unlock(&cmdq->mbox_mutex);

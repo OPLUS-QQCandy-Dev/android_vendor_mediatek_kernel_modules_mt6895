@@ -815,7 +815,7 @@ static void cmdq_mtcmos_by_fast(struct cmdq *cmdq, bool on)
 #else
 			ret = 0;
 #endif
-			if (ret < 0)
+			if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 				cmdq_err("vote mminfra on err:%d", ret);
 			if (mminfra_power_cb && !mminfra_power_cb())
 				cmdq_err("hwid:%hu usage:%d mminfra power not enable",
@@ -3948,7 +3948,7 @@ void cmdq_mbox_enable(void *chan)
 #else
 			ret = 0;
 #endif
-		if (ret != 0)
+		if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 			cmdq_err("vote mminfra on err:%d", ret);
 
 		if (mminfra_power_cb && !mminfra_power_cb())
@@ -3977,7 +3977,7 @@ void cmdq_mbox_enable(void *chan)
 #else
 			ret = 0;
 #endif
-				if (ret != 0)
+				if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0)
 					cmdq_err("vote mminfra on err:%d", ret);
 
 				if (mminfra_power_cb && !mminfra_power_cb())
@@ -4197,7 +4197,7 @@ void cmdq_mbox_disable(void *chan)
 #else
 			ret = 0;
 #endif
-			if (ret != 0) {
+			if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0) {
 				cmdq_err("vote mminfra off err:%d", ret);
 				pm_runtime_put_sync(cmdq->mbox.dev);
 			}
@@ -4224,7 +4224,7 @@ void cmdq_mbox_disable(void *chan)
 		ret = 0;
 #endif
 
-		if (ret != 0) {
+		if (cmdq->pwr_control_by_mminfra ? ret != 0 : ret < 0) {
 			cmdq_err("vote mminfra off err:%d", ret);
 			pm_runtime_put_sync(cmdq->mbox.dev);
 		}
