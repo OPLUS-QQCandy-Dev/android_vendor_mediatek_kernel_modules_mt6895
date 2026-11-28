@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Lifecycle-only external candidate. Canonical A/B are unchanged.
+load("//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+package(default_visibility = ["//visibility:public"])
+
+ddk_module(
+    name = "extdev_io_class",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["drivers/misc/mediatek/subpmic/extdev_io_class.c"],
+    deps = ["//kernel_device_modules-6.12:headers"],
+    out = "extdev_io_class.ko",
+)
+
+ddk_module(
+    name = "rt5133-regulator",
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    srcs = ["drivers/regulator/rt5133-regulator.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":extdev_io_class",
+    ],
+    # Native ko_deps is the direct DDK deps provider above.
+    # The native macro expands -I$(srctree)/drivers/regulator as follows.
+    copts = ["-I$(ROOT_DIR)/kernel-6.12/drivers/regulator"],
+    out = "rt5133-regulator.ko",
+)
