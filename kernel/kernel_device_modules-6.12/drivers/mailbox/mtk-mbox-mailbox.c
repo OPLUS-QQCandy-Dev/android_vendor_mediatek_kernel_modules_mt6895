@@ -54,7 +54,7 @@ static unsigned int secure_sspm_md2spm_clr_support;
 
 
 struct mhu_link {
-	unsigned int irq; /* GIC irq */
+	int irq; /* platform_get_irq() has signed errno results */
 	void __iomem *tx_reg;
 	void __iomem *rx_reg;
 #ifdef MBOX_TIMESTAMP
@@ -172,6 +172,11 @@ static void scmi_timeout_set(void *ignore, int *timeout)
 	int rx_timeout = msecs_to_jiffies(2000);
 	*timeout = rx_timeout;
 }
+
+static void tinysys_mbox_unregister_timeout_hook(void *unused)
+{
+	unregister_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
+}
 #endif
 static int tinysys_mbox_startup(struct mbox_chan *chan)
 {
@@ -232,9 +237,14 @@ static int tinysys_mbox_probe(struct platform_device *pdev)
 		dev_notice(dev, "scmi register hooks fail");
 		return ret;
 	}
+	ret = devm_add_action_or_reset(dev, tinysys_mbox_unregister_timeout_hook, NULL);
+	if (ret)
+		return ret;
 #endif
 	for (i = 0; i < MBOX_CHANS; i++) {
 		res = platform_get_resource(pdev, IORESOURCE_MEM, i);
+		if (!res || resource_size(res) < INTR_CLR_OFS + sizeof(u32))
+			return dev_err_probe(dev, -EINVAL, "invalid mailbox MMIO %d\n", i);
 		mbu->base = devm_ioremap_resource(dev, res);
 
 		if (IS_ERR(mbu->base)) {
@@ -243,21 +253,34 @@ static int tinysys_mbox_probe(struct platform_device *pdev)
 		}
 #ifdef MBOX_TIMESTAMP
 		shmem = of_parse_phandle(dev->of_node, "shmem", i);
-		err  = of_address_to_resource(shmem, 0, &shmem_res);
+		if (!shmem)
+			return dev_err_probe(dev, -EINVAL, "missing shmem %d\n", i);
+		if (!of_device_is_compatible(shmem, "arm,scmi-shmem")) {
+			of_node_put(shmem);
+			return dev_err_probe(dev, -EINVAL, "invalid shmem compatible %d\n", i);
+		}
+		err = of_address_to_resource(shmem, 0, &shmem_res);
 		of_node_put(shmem);
 		if (err) {
 			dev_err(dev, "failed to get scmi profile memory\n");
 			return err;
 		}
 		size = resource_size(&shmem_res);
+		if (size < FIXED_MBOX_SIZE)
+			return dev_err_probe(dev, -EINVAL, "short timestamp shmem %d\n", i);
 		mbu->mlink[i].shmem = devm_ioremap(dev, shmem_res.start, size);
+		if (!mbu->mlink[i].shmem)
+			return -ENOMEM;
 		mbu->mlink[i].shmem_size = size;
 #endif
 		mbu->chan[i].con_priv = &mbu->mlink[i];
 
 		mbu->mlink[i].irq = platform_get_irq(pdev, i);
-		if (!mbu->mlink[i].irq)
-			dev_notice(dev, "failed to get irq");
+		if (mbu->mlink[i].irq < 0)
+			return mbu->mlink[i].irq;
+		if (!mbu->mlink[i].irq ||
+		    (i && mbu->mlink[i].irq == mbu->mlink[0].irq))
+			return dev_err_probe(dev, -EINVAL, "invalid/duplicate irq %d\n", i);
 
 		mbu->mlink[i].mbox_irq = i; /* for secure mode*/
 		mbu->mlink[i].rx_reg = mbu->base;
@@ -327,16 +350,8 @@ static const struct of_device_id tinysys_mbox_of_ids[] = {
 	{}
 };
 
-static void tinysys_mbox_remove(struct platform_device *pdev)
-{
-#ifdef CONFIG_MTK_SCMI_TIMEOUT_HOOK
-	unregister_trace_android_vh_scmi_timeout_sync(scmi_timeout_set, NULL);
-#endif
-}
-
 static struct platform_driver tinysys_mbox_drv = {
 	.probe = tinysys_mbox_probe,
-	.remove = tinysys_mbox_remove,
 	.driver = {
 		.name = "mtk_tinysys_mbox",
 		.of_match_table = tinysys_mbox_of_ids,
