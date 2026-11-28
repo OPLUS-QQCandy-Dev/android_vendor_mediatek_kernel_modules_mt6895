@@ -75,6 +75,9 @@ struct pmif {
 	u32 hwintf_err_idx_m2[2];
 	u32 swintf_err_idx_p[2];
 	u32 hwintf_err_idx_p[2];
+	/* MT6895 single-path probe/remove must preserve the prior event mask. */
+	u32 mt6895_irq_event_en[5];
+	bool mt6895_irq_event_en_saved;
 };
 
 struct pmrc_gip_data {
