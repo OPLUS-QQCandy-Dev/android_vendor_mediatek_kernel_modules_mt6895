@@ -1,0 +1,15 @@
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(default_visibility = ["//visibility:public"])
+
+define_mgk_ddk_ko(
+    name = "aw8697",
+    srcs = [
+        "aw8697.c",
+        "aw8697.h",
+        "aw8697_config.h",
+        "aw8697_reg.h",
+        "aw8697_rtp_key_data.h",
+    ],
+    local_defines = ["OPLUS_FEATURE_CHG_BASIC"],
+)
