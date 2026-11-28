@@ -1,0 +1,194 @@
+# Install as qqcandy_recovery/BUILD.bazel in the synchronized kernel workspace.
+# The device kernel and the Image must use identical Kleaf flags.
+
+load("//build/kernel/kleaf:kernel.bzl", "kernel_modules_install")
+
+_DEVICE_MODULES = "//kernel_device_modules-6.12"
+_VARIANT = ".mgk_64_k612.6.12.user"
+
+_USB = [
+    "drivers/clk/mediatek:clk-common",
+    "drivers/clk/mediatek:clk-mt6895",
+    "drivers/clk/mediatek:clk-mt6895-bus",
+    "drivers/clk/mediatek:clk-mt6895-peri",
+    "drivers/i2c/busses:i2c-mt65xx",
+    "drivers/iio/adc:mt6375-adc",
+    "drivers/mfd:mt6375",
+    "drivers/mfd:mtk-spmi-pmic",
+    "drivers/mfd:mtk-spmi-pmic-debug",
+    "drivers/misc/mediatek/aee/aed:aee_aed",
+    "drivers/misc/mediatek/aee/mrdump:mrdump",
+    "drivers/misc/mediatek/extcon:extcon-mtk-usb",
+    "drivers/misc/mediatek/irq_monitor:irq_monitor",
+    "drivers/misc/mediatek/power_throttling:pmic_lbat_service",
+    "drivers/misc/mediatek/typec/tcpc:pd_dbg_info",
+    "drivers/misc/mediatek/typec/tcpc:tcpc_class",
+    "drivers/misc/mediatek/typec/tcpc:tcpc_mt6375",
+    "drivers/misc/mediatek/typec/tcpc:tcpci_late_sync",
+    "drivers/misc/mediatek/usb/usb_xhci:xhci-mtk-hcd-v2",
+    "drivers/nvmem:nvmem_mtk-devinfo",
+    "drivers/phy/mediatek:phy-mtk-xsphy",
+    "drivers/pinctrl/mediatek:pinctrl-mt6895",
+    "drivers/pinctrl/mediatek:pinctrl-mtk-common-v2_debug",
+    "drivers/pinctrl/mediatek:pinctrl-mtk-v2",
+    "drivers/power/supply:adapter_class",
+    "drivers/power/supply:charger_class",
+    "drivers/power/supply:mt6375-charger",
+    "drivers/power/supply:mtk_battery_manager",
+    "drivers/power/supply:mtk_charger_algorithm_class",
+    "drivers/power/supply:mtk_charger_framework",
+    "drivers/power/supply:mtk_chg_type_det",
+    "drivers/regulator:mt6315-regulator",
+    "drivers/regulator:mt6363-regulator",
+    "drivers/regulator:mt6368-regulator",
+    "drivers/spmi:spmi-mtk-pmif",
+    "drivers/usb/mtu3:mtu3",
+    "drivers/watchdog:mtk_wdt",
+]
+
+# The MT6895 board DT connects display through the MMSYS clock controllers,
+# SCPSYS, SMI, display IOMMU, MMQoS, command queue and MML. Include DT
+# suppliers explicitly because Linux module dependencies describe symbols.
+_DISPLAY = [
+    "drivers/clk/mediatek:clk-mt6895-cam",
+    "drivers/clk/mediatek:clk-mt6895-ccu",
+    "drivers/clk/mediatek:clk-mt6895-img",
+    "drivers/clk/mediatek:clk-mt6895-mdpsys",
+    "drivers/clk/mediatek:clk-mt6895-mmsys",
+    "drivers/clk/mediatek:clk-mt6895-vcodec",
+    "drivers/devfreq:mtk-dvfsrc-devfreq",
+    "drivers/gpu/drm/mediatek/mediatek_v2:mediatek-drm",
+    "drivers/gpu/drm/mediatek/mediatek_v2:mtk_panel_ext",
+    "drivers/gpu/drm/mediatek/mml:mtk-mml-mt6895",
+    "drivers/gpu/drm/panel:oplus21143_tianma_nt36672c_dsi_vdo",
+    "drivers/interconnect/mediatek:mmqos-mt6895",
+    "drivers/interconnect/mediatek:mtk-emi",
+    "drivers/iommu:mtk_iommu",
+    "drivers/leds:leds-mtk-disp",
+    "drivers/pwm:pwm-mtk-disp",
+    "drivers/regulator:mtk-dvfsrc-regulator",
+    "drivers/soc/mediatek:mtk-dvfsrc",
+    "drivers/soc/mediatek:mtk-scpsys-mt6895",
+]
+
+# kernel_modules_install only collects a DDK target's own output. Include
+# the display targets' DDK dependencies explicitly so depmod sees their
+# symbols. Recovery packaging then selects the actual loadable closure.
+_DISPLAY_DEPENDENCIES = [
+    "drivers/dma-buf/heaps:oplus_boost_pool_mtk",
+    "drivers/dma-buf/heaps:oplus_bsp_aizerofs",
+    "drivers/dma-buf/heaps:oplus_bsp_mm_osvelte",
+    "drivers/dma-buf/heaps:system_heap",
+    "drivers/gpu/drm/mediatek/mediatek_v2:mtk_disp_notify",
+    "drivers/gpu/drm/mediatek/mediatek_v2:mtk_sync",
+    "drivers/gpu/drm/mediatek/mml:mtk-mml",
+    "drivers/interconnect/mediatek:mmqos-common",
+    "drivers/leds:leds-mtk",
+    "drivers/memory:mtk-smi",
+    "drivers/memory/mediatek:emi",
+    "drivers/memory/mediatek:emi-mpu",
+    "drivers/memory/mediatek:mtk_dramc",
+    "drivers/misc/mediatek/boot_common:mtk_boot_common",
+    "drivers/misc/mediatek/clkbuf:clkbuf",
+    "drivers/misc/mediatek/cmdq/mailbox:mtk-cmdq-drv-ext",
+    "drivers/misc/mediatek/cmdq/mailbox:cmdq-platform-mt6895",
+    "drivers/misc/mediatek/hwccf:hwccf",
+    "drivers/misc/mediatek/iommu:iommu_debug",
+    "drivers/misc/mediatek/iommu:iommu_secure",
+    "drivers/misc/mediatek/iommu:mtk_iommu_util",
+    "drivers/misc/mediatek/mmdvfs:mtk-mmdvfs-debug",
+    "drivers/misc/mediatek/mme:mme",
+    "drivers/misc/mediatek/mminfra:mtk-mminfra-debug",
+    "drivers/misc/mediatek/mminfra:mtk-mminfra-util",
+    # These platform modules export the same symbols. Install only this SoC
+    # so depmod cannot select a foreign implementation by traversal order.
+    "drivers/misc/mediatek/mm_monitor:mm-monitor-platform-mt6895",
+    "drivers/misc/mediatek/mm_monitor:mtk-mm-monitor-controller",
+    "drivers/misc/mediatek/mmdebug:mtk-mmdebug-vcp-stub",
+    "drivers/misc/mediatek/mmp/src:mmprofile",
+    "drivers/misc/mediatek/mtk-interconnect:mtk-icc-core",
+    "drivers/misc/mediatek/sda:irq-dbg",
+    "drivers/misc/mediatek/slbc:mtk_slbc",
+    "drivers/misc/mediatek/smi:mtk-smi-dbg",
+    "drivers/misc/mediatek/tinysys_scmi:tinysys-scmi",
+    "drivers/misc/mediatek/vcp/rv:vcp_status",
+    "drivers/rpmsg:mtk_rpmsg_mbox",
+    "drivers/soc/mediatek/devapc:device-apc-common",
+    "drivers/soc/mediatek:mtk-mbox",
+    "drivers/soc/mediatek:mtk-mmdvfs",
+    "drivers/soc/mediatek:mtk-mmdvfs-v3",
+    "drivers/soc/mediatek:mtk-scpsys",
+    "drivers/soc/mediatek:mtk_tinysys_ipi",
+    # Required Linux mailbox controller for the DT tinysys_mbox node. This
+    # exact module was loaded and observed stable in the R9 Recovery session.
+    "drivers/mailbox:mtk-mbox-mailbox",
+    "drivers/soc/oplus/boot:buildvariant",
+    "drivers/soc/oplus/boot:oplus_bsp_boot_projectinfo",
+    "drivers/soc/oplus/boot:oplusboot",
+    "sound/soc/mediatek/common:mtk-afe-external",
+]
+
+# Recovery starts mobicore/keymint from init once crypto and hwservicemanager
+# are ready. Keep the matching Trustonic 5.10 DDK provider in the same-kernel
+# closure so the native module loader can create /dev/mobicore before the
+# service starts. The module has no hard dependencies; its ABI/build gate is
+# checked separately from this packaging declaration.
+_TEE = [
+    "drivers/tee/gud:qqcandy-mcDrvModule-510",
+]
+
+# Native Recovery also consumes evdev keys, the board's SPI no-flash touch
+# controller, and the AW8697 vibrator. Keep their DT suppliers explicit.
+_INPUT = [
+    "drivers/input/keyboard:mtk-kpd",
+    "drivers/input/keyboard:mtk-pmic-keys",
+    "drivers/spi:spi-mt65xx",
+    "drivers/soc/oplus/device_info:device_info",
+    "drivers/base/kernelFwUpdate:oplus_bsp_fw_update",
+    "drivers/base/touchpanel_notify:oplus_bsp_tp_notify",
+    "drivers/misc/aw8697_haptic:aw8697",
+]
+
+_VENDOR_INPUT = [
+    "//vendor/oplus/kernel/touchpanel/oplus_touchscreen_v2:oplus_bsp_tp_custom",
+    "//vendor/oplus/kernel/touchpanel/oplus_touchscreen_v2:oplus_bsp_tp_common",
+    "//vendor/oplus/kernel/touchpanel/oplus_touchscreen_v2:oplus_bsp_tp_novatek_common",
+    "//vendor/oplus/kernel/touchpanel/oplus_touchscreen_v2:oplus_bsp_tp_nt36672c_noflash",
+    "//vendor/oplus/kernel/dft/bazel:oplus_bsp_dft_olc",
+]
+
+# Build the MT6895 UFS host and its declared dependencies for same-kernel
+# hot-load validation before selecting the storage closure for Recovery.
+_STORAGE = [
+    # RTC provider used by the UFS runtime statistics path on 22801.
+    "drivers/mfd:mt6685-core",
+    "drivers/rtc:rtc-mt6685",
+    "drivers/reset:reset-ti-syscon",
+    "drivers/ufs:ufs-mediatek-mod",
+    "drivers/ufs:ufs-mediatek-dbg",
+    "drivers/phy/mediatek:phy-mtk-ufs",
+    "drivers/char/rpmb:rpmb",
+    "drivers/mailbox:mtk-ise-mailbox",
+    "drivers/misc/mediatek/blocktag:blocktag",
+    "drivers/misc/mediatek/ise_lpm:ise_lpm",
+    "drivers/misc/mediatek/power_throttling:mtk_battery_oc_throttling",
+    "drivers/misc/mediatek/power_throttling:mtk_low_battery_throttling",
+    "drivers/misc/mediatek/power_throttling:pmic_lvsys_notify",
+    "drivers/soc/oplus/storage:ufs-oplus-dbg",
+]
+
+kernel_modules_install(
+    name = "qqcandy_recovery_modules_install",
+    kernel_build = _DEVICE_MODULES + ":mgk_64_k612.user",
+    kernel_modules = [
+        _DEVICE_MODULES + "/" + module + _VARIANT
+        for module in _USB + _DISPLAY + _DISPLAY_DEPENDENCIES + _INPUT + _STORAGE + _TEE
+    ] + [module + _VARIANT for module in _VENDOR_INPUT],
+    outs = [
+        "modules.alias",
+        "modules.builtin",
+        "modules.dep",
+        "modules.softdep",
+        "modules.symbols",
+    ],
+)

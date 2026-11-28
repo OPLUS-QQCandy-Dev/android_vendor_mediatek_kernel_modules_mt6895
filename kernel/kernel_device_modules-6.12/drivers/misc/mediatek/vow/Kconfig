@@ -68,7 +68,6 @@ config MTK_VOW_DSP_VERSION
 	  with MTK_VOW_SUPPORT.
 
 # Add for oplus vow monitor
-source "$(KCONFIG_EXT_PREFIX)drivers/soc/oplus/oplus_vow_monitor/Kconfig"
 
 # Add for oplus vow custom payload
 config OPLUS_FEATURE_VOW_CUSTOM_PAYLOAD

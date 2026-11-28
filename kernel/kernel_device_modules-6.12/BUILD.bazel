@@ -136,3 +136,5 @@ define_mgk(
     additional_symbol_lists = mgk_additional_kmi_symbol_lists,
     KMI_white_list = KMI_white_list,
 )
+
+exports_files(["kernel/configs/qqcandy-embed.config"])
