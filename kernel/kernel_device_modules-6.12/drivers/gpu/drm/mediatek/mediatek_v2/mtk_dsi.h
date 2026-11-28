@@ -124,6 +124,7 @@ struct mtk_dsi_driver_data {
 };
 
 struct mtk_dsi {
+	int deferred_probe_irq;
 	struct mtk_ddp_comp ddp_comp;
 	struct device *dev;
 	struct mipi_dsi_host host;
