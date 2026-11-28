@@ -539,7 +539,7 @@ struct mtk_xsphy {
 	int (*suspend)(struct device *dev);
 	int (*resume)(struct device *dev);
 #ifdef OPLUS_FEATURE_CHG_BASIC
-	struct proc_dir_entry * oplus_usb_root;
+	struct proc_dir_entry *oplus_usb_root;
 	int def_params_val[XSPHY_MAX_PARAMS_NUM];
 	int params_id_seq[XSPHY_MAX_PARAMS_NUM];
 	int params_update_num;
@@ -563,6 +563,10 @@ static void u3_phy_props_set(struct mtk_xsphy *xsphy,
 static int mtk_phy_get_mode(struct mtk_xsphy *xsphy);
 
 static struct proc_dir_entry *usb_root;
+static unsigned int procfs_users;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+static struct mtk_xsphy *oplus_usb_owner;
+#endif
 static DEFINE_MUTEX(procfs_mutex);
 
 static ssize_t proc_sib_write(struct file *file,
@@ -1031,7 +1035,7 @@ static int u3_phy_procfs_init(struct mtk_xsphy *xsphy,
 	}
 
 	phy_root = proc_mkdir(U3_PHY_STR, root);
-	if (!root) {
+	if (!phy_root) {
 		dev_info(dev, "failed to creat dir proc %s\n", U3_PHY_STR);
 		ret = -ENOMEM;
 		goto err0;
@@ -1092,12 +1096,6 @@ err1:
 
 err0:
 	return ret;
-}
-
-static int u3_phy_procfs_exit(struct xsphy_instance *inst)
-{
-	proc_remove(inst->phy_root);
-	return 0;
 }
 
 static void cover_val_to_str(u32 val, u8 width, char *str)
@@ -1604,7 +1602,7 @@ static int u2_phy_procfs_init(struct mtk_xsphy *xsphy,
 	}
 
 	phy_root = proc_mkdir(U2_PHY_STR, root);
-	if (!root) {
+	if (!phy_root) {
 		dev_info(dev, "failed to creat dir proc %s\n", U2_PHY_STR);
 		ret = -ENOMEM;
 		goto err0;
@@ -1693,10 +1691,10 @@ err0:
 	return ret;
 }
 
-static int u2_phy_procfs_exit(struct xsphy_instance *inst)
+static void mtk_xsphy_remove_phy_procfs(struct xsphy_instance *inst)
 {
 	proc_remove(inst->phy_root);
-	return 0;
+	inst->phy_root = NULL;
 }
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
@@ -2074,51 +2072,42 @@ static const struct proc_ops proc_oplus_xsphy_params_ops = {
 	.proc_release = single_release,
 };
 
-static int oplus_xsphy_procfs_init(struct mtk_xsphy *xsphy,
-							struct xsphy_instance *inst)
+/* The legacy Oplus path is owned by the first initialized USB2 PHY. */
+static void oplus_xsphy_procfs_init(struct mtk_xsphy *xsphy,
+				   struct xsphy_instance *inst)
 {
 	struct device *dev = &inst->phy->dev;
-	struct proc_dir_entry *oplus_usb_root = NULL;
-	struct proc_dir_entry *oplus_xsphy = NULL;
-	int ret = 0;
+	struct proc_dir_entry *root;
 
-	dev_info(xsphy->dev, "oplus_xsphy_procfs_inits, inst->type=%d\n", inst->type);
+	if (oplus_usb_owner)
+		return;
 
-	oplus_usb_root = proc_mkdir(OPLUS_USB_PATH, NULL);
-	if (!oplus_usb_root) {
-		dev_info(dev, "failed to creat dir proc %s\n", OPLUS_USB_PATH);
-		ret = -ENOMEM;
-		goto err0;
+	root = proc_mkdir(OPLUS_USB_PATH, NULL);
+	if (!root) {
+		dev_info(dev, "failed to create proc directory %s\n", OPLUS_USB_PATH);
+		return;
 	}
 
-	oplus_xsphy = proc_create_data(OPLUS_XSPHY_PATH, 0644,
-			oplus_usb_root, &proc_oplus_xsphy_params_ops, inst);
-	if (!oplus_xsphy) {
-		dev_info(dev, "failed to creat proc file: %s\n", OPLUS_XSPHY_PATH);
-		ret = -ENOMEM;
-		goto err1;
+	if (!proc_create_data(OPLUS_XSPHY_PATH, 0644, root,
+			      &proc_oplus_xsphy_params_ops, inst)) {
+		dev_info(dev, "failed to create proc file %s\n", OPLUS_XSPHY_PATH);
+		proc_remove(root);
+		return;
 	}
 
-	xsphy->oplus_usb_root = oplus_usb_root;
+	xsphy->oplus_usb_root = root;
 	xsphy->params_update_num = 0;
-
-	return 0;
-
-err1:
-	proc_remove(xsphy->oplus_usb_root);
-
-err0:
-	return ret;
-}
-
-static int oplus_xsphy_procfs_exit(struct mtk_xsphy *xsphy)
-{
-	if (xsphy->oplus_usb_root)
-		proc_remove(xsphy->oplus_usb_root);
-
-	return 0;
+	oplus_usb_owner = xsphy;
 }
 #endif
+
+static void mtk_xsphy_remove_usb_procfs_root(void)
+{
+	if (!procfs_users) {
+		proc_remove(usb_root);
+		usb_root = NULL;
+	}
+}
 
 static void mtk_xsphy_procfs_init_worker(struct work_struct *data)
 {
@@ -2134,6 +2123,9 @@ static void mtk_xsphy_procfs_init_worker(struct work_struct *data)
 		oplus_xsphy_procfs_init(xsphy, inst);
 #endif
 
+	if (inst->phy_root || (xsphy->u2_procfs_disable && inst->type == PHY_TYPE_USB2))
+		goto exit;
+
 	if (!usb_root) {
 		usb_root = proc_mkdir(MTK_USB_STR, NULL);
 		if (!usb_root) {
@@ -2142,15 +2134,14 @@ static void mtk_xsphy_procfs_init_worker(struct work_struct *data)
 		}
 	}
 
-	if (xsphy->u2_procfs_disable && inst->type == PHY_TYPE_USB2)
-			goto exit;
-
 	if (!xsphy->root) {
 		xsphy->root = proc_mkdir(dev->parent->of_node->name, usb_root);
 		if (!xsphy->root) {
 			dev_info(xsphy->dev, "failed to create xphy root\n");
+			mtk_xsphy_remove_usb_procfs_root();
 			goto exit;
 		}
+		procfs_users++;
 	}
 
 	if (inst->type == PHY_TYPE_USB2)
@@ -2163,10 +2154,24 @@ exit:
 	mutex_unlock(&procfs_mutex);
 }
 
-static int mtk_xsphy_procfs_exit(struct mtk_xsphy *xsphy)
+static void mtk_xsphy_release_procfs(void *data)
 {
-	proc_remove(xsphy->root);
-	return 0;
+	struct mtk_xsphy *xsphy = data;
+
+	destroy_workqueue(xsphy->wq);
+	mutex_lock(&procfs_mutex);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	if (oplus_usb_owner == xsphy) {
+		proc_remove(xsphy->oplus_usb_root);
+		oplus_usb_owner = NULL;
+	}
+#endif
+	if (xsphy->root) {
+		proc_remove(xsphy->root);
+		procfs_users--;
+	}
+	mtk_xsphy_remove_usb_procfs_root();
+	mutex_unlock(&procfs_mutex);
 }
 
 static int mtk_xsphy_get_chipid(void)
@@ -3384,10 +3389,10 @@ static int mtk_phy_exit(struct phy *phy)
 	struct mtk_xsphy *xsphy = dev_get_drvdata(phy->dev.parent);
 	int i;
 
-	if (inst->type == PHY_TYPE_USB2 && !xsphy->u2_procfs_disable)
-		u2_phy_procfs_exit(inst);
-	else if (inst->type == PHY_TYPE_USB3)
-		u3_phy_procfs_exit(inst);
+	cancel_work_sync(&inst->procfs_work);
+	mutex_lock(&procfs_mutex);
+	mtk_xsphy_remove_phy_procfs(inst);
+	mutex_unlock(&procfs_mutex);
 
 	for (i = 0; i < xsphy->num_rptr; i++) {
 		if (!IS_ERR_OR_NULL(xsphy->repeater[i]))
@@ -3761,8 +3766,6 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
 			dev_info(dev, "failed to get repeater-%d\n", i);
 	}
 
-	platform_set_drvdata(pdev, xsphy);
-
 	glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	/* optional, may not exist if no u3 phys */
 	/* and name is not equal to u2_port_base */
@@ -3799,11 +3802,6 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
 	xsphy->sw_ver = mtk_xsphy_get_chipid();
 
 	dev_info(dev, "xsphy->sw_ver = %d\n", xsphy->sw_ver);
-
-	/* create phy workqueue */
-	xsphy->wq = create_singlethread_workqueue("xsphy");
-	if (!xsphy->wq)
-		return -ENOMEM;
 
 	port = 0;
 	for_each_child_of_node(np, child_np) {
@@ -3888,6 +3886,15 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
 		lockdep_set_subclass(&inst->phy->mutex, XSPHY_SUB_CLASS);
 	}
 
+	xsphy->wq = create_singlethread_workqueue("xsphy");
+	if (!xsphy->wq)
+		return -ENOMEM;
+
+	retval = devm_add_action_or_reset(dev, mtk_xsphy_release_procfs, xsphy);
+	if (retval)
+		return retval;
+
+	platform_set_drvdata(pdev, xsphy);
 	provider = devm_of_phy_provider_register(dev, mtk_phy_xlate);
 	return PTR_ERR_OR_ZERO(provider);
 
@@ -3937,20 +3944,8 @@ static const struct dev_pm_ops mtk_xsphy_pm_ops = {
 };
 #define DEV_PM_OPS (IS_ENABLED(CONFIG_PM) ? &mtk_xsphy_pm_ops : NULL)
 
-static void mtk_xsphy_remove(struct platform_device *pdev)
-{
-	struct mtk_xsphy *xsphy = dev_get_drvdata(&pdev->dev);
-
-#ifdef OPLUS_FEATURE_CHG_BASIC
-	oplus_xsphy_procfs_exit(xsphy);
-#endif
-
-	mtk_xsphy_procfs_exit(xsphy);
-}
-
 static struct platform_driver mtk_xsphy_driver = {
 	.probe		= mtk_xsphy_probe,
-	.remove		= mtk_xsphy_remove,
 	.driver		= {
 		.name	= "mtk-xsphy",
 		.pm = DEV_PM_OPS,
