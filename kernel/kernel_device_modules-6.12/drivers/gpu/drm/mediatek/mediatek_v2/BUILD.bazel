@@ -299,11 +299,14 @@ define_mgk_ddk_ko(
     ],
     conditional_srcs = {
         "CONFIG_TRUSTONIC_TEE_SUPPORT": {
-            True: [
-                "ca/tlcDpHdcp.c",
-                "mtk_dp_hdcp1x.c",
-                "mtk_dp_hdcp2.c",
-            ],
+            True: select({
+                ":trustonic_tee": [],
+                "//conditions:default": [
+                    "ca/tlcDpHdcp.c",
+                    "mtk_dp_hdcp1x.c",
+                    "mtk_dp_hdcp2.c",
+                ],
+            }),
         },
         "CONFIG_DRM_MEDIATEK_DEBUG_FS": {
             True: ["mtk_drm_debugfs.c"],
