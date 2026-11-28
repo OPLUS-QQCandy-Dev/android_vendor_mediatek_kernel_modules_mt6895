@@ -359,6 +359,7 @@ static int request_receive(void *address, u32 size)
 
 	/* Check server state */
 	bool server_ok;
+	int ret;
 
 	mutex_lock(&g_request.states_mutex);
 	server_ok = (g_request.server_state == RESPONSE_SENT) ||
@@ -383,8 +384,6 @@ static int request_receive(void *address, u32 size)
 
 	/* Wait for data */
 	do {
-		int ret = 0;
-
 		ret = wait_for_completion_interruptible(
 					     &g_request.server_complete);
 		if (!ret)
@@ -401,9 +400,14 @@ static int request_receive(void *address, u32 size)
 	g_request.buffer = NULL;
 	g_request.size = 0;
 
-	/* Return to idle state */
-	client_state_change(IDLE);
-	return 0;
+	/* A wake-up also occurs when the daemon fails or disconnects. */
+	mutex_lock(&g_request.states_mutex);
+	ret = 0;
+	if (g_request.server_state != READY || g_request.response.error_no)
+		ret = -EPIPE;
+	g_request.client_state = IDLE;
+	mutex_unlock(&g_request.states_mutex);
+	return ret;
 }
 
 /* Must be called instead of request_receive() to cancel a pending request */
@@ -605,6 +609,12 @@ static ssize_t admin_write(struct file *file, const char __user *user,
 			goto err;
 		}
 
+		/* Never read beyond the byte count supplied to write(). */
+		if (len < sizeof(g_request.response)) {
+			ret = -EMSGSIZE;
+			goto err;
+		}
+
 		/* Receive response header */
 		if (copy_from_user(&g_request.response, user,
 				   sizeof(g_request.response))) {
@@ -656,6 +666,12 @@ static ssize_t admin_write(struct file *file, const char __user *user,
 			goto err;
 		}
 
+		/* A short write cannot contain the full response data. */
+		if (len < g_request.size) {
+			ret = -EMSGSIZE;
+			goto err;
+		}
+
 		/* We do not deal with several writes */
 		if (len != g_request.size)
 			len = g_request.size;
@@ -677,6 +693,8 @@ static ssize_t admin_write(struct file *file, const char __user *user,
 	}
 
 err:
+	/* All write failures must be visible to the receiving client. */
+	g_request.response.error_no = EPIPE;
 	server_state_change(READY);
 end:
 	complete(&g_request.server_complete);
