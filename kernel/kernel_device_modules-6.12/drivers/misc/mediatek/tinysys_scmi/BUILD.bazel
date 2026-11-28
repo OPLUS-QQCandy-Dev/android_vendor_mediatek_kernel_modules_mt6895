@@ -33,6 +33,9 @@ define_mgk_ddk_ko(
     hdrs = [
         "tinysys-scmi.h",
         "protocol.h",
+        "//kernel-6.12:drivers/firmware/arm_scmi/common.h",
+        "//kernel-6.12:drivers/firmware/arm_scmi/notify.h",
+        "//kernel-6.12:drivers/firmware/arm_scmi/protocols.h",
     ],
 	copts = [
 		"-I$(srctree)/drivers/firmware/arm_scmi",
