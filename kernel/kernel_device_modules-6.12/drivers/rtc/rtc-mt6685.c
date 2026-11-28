@@ -90,15 +90,18 @@ static void power_down_mclk(struct mt6685_rtc *rtc)
 static int rtc_bulk_read(struct mt6685_rtc *rtc, unsigned int reg,
 				   void *val, size_t val_count)
 {
-	int ret;
+	int ret = 0;
 
 	if (rtc->data->single_read_write_is_supported)
 		ret = regmap_bulk_read(rtc->regmap, reg, val, val_count);
 	else {
 		int i;
 
-		for (i = 0; i < val_count; i += 2)
+		for (i = 0; i < val_count; i += 2) {
 			ret = regmap_bulk_read(rtc->regmap, reg+i, val+i, 2);
+			if (ret < 0)
+				return ret;
+		}
 	}
 
 	return ret;
@@ -107,22 +110,25 @@ static int rtc_bulk_read(struct mt6685_rtc *rtc, unsigned int reg,
 static int rtc_read(struct mt6685_rtc *rtc, unsigned int reg,
 			      unsigned int *val)
 {
-	rtc_bulk_read(rtc, reg, val, 2);
-	return 0;
+	*val = 0;
+	return rtc_bulk_read(rtc, reg, val, 2);
 }
 
 static int rtc_bulk_write(struct mt6685_rtc *rtc, unsigned int reg,
 				    const void *val, size_t val_count)
 {
-	int ret;
+	int ret = 0;
 
 	if (rtc->data->single_read_write_is_supported)
 		ret = regmap_bulk_write(rtc->regmap, reg, val, val_count);
 	else {
 		int i;
 
-		for (i = 0; i < val_count; i += 2)
+		for (i = 0; i < val_count; i += 2) {
 			ret = regmap_bulk_write(rtc->regmap, reg+i, val+i, 2);
+			if (ret < 0)
+				return ret;
+		}
 	}
 
 	return ret;
@@ -131,8 +137,7 @@ static int rtc_bulk_write(struct mt6685_rtc *rtc, unsigned int reg,
 static int rtc_write(struct mt6685_rtc *rtc, unsigned int reg,
 			       unsigned int val)
 {
-	rtc_bulk_write(rtc, reg, &val, 2);
-	return 0;
+	return rtc_bulk_write(rtc, reg, &val, 2);
 }
 
 static int rtc_update_bits(struct mt6685_rtc *rtc, unsigned int reg,
@@ -1051,7 +1056,7 @@ exit:
 	return ret;
 }
 
-static bool mtk_rtc_check_set_time(struct mt6685_rtc *rtc, struct rtc_time *tm,
+static int mtk_rtc_check_set_time(struct mt6685_rtc *rtc, struct rtc_time *tm,
 	int retry_time, int rtc_time_reg)
 {
 	int ret, i, j, write_fail = 0, prot_key = 0xDEAD, hwid = 0, mclk = 0;
@@ -1117,16 +1122,21 @@ static bool mtk_rtc_check_set_time(struct mt6685_rtc *rtc, struct rtc_time *tm,
 	}
 
 	if (write_fail > 0)
-		return false;
+		return -EIO;
 
-	return true;
+	return 0;
 }
 
 static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 {
 	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
-	int ret, result = 0;
-	u16 data[RTC_OFFSET_COUNT];
+	struct rtc_time normalized;
+	int ret;
+	u16 data[RTC_OFFSET_COUNT] = { 0 };
+
+	/* RTC_SET_TIME does not require a valid caller-supplied tm_wday. */
+	rtc_time64_to_tm(rtc_tm_to_time64(tm), &normalized);
+	data[RTC_OFFSET_DOW] = normalized.tm_wday;
 
 	power_on_mclk(rtc);
 
@@ -1156,9 +1166,9 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	if (ret < 0)
 		goto exit;
 
-	result = mtk_rtc_check_set_time(rtc, tm, 2, RTC_TC_SEC);
+	ret = mtk_rtc_check_set_time(rtc, tm, 2, RTC_TC_SEC);
 
-	if (!result) {
+	if (ret < 0) {
 		dev_info(rtc->rtc_dev->dev.parent, "check rtc set time\n");
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 		aee_kernel_warning("mt6685-rtc", "mt6685-rtc: set tick time failed\n");
@@ -1252,7 +1262,7 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 {
 	struct rtc_time *tm = &alm->time;
 	struct mt6685_rtc *rtc = dev_get_drvdata(dev);
-	int ret = 0, result = 0;
+	int ret = 0;
 	u16 data[RTC_OFFSET_COUNT];
 	ktime_t target;
 	time64_t p_now, scheduled;
@@ -1363,13 +1373,17 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	if (ret < 0)
 		goto exit;
 
-	result = mtk_rtc_check_set_time(rtc, tm, 2, RTC_AL_SEC);
+	/* Disabling an alarm does not write its calendar registers. */
+	if (alm->enabled) {
+		ret = mtk_rtc_check_set_time(rtc, tm, 2, RTC_AL_SEC);
 
-	if (!result) {
-		dev_info(rtc->rtc_dev->dev.parent, "check rtc set alarm\n");
+		if (ret < 0) {
+			dev_info(rtc->rtc_dev->dev.parent, "check rtc set alarm\n");
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
-		aee_kernel_warning("mt6685-rtc", "mt6685-rtc: set alarm time failed\n");
+			aee_kernel_warning("mt6685-rtc", "mt6685-rtc: set alarm time failed\n");
 #endif
+			goto exit;
+		}
 	}
 	if ((alm->enabled == 3) || (alm->enabled == 4))
 		rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
