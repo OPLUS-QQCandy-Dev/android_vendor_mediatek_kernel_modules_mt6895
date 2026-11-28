@@ -340,7 +340,7 @@ Description:
         Novatek touchscreen check chip version trim function.
 
 return:
-        Executive outcomes. 0---NVT IC. -1---not NVT IC.
+        Executive outcomes. 0---NVT IC. -ENODEV---not NVT IC.
 *******************************************************/
 static int8_t nvt_ts_check_chip_ver_trim(struct chip_data_nt36672c *chip_info)
 {
@@ -349,7 +349,12 @@ static int8_t nvt_ts_check_chip_ver_trim(struct chip_data_nt36672c *chip_info)
 	int32_t list = 0;
 	int32_t i = 0;
 	int32_t found_nvt_chip = 0;
-	int32_t ret = -1;
+	int32_t ret = -ENODEV;
+
+	/* Keep the reset map available until a supported trim ID is read. */
+	chip_info->trim_id_table.mmap = &NT36675_memory_map;
+	chip_info->trim_id_table.carrier_system = 0;
+	chip_info->trim_id_table.support_hw_crc = 0;
 
 	/*---Check for 5 times---*/
 	for (retry = 5; retry > 0; retry--) {
@@ -394,20 +399,10 @@ static int8_t nvt_ts_check_chip_ver_trim(struct chip_data_nt36672c *chip_info)
 				chip_info->trim_id_table.support_hw_crc = trim_id_table[list].support_hw_crc;
 				ret = 0;
 				goto out;
-
-			} else {
-				chip_info->trim_id_table.mmap = NULL;
-				ret = -1;
 			}
 		}
 
 		msleep(10);
-	}
-
-	if (chip_info->trim_id_table.mmap == NULL) {  /*set default value*/
-		chip_info->trim_id_table.mmap = &NT36675_memory_map;
-		chip_info->trim_id_table.carrier_system = 0;
-		ret = 0;
 	}
 
 out:
@@ -1372,13 +1367,17 @@ static int nvt_get_chip_info(void *chip_data)
 {
 	int ret = -1;
 	struct chip_data_nt36672c *chip_info = (struct chip_data_nt36672c *)chip_data;
+	struct touchpanel_data *ts = spi_get_drvdata(chip_info->s_client);
 
 	/*---check chip version trim---*/
 	ret = nvt_ts_check_chip_ver_trim(chip_info);
 
 	if (ret) {
+		if (!chip_info->probe_done && ts->lcd_trigger_load_tp_fw_support) {
+			TPD_INFO("chip identification deferred until panel power-on\n");
+			return 0;
+		}
 		TPD_INFO("chip is not identified\n");
-		ret = -EINVAL;
 	}
 
 	return ret;
@@ -3371,12 +3370,19 @@ static fw_update_state nvt_fw_update_sub(void *chip_data,
 		const struct firmware *fw, bool force)
 {
 	int ret = 0;
-	int ret_fw_state = FW_UPDATE_SUCCESS;
 	uint8_t point_data[POINT_DATA_LEN + 2] = {0};
 	struct chip_data_nt36672c *chip_info = (struct chip_data_nt36672c *)chip_data;
 	struct touchpanel_data *ts = spi_get_drvdata(chip_info->s_client);
 	struct firmware *request_fw_headfile = NULL;
 	struct monitor_data *monitor_data = chip_info->monitor_data;
+
+	if (!chip_info->trim_id_table.support_hw_crc) {
+		ret = nvt_ts_check_chip_ver_trim(chip_info);
+		if (ret || !chip_info->trim_id_table.support_hw_crc) {
+			TPD_INFO("no identified hardware CRC target; skip firmware update (%d)\n", ret);
+			return FW_UPDATE_ERROR;
+		}
+	}
 
 	/* request firmware failed, get from headfile */
 	if (fw == NULL) {
@@ -3393,13 +3399,11 @@ static fw_update_state nvt_fw_update_sub(void *chip_data,
 			request_fw_headfile->size = chip_info->g_fw_len;
 			request_fw_headfile->data = chip_info->g_fw_buf;
 			fw = request_fw_headfile;
-			ret_fw_state = FW_UPDATE_ERROR;
 
 		} else {
 			tp_healthinfo_report(monitor_data, HEALTH_FW_UPDATE,
 					     "Request fw from headfile");
 
-			ret_fw_state = FW_UPDATE_ERROR;
 			if (ts->firmware_in_dts && ts->firmware_in_dts->data) {
 				request_fw_headfile->size = ts->firmware_in_dts->size;
 				request_fw_headfile->data = ts->firmware_in_dts->data;
@@ -3492,7 +3496,11 @@ static fw_update_state nvt_fw_update_sub(void *chip_data,
 		nvt_esd_check_enable(chip_info, true);
 	}
 
-	nvt_fw_check(ts->chip_data, &ts->resolution_info, &ts->panel_data);
+	if (nvt_fw_check(ts->chip_data, &ts->resolution_info,
+			 &ts->panel_data) != FW_NORMAL) {
+		TPD_INFO("firmware is not normal after update\n");
+		goto out_fail;
+	}
 
 	tp_devm_kfree(&chip_info->s_client->dev, (void **)&chip_info->bin_map,
 		      (chip_info->partition + 1) * sizeof(struct nvt_ts_bin_map));
@@ -3504,7 +3512,7 @@ static fw_update_state nvt_fw_update_sub(void *chip_data,
 	}
 
 	tp_healthinfo_report(monitor_data, HEALTH_FW_UPDATE, "FW update Success");
-	return ret_fw_state;
+	return FW_UPDATE_SUCCESS;
 
 out_fail:
 	tp_devm_kfree(&chip_info->s_client->dev, (void **)&chip_info->bin_map,
