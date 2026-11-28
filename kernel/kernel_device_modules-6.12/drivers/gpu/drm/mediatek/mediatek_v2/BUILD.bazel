@@ -300,7 +300,8 @@ define_mgk_ddk_ko(
     conditional_srcs = {
         "CONFIG_TRUSTONIC_TEE_SUPPORT": {
             True: select({
-                ":trustonic_tee": [],
+                # DDK makefiles require a nonempty conditional filegroup.
+                ":trustonic_tee": ["mtk_dp.h"],
                 "//conditions:default": [
                     "ca/tlcDpHdcp.c",
                     "mtk_dp_hdcp1x.c",
