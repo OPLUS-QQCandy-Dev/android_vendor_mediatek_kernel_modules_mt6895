@@ -201,9 +201,14 @@ def define_oplus_local_modules():
             ],
         )
     else :
+        if (bazel_support_platform == "mtk") and (target == "k6895v1_64") :
+            define_oplus_omrg_local_modules()
+            omrg_modules = ["oplus_bsp_omrg"]
+        else :
+            omrg_modules = []
         ddk_copy_to_dist_dir(
             name = "oplus_bsp_cpu",
-            module_list = [
+            module_list = omrg_modules + [
                 "oplus_bsp_game_opt",
                 "oplus_bsp_sched_assist",
                 "horae_shell_temp",

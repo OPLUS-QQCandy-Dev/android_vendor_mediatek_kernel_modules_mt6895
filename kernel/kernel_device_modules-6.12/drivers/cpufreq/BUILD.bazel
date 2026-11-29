@@ -37,5 +37,5 @@ define_mgk_ddk_ko(
 	hdrs = [
 		"mediatek-cpufreq-hw_fdvfs.h",
         ],
-        ko_deps = ["//vendor/oplus/kernel/cpu:oplus_bsp_omrg",] if target == "k6993v1_64" else [],
+        ko_deps = ["//vendor/oplus/kernel/cpu:oplus_bsp_omrg",] if target in ["k6993v1_64", "k6895v1_64"] else [],
 )
