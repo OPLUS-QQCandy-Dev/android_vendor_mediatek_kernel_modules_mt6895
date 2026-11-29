@@ -85,6 +85,11 @@ static int hang_detect_counter = 0x7fffffff;
 static int dump_bt_done;
 static bool reboot_flag;
 static struct name_list *white_list;
+static struct task_struct *hd_thread_main;
+static struct task_struct *hd_thread_dump;
+#if IS_ENABLED(CONFIG_MTK_HANG_PROC)
+static struct dentry *hang_debugfs_dir;
+#endif
 #if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 static struct pt_regs saved_regs;
 #endif
@@ -261,7 +266,7 @@ int add_white_list(char *name)
 
 	new_thread = kmalloc(sizeof(struct name_list), GFP_KERNEL);
 	if (!new_thread)
-		return -1;
+		return -ENOMEM;
 	raw_spin_lock(&white_list_lock);
 	if (!white_list) {
 		strncpy(new_thread->name, name, TASK_COMM_LEN);
@@ -285,6 +290,7 @@ int add_white_list(char *name)
 
 	/*add new thread name*/
 	strncpy(new_thread->name, name, TASK_COMM_LEN);
+	new_thread->name[TASK_COMM_LEN - 1] = 0;
 	new_thread->next = white_list;
 	white_list = new_thread;
 	raw_spin_unlock(&white_list_lock);
@@ -727,7 +733,8 @@ static long monitor_hang_ioctl(struct file *file, unsigned int cmd,
 
 	if (cmd == HANG_ADD_WHITE_LIST) {
 		if (copy_from_user(name, argp, TASK_COMM_LEN - 1))
-			ret = -EFAULT;
+			return -EFAULT;
+		name[TASK_COMM_LEN - 1] = '\0';
 		ret = add_white_list(name);
 		pr_info("hang_detect: add white list %s status %d.\n",
 			name, ret);
@@ -736,7 +743,8 @@ static long monitor_hang_ioctl(struct file *file, unsigned int cmd,
 
 	if (cmd == HANG_DEL_WHITE_LIST) {
 		if (copy_from_user(name, argp, TASK_COMM_LEN - 1))
-			ret = -EFAULT;
+			return -EFAULT;
+		name[TASK_COMM_LEN - 1] = '\0';
 		ret = del_white_list(name);
 		pr_info("hang_detect: del white list %s status %d.\n",
 			name, ret);
@@ -1707,6 +1715,21 @@ static int dump_last_thread(void *arg)
 	return 0;
 }
 
+static bool hang_sleep_stop_aware(unsigned int total_ms)
+{
+	unsigned int elapsed = 0;
+
+	while (elapsed < total_ms) {
+		unsigned int step = min(100U, total_ms - elapsed);
+
+		if (kthread_should_stop())
+			return true;
+		schedule_timeout_interruptible(msecs_to_jiffies(step));
+		elapsed += step;
+	}
+	return kthread_should_stop();
+}
+
 static int hang_detect_dump_thread(void *arg)
 {
 	/* unsigned long flags; */
@@ -1715,10 +1738,16 @@ static int hang_detect_dump_thread(void *arg)
 	};
 
 	sched_setscheduler(current, SCHED_FIFO, &param);
-	msleep(120 * 1000);
+	if (hang_sleep_stop_aware(120 * 1000))
+		return 0;
 	dump_bt_done = 1;
-	while (1) {
-		wait_event_interruptible(dump_bt_start_wait, dump_bt_done == 0);
+	while (!kthread_should_stop()) {
+		wait_event_interruptible(dump_bt_start_wait,
+					 dump_bt_done == 0 || kthread_should_stop());
+		if (kthread_should_stop())
+			break;
+		if (dump_bt_done != 0)
+			continue;
 		show_status(0);
 		dump_bt_done = 1;
 		wake_up_interruptible(&dump_bt_done_wait);
@@ -1767,7 +1796,8 @@ static int hang_detect_thread(void *arg)
 
 	sched_setscheduler(current, SCHED_FIFO, &param);
 	reset_hang_info();
-	msleep(120 * 1000);
+	if (hang_sleep_stop_aware(120 * 1000))
+		return 0;
 	pr_debug("[Hang_Detect] hang_detect thread starts.\n");
 
 	if (monitor_hang_boot_up_enable) {
@@ -1776,7 +1806,7 @@ static int hang_detect_thread(void *arg)
 		hd_detect_enabled = true;
 	}
 
-	while (1) {
+	while (!kthread_should_stop()) {
 		pr_info("[Hang_Detect] hang_detect thread counts down %d:%d, status %d.\n",
 			hang_detect_counter, hd_timeout, hd_detect_enabled);
 
@@ -1803,7 +1833,7 @@ static int hang_detect_thread(void *arg)
 					hd_thread = kthread_create(
 						dump_last_thread,
 						NULL, "hang_detect2");
-					if (hd_thread)
+					if (!IS_ERR(hd_thread))
 						wake_up_process(hd_thread);
 				if (dump_bt_done != 1)
 					wait_event_interruptible_timeout(
@@ -1826,7 +1856,8 @@ static int hang_detect_thread(void *arg)
 			hang_detect_counter--;
 		}
 
-		msleep((HD_INTER) * 1000);
+		if (hang_sleep_stop_aware((HD_INTER) * 1000))
+			break;
 	}
 	return 0;
 }
@@ -1870,19 +1901,28 @@ void monitor_hang_kick(int lParam)
 
 int hang_detect_init(void)
 {
-
-	struct task_struct *hd_thread;
+	int ret;
 
 	pr_debug("[Hang_Detect] Initialize proc\n");
-	hd_thread = kthread_create(hang_detect_thread, NULL, "hang_detect");
-	if (hd_thread)
-		wake_up_process(hd_thread);
+	hd_thread_main = kthread_create(hang_detect_thread, NULL, "hang_detect");
+	if (IS_ERR(hd_thread_main)) {
+		ret = PTR_ERR(hd_thread_main);
+		hd_thread_main = NULL;
+		return ret;
+	}
 
-	hd_thread = kthread_create(hang_detect_dump_thread, NULL,
-			"hang_detect1");
-	if (hd_thread)
-		wake_up_process(hd_thread);
+	hd_thread_dump = kthread_create(hang_detect_dump_thread, NULL,
+					"hang_detect1");
+	if (IS_ERR(hd_thread_dump)) {
+		ret = PTR_ERR(hd_thread_dump);
+		hd_thread_dump = NULL;
+		kthread_stop(hd_thread_main);
+		hd_thread_main = NULL;
+		return ret;
+	}
 
+	wake_up_process(hd_thread_main);
+	wake_up_process(hd_thread_dump);
 	return 0;
 }
 
@@ -1894,6 +1934,7 @@ int from_dt_get_monitor_hang_boot_up_status(void)
 	if (np_monitor_hang) {
 		of_property_read_u32(np_monitor_hang, "enabled", &monitor_hang_boot_up_enable);
 		pr_info("monitor_hang: monitor_hang_boot_up_enable=%u.\n", monitor_hang_boot_up_enable);
+		of_node_put(np_monitor_hang);
 	} else {
 		pr_info("monitor_hang: can't get monitor_hang_boot_up_enable status.\n");
 	}
@@ -1914,50 +1955,108 @@ static int __init monitor_hang_init(void)
 #ifdef CONFIG_MTK_HANG_DETECT_DB
 	Hang_Info = kmalloc(MAX_HANG_INFO_SIZE, GFP_KERNEL);
 	if (Hang_Info == NULL)
-		return 1;
+		return -ENOMEM;
+#endif
+
+	thread_array = kzalloc(sizeof(struct task_struct *) * MAX_NR_THREAD, GFP_KERNEL);
+	if (thread_array == NULL) {
+		err = -ENOMEM;
+		goto err_free_hang_info;
+	}
+
+	init_waitqueue_head(&hang_wait);
+	init_rwsem(&hc_list.rwsem);
+	INIT_LIST_HEAD(&hc_list.list);
+	from_dt_get_monitor_hang_boot_up_status();
+
+	err = misc_register(&Hang_Monitor_dev);
+	if (unlikely(err)) {
+		pr_notice("failed to register Hang_Monitor_dev device!\n");
+		goto err_free_thread_array;
+	}
+
+	err = hang_detect_init();
+	if (err) {
+		misc_deregister(&Hang_Monitor_dev);
+		goto err_free_thread_array;
+	}
+
+#ifdef CONFIG_MTK_HANG_DETECT_DB
 #if IS_ENABLED(CONFIG_MTK_AEE_IPANIC)
 	mrdump_mini_add_hang_raw((unsigned long)Hang_Info,
 			MaxHangInfoSize);
 #endif
 #endif
-
-	thread_array = kzalloc(sizeof(struct task_struct *) * MAX_NR_THREAD, GFP_KERNEL);
-	if (thread_array == NULL)
-		return 1;
-
-	init_waitqueue_head(&hang_wait);
-	err = misc_register(&Hang_Monitor_dev);
-	if (unlikely(err)) {
-		pr_notice("failed to register Hang_Monitor_dev device!\n");
-		return err;
-	}
-
-	init_rwsem(&hc_list.rwsem);
-	INIT_LIST_HEAD(&hc_list.list);
-
-	hang_detect_init();
 	mrdump_regist_hang_bt(show_task_info);
 
 #if IS_ENABLED(CONFIG_MTK_HANG_PROC)
 	/* debug node: sys/kernel/debug/monitor_hang/monitor_hang */
 	hang_dir = debugfs_create_dir("monitor_hang", NULL);
-	err_p = debugfs_create_file("monitor_hang",
-		0660, hang_dir, NULL, &monitor_hang_file_fops);
-	if (IS_ERR(err_p))
-		pr_info("debugfs_create_file monitor_hang failed!");
+	hang_debugfs_dir = IS_ERR(hang_dir) ? NULL : hang_dir;
+	if (hang_debugfs_dir) {
+		err_p = debugfs_create_file("monitor_hang",
+			0660, hang_debugfs_dir, NULL, &monitor_hang_file_fops);
+		if (IS_ERR(err_p))
+			pr_info("debugfs_create_file monitor_hang failed!");
+	}
 #endif
-	from_dt_get_monitor_hang_boot_up_status();
+	return 0;
+
+err_free_thread_array:
+	kfree(thread_array);
+	thread_array = NULL;
+err_free_hang_info:
+#ifdef CONFIG_MTK_HANG_DETECT_DB
+	kfree(Hang_Info);
+	Hang_Info = NULL;
+#endif
 	return err;
 }
 
 static void __exit monitor_hang_exit(void)
 {
-	mrdump_regist_hang_bt(NULL);
+	struct name_list *wl, *wl_next;
+	struct hang_callback *hc_cb, *hc_next;
+
+#if IS_ENABLED(CONFIG_MTK_HANG_PROC)
+	debugfs_remove_recursive(hang_debugfs_dir);
+	hang_debugfs_dir = NULL;
+#endif
 	misc_deregister(&Hang_Monitor_dev);
+	mrdump_regist_hang_bt(NULL);
+
+	if (hd_thread_main) {
+		kthread_stop(hd_thread_main);
+		hd_thread_main = NULL;
+	}
+	if (hd_thread_dump) {
+		wake_up_interruptible(&dump_bt_start_wait);
+		kthread_stop(hd_thread_dump);
+		hd_thread_dump = NULL;
+	}
+
+	raw_spin_lock(&white_list_lock);
+	wl = white_list;
+	white_list = NULL;
+	raw_spin_unlock(&white_list_lock);
+	while (wl) {
+		wl_next = wl->next;
+		kfree(wl);
+		wl = wl_next;
+	}
+
+	down_write(&hc_list.rwsem);
+	list_for_each_entry_safe(hc_cb, hc_next, &hc_list.list, hc_entry) {
+		list_del(&hc_cb->hc_entry);
+		kfree(hc_cb);
+	}
+	up_write(&hc_list.rwsem);
+
 	kfree(thread_array);
+	thread_array = NULL;
 #ifdef CONFIG_MTK_HANG_DETECT_DB
-	/* kfree(NULL) is safe */
 	kfree(Hang_Info);
+	Hang_Info = NULL;
 #endif
 }
 
