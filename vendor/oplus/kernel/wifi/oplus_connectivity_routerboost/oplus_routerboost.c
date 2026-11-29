@@ -82,6 +82,7 @@ static void routerboost_sysctl_unregister(void)
 {
 	if (routerboost_sysctl_table_header != NULL) {
 		unregister_net_sysctl_table(routerboost_sysctl_table_header);
+		routerboost_sysctl_table_header = NULL;
 	}
 }
 /* ---- sysctl process func end ---- */
@@ -130,7 +131,13 @@ static int routerboost_genl_nlmsg_handle(struct sk_buff *skb,
 	struct genlmsghdr *genlhdr;
 	struct nlattr *nla;
 
+	if (!skb || skb->len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+		return -EINVAL;
+
 	nlhdr = nlmsg_hdr(skb);
+	if (nlhdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+		return -EINVAL;
+
 	genlhdr = nlmsg_data(nlhdr);
 	nla = genlmsg_data(genlhdr);
 
@@ -145,18 +152,26 @@ static int routerboost_genl_nlmsg_handle(struct sk_buff *skb,
 		break;
 
 	case ROUTERBOOST_MSG_SET_KERNEL_DEBUG:
+		if (nla_len(nla) < (int)sizeof(u32))
+			return -EINVAL;
 		ret = handle_nlmsg_set_kernel_debug(nla);
 		break;
 
 	case ROUTERBOOST_MSG_SET_GAME_UID:
+		if (nla_len(nla) < (int)sizeof(u32))
+			return -EINVAL;
 		ret = handle_nlmsg_set_game_uid(nla);
 		break;
 
 	case ROUTERBOOST_MSG_SET_WLAN_INDEX:
+		if (nla_len(nla) < (int)sizeof(u32))
+			return -EINVAL;
 		ret = handle_nlmsg_set_wlan_index(nla);
 		break;
 
 	case ROUTERBOOST_MSG_SET_GAME_PLAYING_STATE:
+		if (nla_len(nla) < (int)sizeof(u32))
+			return -EINVAL;
 		ret = handle_nlmsg_set_game_playing_state(nla);
 		break;
 
@@ -287,26 +302,41 @@ static void routerboost_genl_unregister(void)
 
 static int __init routerboost_module_init(void)
 {
-	int ret = 0;
+	int ret;
 
-	ret = routerboost_genl_register();
-
-	if (ret < 0) {
-		debug(" module can not init netlink.\n");
+	ret = routerboost_sysctl_register();
+	if (ret) {
+		debug(" module can not init sysctl: %d\n", ret);
+		return ret;
 	}
 
-	ret |= routerboost_sysctl_register();
-	ret |= routerboost_game_monitor_init();
+	ret = routerboost_game_monitor_init();
+	if (ret) {
+		debug(" module can not init game monitor: %d\n", ret);
+		routerboost_sysctl_unregister();
+		return ret;
+	}
+
+	ret = routerboost_genl_register();
+	if (ret) {
+		debug(" module can not init netlink: %d\n", ret);
+		routerboost_game_monitor_exit();
+		routerboost_sysctl_unregister();
+		return ret;
+	}
 
 	debug(" enter.\n");
-	return ret;
+	return 0;
 }
 
 static void __exit routerboost_module_exit(void)
 {
+	WRITE_ONCE(routerboost_netlink_pid, 0);
+	set_game_monitor_uid(0);
+	set_game_playing_state(0);
 	routerboost_genl_unregister();
-	routerboost_sysctl_unregister();
 	routerboost_game_monitor_exit();
+	routerboost_sysctl_unregister();
 	debug(" exit.\n");
 }
 

@@ -155,6 +155,10 @@ static void detect_game_stream_info(struct sk_buff *skb)
 		return;
 	}
 
+	if (!skb_dst(skb)) {
+		return;
+	}
+
 	dev = skb_dst(skb)->dev;
 
 	if (NULL == dev) {

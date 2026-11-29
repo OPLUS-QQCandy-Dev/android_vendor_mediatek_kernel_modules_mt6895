@@ -82,6 +82,9 @@ enum {
 
 static DEFINE_MUTEX(oplus_wcc_sync_nl_mutex);
 static DEFINE_MUTEX(oplus_wcc_async_nl_mutex);
+static DEFINE_MUTEX(oplus_wfd_ops_lock);
+static DEFINE_SPINLOCK(oplus_wcc_timer_lock);
+static atomic_t oplus_wcc_stopping = ATOMIC_INIT(0);
 static struct ctl_table_header *oplus_table_hrd;
 static rwlock_t oplus_sync_nl_lock;
 static rwlock_t oplus_async_nl_lock;
@@ -299,6 +302,7 @@ struct oplus_wfd_wlan_ops_t oplus_wfd_wlan_ops = {
 void register_oplus_wfd_wlan_ops(struct oplus_wfd_wlan_ops_t *ops) {
 	if (ops == NULL)
 		return;
+	mutex_lock(&oplus_wfd_ops_lock);
 	if (ops->remove_he_ie_from_probe_request)
 		oplus_wfd_wlan_ops.remove_he_ie_from_probe_request = ops->remove_he_ie_from_probe_request;
 	if (ops->get_dbs_capacity)
@@ -309,81 +313,133 @@ void register_oplus_wfd_wlan_ops(struct oplus_wfd_wlan_ops_t *ops) {
 		oplus_wfd_wlan_ops.get_supported_channels = ops->get_supported_channels;
 	if (ops->get_avoid_channels)
 		oplus_wfd_wlan_ops.get_avoid_channels = ops->get_avoid_channels;
+	mutex_unlock(&oplus_wfd_ops_lock);
 }
 
-static void oplus_wcc_remove_He_IE_from_probe_request(struct nlattr *nla)
+static int oplus_wcc_remove_He_IE_from_probe_request(struct nlattr *nla)
 {
-	if (nla_len(nla) > 0) {
-		u32 *data = (u32 *)NLA_DATA(nla);
-		debug("remove he from probe rquest: %d", *data);
+	u32 *data;
+
+	if (!validate_nla_payload(nla, sizeof(u32)))
+		return -EINVAL;
+
+	data = (u32 *)NLA_DATA(nla);
+	debug("remove he from probe rquest: %u", *data);
+	mutex_lock(&oplus_wfd_ops_lock);
+	if (oplus_wfd_wlan_ops.remove_he_ie_from_probe_request)
 		oplus_wfd_wlan_ops.remove_he_ie_from_probe_request(*data);
-	}
+	mutex_unlock(&oplus_wfd_ops_lock);
+	return 0;
 }
 
-static void oplus_wcc_get_dbs_capacity(struct nlattr *nla)
+static int oplus_wcc_get_dbs_capacity(struct nlattr *nla)
 {
-	s32 cap = oplus_wfd_wlan_ops.get_dbs_capacity();
+	s32 cap = 0;
+
+	(void)nla;
+	mutex_lock(&oplus_wfd_ops_lock);
+	if (oplus_wfd_wlan_ops.get_dbs_capacity)
+		cap = oplus_wfd_wlan_ops.get_dbs_capacity();
+	mutex_unlock(&oplus_wfd_ops_lock);
 	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_DBS_CAPACITY_GET, (char*)&cap, sizeof(cap));
+	return 0;
 }
-static void oplus_wcc_get_phy_capacity(struct nlattr *nla)
+
+static int oplus_wcc_get_phy_capacity(struct nlattr *nla)
 {
 	u32 band = 0;
 	u32 cap = 0;
-	if (nla_len(nla) > 0) {
-		u32* data = (u32 *)NLA_DATA(nla);
-		band = *data;
-		if (band < oplus_wfd_band_max) {
-			cap = oplus_wfd_wlan_ops.get_phy_capacity(band);
-			debug("oplus_wcc_get_phy_capacity, cap= %d", cap);
-		}
+	u32 *data;
+
+	if (!validate_nla_payload(nla, sizeof(u32)))
+		return -EINVAL;
+
+	data = (u32 *)NLA_DATA(nla);
+	band = *data;
+	if (band >= oplus_wfd_band_max)
+		return -EINVAL;
+
+	mutex_lock(&oplus_wfd_ops_lock);
+	if (oplus_wfd_wlan_ops.get_phy_capacity) {
+		cap = oplus_wfd_wlan_ops.get_phy_capacity(band);
+		debug("oplus_wcc_get_phy_capacity, cap= %u", cap);
 	}
+	mutex_unlock(&oplus_wfd_ops_lock);
 	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_PHY_CAPACITY_GET, (char*)&cap, sizeof(cap));
+	return 0;
 }
 
-static void oplus_wcc_get_supported_channels(struct nlattr *nla)
+static int oplus_wcc_get_supported_channels(struct nlattr *nla)
 {
 	u32 band = 0;
-	u32 len = 0;
+	int raw_len = 0;
+	u32 *data;
 
+	if (!validate_nla_payload(nla, sizeof(u32)))
+		return -EINVAL;
+
+	data = (u32 *)NLA_DATA(nla);
+	band = *data;
+	if (band >= oplus_wfd_band_max)
+		return -EINVAL;
+
+	mutex_lock(&oplus_wfd_ops_lock);
 	memset(s_oplus_wfd_freqs, 0, sizeof(s_oplus_wfd_freqs));
-	if (nla_len(nla) > 0) {
-		u32* data = (u32 *)NLA_DATA(nla);
-		band = *data;
-		if (band < oplus_wfd_band_max) {
-			oplus_wfd_wlan_ops.get_supported_channels(band, &len, s_oplus_wfd_freqs + 1, OPLUS_WFD_FREQS_NUM_MAX);
-			s_oplus_wfd_freqs[0] = len;
-			debug("get supported channels, num = %d", len);
-		}
+	if (oplus_wfd_wlan_ops.get_supported_channels)
+		oplus_wfd_wlan_ops.get_supported_channels(band, &raw_len, s_oplus_wfd_freqs + 1, OPLUS_WFD_FREQS_NUM_MAX);
+	if (raw_len < 0 || raw_len > OPLUS_WFD_FREQS_NUM_MAX) {
+		mutex_unlock(&oplus_wfd_ops_lock);
+		debug("supported channels len %d out of bounds\n", raw_len);
+		return -ERANGE;
 	}
-	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_SUPPORTED_CHANNELS_GET, (char*)s_oplus_wfd_freqs, (len + 1)*sizeof(u32));
+	s_oplus_wfd_freqs[0] = raw_len;
+	debug("get supported channels, num = %d", raw_len);
+	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_SUPPORTED_CHANNELS_GET, (char*)s_oplus_wfd_freqs, (raw_len + 1) * sizeof(u32));
+	mutex_unlock(&oplus_wfd_ops_lock);
+	return 0;
 }
 
-static void oplus_wcc_get_avoid_channels(struct nlattr *nla)
+static int oplus_wcc_get_avoid_channels(struct nlattr *nla)
 {
-	u32 len = 0;
+	int raw_len = 0;
 
+	(void)nla;
+	mutex_lock(&oplus_wfd_ops_lock);
 	memset(s_oplus_wfd_freqs, 0, sizeof(s_oplus_wfd_freqs));
-
-	oplus_wfd_wlan_ops.get_avoid_channels(&len, s_oplus_wfd_freqs + 1, OPLUS_WFD_FREQS_NUM_MAX);
-	s_oplus_wfd_freqs[0] = len;
-	debug("get avoid channels, num = %d", len);
-
-	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_AVOID_CHANNELS_GET, (char*)s_oplus_wfd_freqs, (len + 1)*sizeof(u32));
+	if (oplus_wfd_wlan_ops.get_avoid_channels)
+		oplus_wfd_wlan_ops.get_avoid_channels(&raw_len, s_oplus_wfd_freqs + 1, OPLUS_WFD_FREQS_NUM_MAX);
+	if (raw_len < 0 || raw_len > OPLUS_WFD_FREQS_NUM_MAX) {
+		mutex_unlock(&oplus_wfd_ops_lock);
+		debug("avoid channels len %d out of bounds\n", raw_len);
+		return -ERANGE;
+	}
+	s_oplus_wfd_freqs[0] = raw_len;
+	debug("get avoid channels, num = %d", raw_len);
+	oplus_wcc_send_to_user(oplus_sync_nl_sock, oplus_sync_nl_pid, OPLUS_SYNC_AVOID_CHANNELS_GET, (char*)s_oplus_wfd_freqs, (raw_len + 1) * sizeof(u32));
+	mutex_unlock(&oplus_wfd_ops_lock);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(register_oplus_wfd_wlan_ops);
 /*#endif OPLUS_FEATURE_WIFI_OPLUSWFD*/
 
 static int oplus_wcc_sample_async_get(struct nlattr *nla)
 {
+        u32 *data;
+
         if (!validate_nla_payload(nla, sizeof(u32) * 4)) {
                 return -EINVAL;
         }
 
-        u32 *data = (u32 *)NLA_DATA(nla);
+        data = (u32 *)NLA_DATA(nla);
 
+        spin_lock_bh(&oplus_wcc_timer_lock);
+        if (atomic_read(&oplus_wcc_stopping)) {
+                spin_unlock_bh(&oplus_wcc_timer_lock);
+                return -ENODEV;
+        }
         async_msg_type = OPLUS_SAMPLE_ASYNC_GET;
-        oplus_timer.expires = jiffies + HZ;/* timer expires in ~1s*/
-        add_timer(&oplus_timer);
+        mod_timer(&oplus_timer, jiffies + HZ); /* timer expires in ~1s */
+        spin_unlock_bh(&oplus_wcc_timer_lock);
 
         debug("sample_async_set: %u%u%u%u\n", data[0], data[1], data[2], data[3]);
 
@@ -392,10 +448,23 @@ static int oplus_wcc_sample_async_get(struct nlattr *nla)
 
 static void oplus_wcc_timer_function(struct timer_list *t)
 {
-        if (async_msg_type == OPLUS_SAMPLE_ASYNC_GET) {
-                oplus_wcc_sample_resp(oplus_async_nl_sock, oplus_async_nl_pid, OPLUS_SAMPLE_ASYNC_GET);
-                async_msg_type = 0;
-        }
+        int msg_type;
+        struct sock *sock;
+        u32 pid;
+
+        (void)t;
+        if (atomic_read(&oplus_wcc_stopping))
+                return;
+
+        spin_lock(&oplus_wcc_timer_lock);
+        msg_type = async_msg_type;
+        async_msg_type = 0;
+        sock = oplus_async_nl_sock;
+        pid = oplus_async_nl_pid;
+        spin_unlock(&oplus_wcc_timer_lock);
+
+        if (msg_type == OPLUS_SAMPLE_ASYNC_GET && sock && !atomic_read(&oplus_wcc_stopping))
+                oplus_wcc_sample_resp(sock, pid, OPLUS_SAMPLE_ASYNC_GET);
 }
 
 static void oplus_wcc_timer_init(void)
@@ -404,13 +473,17 @@ static void oplus_wcc_timer_init(void)
 	init_timer(&oplus_timer);
 	oplus_timer.function = (void*)oplus_wcc_timer_function;
 #else
-	timer_setup(&oplus_timer, (void*)oplus_wcc_timer_function, 0);
+	timer_setup(&oplus_timer, oplus_wcc_timer_function, 0);
 #endif
 }
 
 static void oplus_wcc_timer_fini(void)
 {
-	del_timer(&oplus_timer);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
+	timer_shutdown_sync(&oplus_timer);
+#else
+	del_timer_sync(&oplus_timer);
+#endif
 }
 
 /*2021/4/15 Xufenghua add for GKI2.0 modify ALM ID:1177828*/
@@ -421,7 +494,15 @@ static int oplus_wcc_sync_genl_rcv_msg(struct sk_buff *skb, struct genl_info *in
         struct nlattr *nla;
         u32 portid;
 
+        if (atomic_read(&oplus_wcc_stopping))
+                return -ENODEV;
+        if (!skb || skb->len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+                return -EINVAL;
+
         nlhdr = nlmsg_hdr(skb);
+        if (nlhdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+                return -EINVAL;
+
         genlhdr = nlmsg_data(nlhdr);
         nla = genlmsg_data(genlhdr);
 
@@ -430,6 +511,7 @@ static int oplus_wcc_sync_genl_rcv_msg(struct sk_buff *skb, struct genl_info *in
         if (nla->nla_type == OPLUS_WIFI_CAP_CENTER_NOTIFY_PID) {
                 oplus_sync_nl_pid = portid;
                 debug("oplus_sync_nl_pid port id=%d\n", oplus_sync_nl_pid);
+                return 0;
         }
         /* only recv msg from target pid*/
         if (portid != oplus_sync_nl_pid) {
@@ -442,31 +524,22 @@ static int oplus_wcc_sync_genl_rcv_msg(struct sk_buff *skb, struct genl_info *in
 
         switch (nla->nla_type) {
         case OPLUS_SAMPLE_SYNC_GET:
-                oplus_wcc_sample_sync_get(nla);
-                break;
+                return oplus_wcc_sample_sync_get(nla);
         case OPLUS_SAMPLE_SYNC_GET_NO_RESP:
-                oplus_wcc_sample_sync_get_no_resp(nla);
-                break;
+                return oplus_wcc_sample_sync_get_no_resp(nla);
         case OPLUS_SYNC_REMOVE_HE_IE_FROM_PROBE_REQUEST:
-                oplus_wcc_remove_He_IE_from_probe_request(nla);
-                break;
+                return oplus_wcc_remove_He_IE_from_probe_request(nla);
         case OPLUS_SYNC_DBS_CAPACITY_GET:
-                oplus_wcc_get_dbs_capacity(nla);
-                break;
+                return oplus_wcc_get_dbs_capacity(nla);
         case OPLUS_SYNC_PHY_CAPACITY_GET:
-                oplus_wcc_get_phy_capacity(nla);
-                break;
+                return oplus_wcc_get_phy_capacity(nla);
         case OPLUS_SYNC_SUPPORTED_CHANNELS_GET:
-                oplus_wcc_get_supported_channels(nla);
-                break;
+                return oplus_wcc_get_supported_channels(nla);
         case OPLUS_SYNC_AVOID_CHANNELS_GET:
-                oplus_wcc_get_avoid_channels(nla);
-                break;
+                return oplus_wcc_get_avoid_channels(nla);
         default:
                 return -EINVAL;
         }
-
-        return 0;
 }
 
 static int oplus_wcc_async_genl_rcv_msg(struct sk_buff *skb, struct genl_info *info)
@@ -476,7 +549,15 @@ static int oplus_wcc_async_genl_rcv_msg(struct sk_buff *skb, struct genl_info *i
         struct nlattr *nla;
         u32 portid;
 
+        if (atomic_read(&oplus_wcc_stopping))
+                return -ENODEV;
+        if (!skb || skb->len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+                return -EINVAL;
+
         nlhdr = nlmsg_hdr(skb);
+        if (nlhdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+                return -EINVAL;
+
         genlhdr = nlmsg_data(nlhdr);
         nla = genlmsg_data(genlhdr);
         portid = nlhdr->nlmsg_pid; /*NETLINK_CB(skb).portid;*/
@@ -484,6 +565,7 @@ static int oplus_wcc_async_genl_rcv_msg(struct sk_buff *skb, struct genl_info *i
 	if (nla->nla_type == OPLUS_WIFI_CAP_CENTER_NOTIFY_PID) {
 	        oplus_async_nl_pid = portid;
 	        debug("oplus_async_nl_pid pid=%d\n", oplus_async_nl_pid);
+	        return 0;
 	}
 	/* only recv msg from target pid*/
 	if (portid != oplus_async_nl_pid) {
@@ -496,13 +578,10 @@ static int oplus_wcc_async_genl_rcv_msg(struct sk_buff *skb, struct genl_info *i
 
         switch (nla->nla_type) {
         case OPLUS_SAMPLE_ASYNC_GET:
-                oplus_wcc_sample_async_get(nla);
-                break;
+                return oplus_wcc_sample_async_get(nla);
         default:
                 return -EINVAL;
         }
-
-	return 0;
 }
 
 static int oplus_wcc_sync_genl_rcv(struct sk_buff *skb, struct genl_info *info)
@@ -625,6 +704,8 @@ static int oplus_wcc_genl_init(void)
 
         ret = genl_register_family(&oplus_wcc_genl_async_family);
         if (ret) {
+                genl_unregister_family(&oplus_wcc_genl_sync_family);
+                oplus_sync_nl_sock = NULL;
                 return ret;
         } else {
                 debug("genl_register_family complete, async id = %d\n", oplus_wcc_genl_async_family.id);
@@ -692,36 +773,39 @@ static void oplus_wcc_sysctl_fini(void)
 static int __init oplus_wcc_init(void)
 {
         int ret = 0;
+
+        atomic_set(&oplus_wcc_stopping, 0);
+        async_msg_type = 0;
         rwlock_init(&oplus_sync_nl_lock);
         rwlock_init(&oplus_async_nl_lock);
-
-        ret = oplus_wcc_genl_init();
-
-        if (ret < 0) {
-                debug("oplus_wcc_init module failed to init netlink.\n");
-        } else {
-                debug("oplus_wcc_init module init netlink successfully.\n");
-        }
-
-        ret = oplus_wcc_sysctl_init();
-        if (ret < 0) {
-                debug("oplus_wcc_init module failed to init sysctl.\n");
-        }
-        else {
-                debug("oplus_wcc_init module init sysctl successfully.\n");
-        }
-
         oplus_wcc_timer_init();
 
-        return ret;
+        ret = oplus_wcc_sysctl_init();
+        if (ret) {
+                debug("oplus_wcc_init module failed to init sysctl: %d\n", ret);
+                oplus_wcc_timer_fini();
+                return ret;
+        }
+        debug("oplus_wcc_init module init sysctl successfully.\n");
+
+        ret = oplus_wcc_genl_init();
+        if (ret) {
+                debug("oplus_wcc_init module failed to init netlink: %d\n", ret);
+                oplus_wcc_timer_fini();
+                oplus_wcc_sysctl_fini();
+                return ret;
+        }
+        debug("oplus_wcc_init module init netlink successfully.\n");
+
+        return 0;
 }
 
 static void __exit oplus_wcc_fini(void)
 {
-	oplus_wcc_sysctl_fini();
+	atomic_set(&oplus_wcc_stopping, 1);
 	oplus_wcc_genl_exit();
-
 	oplus_wcc_timer_fini();
+	oplus_wcc_sysctl_fini();
 }
 
 module_init(oplus_wcc_init);

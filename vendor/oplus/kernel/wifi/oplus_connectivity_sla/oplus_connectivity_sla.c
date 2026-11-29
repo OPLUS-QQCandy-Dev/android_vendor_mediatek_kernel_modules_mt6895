@@ -325,7 +325,7 @@ static void print_stream_info(struct sk_buff *skb)
 
 				if (NULL != iph &&
 					(iph->protocol == IPPROTO_TCP || iph->protocol == IPPROTO_UDP)) {
-					dev = skb_dst(skb)->dev;
+					dev = skb_dst(skb) ? skb_dst(skb)->dev : NULL;
 					uid = filp->f_cred->fsuid.val;
 					dstport = ntohs(udp_hdr(skb)->dest);
 					srcport = ntohs(udp_hdr(skb)->source);
@@ -1600,7 +1600,13 @@ static int oplus_sla_genl_nlmsg_handle(struct sk_buff *skb,
 	struct genlmsghdr *genlhdr;
 	struct nlattr *nla;
 
+	if (!skb || skb->len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+		return -EINVAL;
+
 	nlhdr = nlmsg_hdr(skb);
+	if (nlhdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN)
+		return -EINVAL;
+
 	genlhdr = nlmsg_data(nlhdr);
 	nla = genlmsg_data(genlhdr);
 
@@ -1781,34 +1787,55 @@ static void oplus_sla_genl_fini(void)
 
 static int __init oplus_sla_init(void)
 {
-	int ret = 0;
+	int ret;
+
 	rwlock_init(&sla_lock);
 	rwlock_init(&sla_game_lock);
 
-	ret = oplus_sla_genl_init();
-
-	if (ret < 0) {
-		debug(" module can not init  sla netlink.\n");
+	ret = oplus_sla_sysctl_init();
+	if (ret) {
+		debug(" module can not init sla sysctl: %d\n", ret);
+		return ret;
 	}
 
-	ret |= oplus_sla_sysctl_init();
-	ret |= nf_register_net_hooks(&init_net, oplus_sla_ops,
+	ret = nf_register_net_hooks(&init_net, oplus_sla_ops,
 			ARRAY_SIZE(oplus_sla_ops));
+	if (ret) {
+		debug(" module can not register nf hooks: %d\n", ret);
+		unregister_net_sysctl_table(oplus_sla_table_hrd);
+		oplus_sla_table_hrd = NULL;
+		return ret;
+	}
+
+	ret = oplus_sla_genl_init();
+	if (ret) {
+		debug(" module can not init sla netlink: %d\n", ret);
+		nf_unregister_net_hooks(&init_net, oplus_sla_ops,
+				ARRAY_SIZE(oplus_sla_ops));
+		unregister_net_sysctl_table(oplus_sla_table_hrd);
+		oplus_sla_table_hrd = NULL;
+		return ret;
+	}
 
 	debug(" enter. ret = %d\n", ret);
-	return ret;
+	return 0;
 }
 
 static void __exit oplus_sla_exit(void)
 {
 	debug(" exit.\n");
+	sla_write_lock();
+	oplus_sla_enable_status = 0;
+	oplus_sla_netlink_pid = 0;
+	sla_write_unlock();
+
 	oplus_sla_genl_fini();
+	nf_unregister_net_hooks(&init_net, oplus_sla_ops, ARRAY_SIZE(oplus_sla_ops));
 
 	if (oplus_sla_table_hrd) {
 		unregister_net_sysctl_table(oplus_sla_table_hrd);
+		oplus_sla_table_hrd = NULL;
 	}
-
-	nf_unregister_net_hooks(&init_net, oplus_sla_ops, ARRAY_SIZE(oplus_sla_ops));
 }
 
 module_init(oplus_sla_init);
