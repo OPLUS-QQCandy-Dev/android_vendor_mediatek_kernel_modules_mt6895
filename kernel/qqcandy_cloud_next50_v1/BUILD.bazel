@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# qqcandy Carbon Cloud-50 private candidate package (qqcandy_cloud_next50_v1).
+# Canonical A/B sources and existing BUILD/Kconfig/bzl files remain untouched.
+# No default runtime module loading permission is implied by these targets.
+
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+package(default_visibility = ["//visibility:public"])
+
+_KB = "//kernel_device_modules-6.12:mgk_64_k612.user"
+_V = ".mgk_64_k612.6.12.user"
+_PROJECT = "//kernel_device_modules-6.12/drivers/soc/oplus/boot:oplus_bsp_boot_projectinfo" + _V
+_BOOT_COMMON = "//kernel_device_modules-6.12/drivers/misc/mediatek/boot_common:mtk_boot_common" + _V
+
+ddk_headers(
+    name = "wl2868c_headers",
+    hdrs = ["wl2868c/wl2868c.h"],
+    includes = ["wl2868c"],
+)
+
+ddk_headers(
+    name = "leds_aw210xx_headers",
+    hdrs = [
+        "leds_aw210xx/leds_aw210xx.h",
+        "leds_aw210xx/leds_aw210xx_reg.h",
+    ],
+    includes = ["leds_aw210xx"],
+)
+
+ddk_headers(
+    name = "haptic_headers",
+    hdrs = glob(["haptic/*.h"]),
+    includes = ["haptic"],
+)
+
+ddk_headers(
+    name = "nfc_private_headers",
+    hdrs = [
+        "oplus_nfc/oplus_nfc.h",
+        "oplus_nfc/stdbool.h",
+        "pn553-i2c/pn553.h",
+        "p73-spi/p73.h",
+    ],
+    includes = ["."],
+)
+
+ddk_module(
+    name = "wl2868c",
+    kernel_build = _KB,
+    srcs = ["wl2868c/wl2868c.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":wl2868c_headers",
+        _PROJECT,
+    ],
+    out = "wl2868c.ko",
+)
+
+ddk_module(
+    name = "leds_aw210xx",
+    kernel_build = _KB,
+    srcs = ["leds_aw210xx/leds_aw210xx.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":leds_aw210xx_headers",
+        _PROJECT,
+        _BOOT_COMMON,
+        "//kernel_device_modules-6.12:all_mgk_headers",
+    ],
+    out = "leds_aw210xx.ko",
+)
+
+ddk_module(
+    name = "haptic",
+    kernel_build = _KB,
+    srcs = [
+        "haptic/aw8692x.c",
+        "haptic/aw869xx.c",
+        "haptic/haptic_hv.c",
+    ],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":haptic_headers",
+        _PROJECT,
+        "//vendor/oplus/kernel/vibrator/bazel:oplus_bsp_haptic_feedback" + _V,
+    ],
+    local_defines = [
+        "OPLUS_FEATURE_CHG_BASIC",
+        "CONFIG_HAPTIC_FEEDBACK_MODULE",
+    ],
+    out = "haptic.ko",
+)
+
+ddk_module(
+    name = "pn553",
+    kernel_build = _KB,
+    srcs = ["pn553-i2c/pn553.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":nfc_private_headers",
+        _BOOT_COMMON,
+        "//vendor/oplus/kernel/nfc:oplus_nfc" + _V,
+    ],
+    out = "pn553.ko",
+)
+
+ddk_module(
+    name = "p73",
+    kernel_build = _KB,
+    srcs = ["p73-spi/p73.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+        ":nfc_private_headers",
+        ":pn553",
+        "//vendor/oplus/kernel/nfc:oplus_nfc" + _V,
+    ],
+    out = "p73.ko",
+)
+
+ddk_module(
+    name = "bootprof",
+    kernel_build = _KB,
+    srcs = ["bootprof/bootprof_main.c"],
+    deps = [
+        "//kernel_device_modules-6.12:headers",
+    ],
+    out = "bootprof.ko",
+)
