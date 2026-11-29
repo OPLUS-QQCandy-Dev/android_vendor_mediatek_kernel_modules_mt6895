@@ -84,24 +84,32 @@ static int sim_card_detect_init(struct sim_detect_data *sim_detect_data)
 	struct proc_dir_entry *p = NULL;
 
 	np = sim_detect_data->pdev->dev.of_node;
+	if (!np) {
+		SIMDETECT_ERR("of_node is NULL\n");
+		return -EINVAL;
+	}
+
 	sim_detect_data->sim_detect = of_get_named_gpio(np, "Hw,sim_det", 0);
+	if (sim_detect_data->sim_detect == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 
 	if (sim_detect_data->sim_detect < 0) {
-		const char *out_string;
+		const char *out_string = NULL;
+
 		SIMDETECT_ERR("sim detect gpio not specified\n");
-		if (of_property_read_string(np, "Hw,sim_det", &out_string)
-			|| strcmp(out_string, "modem_det")) {
+		if (of_property_read_string(np, "Hw,sim_det", &out_string) ||
+		    strcmp(out_string, "modem_det")) {
 			SIMDETECT_ERR("modem det not specified\n");
-			ret = -1;
+			ret = -EINVAL;
 			goto err;
 		}
 	}
 
-	p = proc_create_data("sim_detect", 0644, NULL, &sim_detect_ops,
-                         sim_detect_data);
+	p = proc_create_data(SIM_DETECT_NAME, 0644, NULL, &sim_detect_ops,
+			     sim_detect_data);
 	if (!p) {
 		SIMDETECT_ERR("proc create sim detect failed\n");
-		ret = -1;
+		ret = -ENOMEM;
 		goto err;
 	}
 err:
@@ -118,18 +126,19 @@ static int sim_detect_probe(struct platform_device *pdev)
 
 	if (IS_ERR_OR_NULL(sim_detect_data)) {
 		SIMDETECT_ERR("sim_detect_data kzalloc failed\n");
-		ret = -ENOMEM;
-		return ret;
+		return -ENOMEM;
 	}
 
 	/*parse_dts*/
 	sim_detect_data->pdev = pdev;
 
-	sim_card_detect_init(sim_detect_data);
+	ret = sim_card_detect_init(sim_detect_data);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, sim_detect_data);
 
-	return ret;
+	return 0;
 }
 
 
