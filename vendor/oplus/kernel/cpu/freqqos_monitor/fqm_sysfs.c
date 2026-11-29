@@ -216,6 +216,8 @@ static ssize_t fqm_dump_write(struct file *file, const char __user *buf,
 	ssize_t cnt;
 
 	cnt = proc_write_int(file, buf, count, ppos, &val);
+	if (cnt < 0)
+		return cnt;
 	set_fqm_dump_val(val);
 	return cnt;
 }
@@ -278,15 +280,19 @@ err_create_fqm_enable:
 err_create_freq_threshold:
 	remove_proc_entry(FREQQOS_MONITOR_NODE, NULL);
 err_create_freqqos_monitor:
-	return -ENOENT;
+	freqqos_monitor_proc = NULL;
+	return -ENOMEM;
 }
 
 void freqqos_monitor_proc_exit(void)
 {
+	if (!freqqos_monitor_proc)
+		return;
 	remove_proc_entry("fqm_dump_enable", freqqos_monitor_proc);
 	remove_proc_entry("fqm_dump", freqqos_monitor_proc);
 	remove_proc_entry("fqm_debug", freqqos_monitor_proc);
 	remove_proc_entry("fqm_enable", freqqos_monitor_proc);
 	remove_proc_entry("freq_threshold", freqqos_monitor_proc);
 	remove_proc_entry(FREQQOS_MONITOR_NODE, NULL);
+	freqqos_monitor_proc = NULL;
 }

@@ -20,6 +20,8 @@
 #include <linux/atomic.h>
 #include <linux/seq_file.h>
 #include <linux/topology.h>
+#include <linux/tracepoint.h>
+#include <linux/rcupdate.h>
 #include <linux/device.h>
 #include <linux/sched/cpufreq.h>
 
@@ -63,11 +65,14 @@ struct freq_variation_table {
 
 struct freq_request_monitor {
 	struct list_head node;
+	struct rcu_head rcu;
 	struct freq_qos_request *req;
 	struct delayed_work delay_work;
 	int cpu;
 	int pid;
 	int cluster_nr;
+	bool removed;
+	bool tracked_in_cnt;
 	char comm[TASK_COMM_LEN];
 	struct freq_variation_table tables;
 	u64 last_update_time;
@@ -75,6 +80,7 @@ struct freq_request_monitor {
 };
 
 static bool fqm_dump_enable;
+static atomic_t fqm_stopping = ATOMIC_INIT(0);
 static DEFINE_RWLOCK(moni_rwlock);
 static struct freq_request_monitor monitors;
 static atomic_t g_monitors_req_cnt;
@@ -200,7 +206,7 @@ int fqm_dump(struct seq_file *s, void *v)
 
 static noinline int tracing_mark_write(const char *buf)
 {
-	trace_printk(buf);
+	trace_printk("%s", buf);
 	return 0;
 }
 
@@ -221,7 +227,9 @@ void freqqos_update_systrace_c(int type, int new_value, unsigned long callstack1
 
 static inline bool valid_cluster_id(unsigned int cluster_id)
 {
-	return (cluster_id >= 0) && (cluster_id < max_cluster_num);
+	return max_cluster_num > 0 &&
+	       cluster_id < (unsigned int)max_cluster_num &&
+	       cluster_id < ARRAY_SIZE(threshold);
 }
 
 void fqm_set_threshold(int value, unsigned int cluster_id)
@@ -267,7 +275,7 @@ static void freqqos_min_release(struct freq_qos_request *req)
 	int cluster_id;
 	unsigned int min_freq;
 
-	if (unlikely(!g_fqm_monitor_enable))
+	if (unlikely(atomic_read(&fqm_stopping) || !g_fqm_monitor_enable))
 		return;
 
 	if (unlikely(!fqm_cpufreq_policy_ready))
@@ -294,57 +302,60 @@ static void freqqos_min_release(struct freq_qos_request *req)
 static void fqm_delayed_work_handler(struct work_struct *work)
 {
 	struct freq_request_monitor *moni, *temp_moni;
+	struct freq_qos_request *target_req = NULL;
 	u64 now = ktime_to_ms(ktime_get());
 	bool lasted_timeout = false;
 	bool is_min = true;
 	unsigned long flags;
 
-	if (unlikely(!g_fqm_monitor_enable))
-		return;
-
-	if (list_empty(&monitors.node))
+	if (unlikely(atomic_read(&fqm_stopping) || !g_fqm_monitor_enable))
 		return;
 
 	moni = container_of(work, struct freq_request_monitor, delay_work.work);
 
 	read_lock_irqsave(&moni_rwlock, flags);
-	list_for_each_entry(temp_moni, &monitors.node, node) {
-		if (temp_moni == moni) {
-			if ((now - moni->last_update_time) > FREQ_REQUEST_TIMEOUT_DEFAULE)
-				lasted_timeout = true;
-
-			if (moni->req->type == FREQ_QOS_MAX) {
-				/*freq_qos_update_request(moni->req, FREQ_QOS_MAX_DEFAULT_VALUE);*/
-				is_min = false;
+	if (!moni->removed) {
+		list_for_each_entry(temp_moni, &monitors.node, node) {
+			if (temp_moni == moni && moni->req) {
+				if ((now - moni->last_update_time) > FREQ_REQUEST_TIMEOUT_DEFAULE) {
+					lasted_timeout = true;
+					target_req = moni->req;
+				}
+				if (moni->req->type == FREQ_QOS_MAX)
+					is_min = false;
+				break;
 			}
-			break;
 		}
 	}
 	read_unlock_irqrestore(&moni_rwlock, flags);
 
-	if (lasted_timeout) {
-		if (is_min)
-			freqqos_min_release(moni->req);
+	if (lasted_timeout && !atomic_read(&fqm_stopping)) {
+		if (is_min && target_req)
+			freqqos_min_release(target_req);
 
 		if (unlikely(g_fqm_debug_enable)) {
 			pr_info("FREQ_QOS_%s lasted for too long\n", is_min ? "MIN" : "MAX");
 			read_lock_irqsave(&moni_rwlock, flags);
-			list_for_each_entry(moni, &monitors.node, node) {
+			list_for_each_entry(temp_moni, &monitors.node, node) {
+				if (!temp_moni->req || !temp_moni->req->qos)
+					continue;
 				pr_info("dump all request req_type=%d cpu=%d req_min_value=%d req_max_value=%d req_from_pid=%d"
 					"last_update_time=%llu req_interval=%llu, callstack:(%ps<-%ps<-%ps<-%ps)\n",
-					moni->req->type, moni->cpu, moni->req->qos->min_freq.target_value, moni->req->qos->max_freq.target_value,
-					moni->pid, moni->last_update_time, (now - moni->last_update_time),
-					(void *)moni->callstack[0], (void *)moni->callstack[1], (void *)moni->callstack[2], (void *)moni->callstack[3]);
+					temp_moni->req->type, temp_moni->cpu,
+					temp_moni->req->qos->min_freq.target_value,
+					temp_moni->req->qos->max_freq.target_value,
+					temp_moni->pid, temp_moni->last_update_time, (now - temp_moni->last_update_time),
+					(void *)temp_moni->callstack[0], (void *)temp_moni->callstack[1],
+					(void *)temp_moni->callstack[2], (void *)temp_moni->callstack[3]);
 			}
 			read_unlock_irqrestore(&moni_rwlock, flags);
 		}
 	}
 }
 
-static char callstack[4][64];
-
 bool is_from_pm_dev_qos(struct freq_qos_request *req)
 {
+	char callstack[4][64];
 	int i;
 
 	snprintf(callstack[0], sizeof(callstack[0]), "%ps", __builtin_return_address(0));
@@ -374,7 +385,7 @@ void freq_qos_add_request_handler(void *unused, struct freq_constraints *qos,
 	u64 now = ktime_to_ms(ktime_get());
 	char cstack[MAX_CSTACK_LENGTH] = {'\0'};
 
-	if (unlikely(!g_fqm_monitor_enable))
+	if (unlikely(atomic_read(&fqm_stopping) || !g_fqm_monitor_enable))
 		return;
 
 	policy = get_policy_from_req(req);
@@ -406,6 +417,7 @@ void freq_qos_add_request_handler(void *unused, struct freq_constraints *qos,
 	new_moni->callstack[3] = (unsigned long)__builtin_return_address(3);
 
 	if (get_fqm_dump_val()) {
+		new_moni->tracked_in_cnt = true;
 		atomic_inc(&g_monitors_req_cnt);
 		memset(&new_moni->tables, 0, sizeof(struct freq_variation_table));
 		set_of_freq_table(req, value, new_moni,
@@ -437,11 +449,14 @@ void freq_qos_remove_request_handler(void *unused, struct freq_qos_request *req)
 	list_for_each_entry_safe(monitor, temp, &(monitors.node), node) {
 		if (monitor->req == req) {
 			found = true;
-			list_del(&(monitor->node));
-			cancel_delayed_work(&monitor->delay_work);
+			monitor->removed = true;
+			monitor->req = NULL;
+			list_del_init(&(monitor->node));
 			req->android_oem_data1 = 0;
-			kfree(monitor);
-			atomic_dec(&g_monitors_req_cnt);
+			if (monitor->tracked_in_cnt)
+				atomic_dec(&g_monitors_req_cnt);
+			cancel_delayed_work(&monitor->delay_work);
+			kfree_rcu(monitor, rcu);
 			break;
 		}
 	}
@@ -551,6 +566,7 @@ static void monitor_req_update_for_dump(struct freq_qos_request *req, int new_va
 		return;
 
 	req->android_oem_data1 = (u64)monitor;
+	monitor->tracked_in_cnt = true;
 	atomic_inc(&g_monitors_req_cnt);
 	write_lock_irqsave(&moni_rwlock, flags);
 	list_add_tail(&(monitor->node), &(monitors.node));
@@ -646,7 +662,7 @@ void freq_qos_update_request_handler(void *unused, struct freq_qos_request *req,
 	int type = req->type;
 	int old_value = 0;
 
-	if (unlikely(!g_fqm_monitor_enable))
+	if (unlikely(atomic_read(&fqm_stopping) || !g_fqm_monitor_enable))
 		return;
 
 	if (get_fqm_dump_val()) {
@@ -698,6 +714,8 @@ static void fqm_cluster_init(void)
 	}
 
 	max_cluster_num = max_cluster_id + 1;
+	if (max_cluster_num > ARRAY_SIZE(threshold))
+		max_cluster_num = ARRAY_SIZE(threshold);
 
 	for (i = 0; i < max_cluster_num; i++)
 		threshold[i] = default_fqm_threshold;
@@ -705,23 +723,65 @@ static void fqm_cluster_init(void)
 	pr_info("fqm_max_cluster_num_get! max_cluster_num = %d\n", max_cluster_num);
 }
 
+static void fqm_drain_monitors(void)
+{
+	LIST_HEAD(local_list);
+	struct freq_request_monitor *moni, *tmp;
+	unsigned long flags;
+
+	write_lock_irqsave(&moni_rwlock, flags);
+	list_for_each_entry(moni, &monitors.node, node) {
+		moni->removed = true;
+		if (moni->req) {
+			moni->req->android_oem_data1 = 0;
+			moni->req = NULL;
+		}
+	}
+	list_replace_init(&monitors.node, &local_list);
+	atomic_set(&g_monitors_req_cnt, 0);
+	write_unlock_irqrestore(&moni_rwlock, flags);
+
+	list_for_each_entry_safe(moni, tmp, &local_list, node) {
+		list_del_init(&moni->node);
+		cancel_delayed_work_sync(&moni->delay_work);
+		kfree_rcu(moni, rcu);
+	}
+	rcu_barrier();
+}
+
 static void unregister_fqm_vendor_hooks(void)
 {
-	unregister_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
-	unregister_trace_android_vh_freq_qos_add_request(freq_qos_add_request_handler, NULL);
 	unregister_trace_android_vh_freq_qos_remove_request(freq_qos_remove_request_handler, NULL);
+	unregister_trace_android_vh_freq_qos_add_request(freq_qos_add_request_handler, NULL);
+	unregister_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
+	tracepoint_synchronize_unregister();
 }
 
 static int register_fqm_vendor_hooks(void)
 {
-	int ret = 0;
+	int ret;
 
-	/* register vendor hook in kernel/power/qos.c*/
-	ret |= register_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
-	ret |= register_trace_android_vh_freq_qos_add_request(freq_qos_add_request_handler, NULL);
-	ret |= register_trace_android_vh_freq_qos_remove_request(freq_qos_remove_request_handler, NULL);
+	/* register vendor hook in kernel/power/qos.c */
+	ret = register_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
 	if (ret) {
-		pr_err("fqm register vendor hooks failed!\n");
+		pr_err("fqm register update vendor hook failed: %d\n", ret);
+		return ret;
+	}
+
+	ret = register_trace_android_vh_freq_qos_add_request(freq_qos_add_request_handler, NULL);
+	if (ret) {
+		pr_err("fqm register add vendor hook failed: %d\n", ret);
+		unregister_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
+		tracepoint_synchronize_unregister();
+		return ret;
+	}
+
+	ret = register_trace_android_vh_freq_qos_remove_request(freq_qos_remove_request_handler, NULL);
+	if (ret) {
+		pr_err("fqm register remove vendor hook failed: %d\n", ret);
+		unregister_trace_android_vh_freq_qos_add_request(freq_qos_add_request_handler, NULL);
+		unregister_trace_android_vh_freq_qos_update_request(freq_qos_update_request_handler, NULL);
+		tracepoint_synchronize_unregister();
 		return ret;
 	}
 
@@ -732,6 +792,11 @@ static int __init oplus_freqqos_monitor_init(void)
 {
 	struct freq_request_monitor *moni = NULL;
 	int ret = 0;
+
+	atomic_set(&fqm_stopping, 0);
+	g_fqm_monitor_enable = 0;
+	fqm_dump_enable = true;
+	atomic_set(&g_monitors_req_cnt, 0);
 
 	moni = &monitors;
 	INIT_LIST_HEAD(&moni->node);
@@ -749,33 +814,40 @@ static int __init oplus_freqqos_monitor_init(void)
 
 	fqm_cluster_init();
 
-	ret = freqqos_monitor_proc_init();
-	if (ret)
-		return ret;
-
 	ret = cpufreq_register_notifier(&fqm_cpufreq_policy_notifier, CPUFREQ_POLICY_NOTIFIER);
 	if (ret)
 		return ret;
 
 	ret = register_fqm_vendor_hooks();
 	if (ret)
-		return ret;
+		goto err_unreg_cpufreq;
 
-	g_fqm_monitor_enable = 1;
-	fqm_dump_enable = true;
-	atomic_set(&g_monitors_req_cnt, 0);
+	ret = freqqos_monitor_proc_init();
+	if (ret)
+		goto err_unreg_hooks;
+
+	WRITE_ONCE(g_fqm_monitor_enable, 1);
 	pr_info("oplus_freqqos_monitor init\n");
 
+	return 0;
+
+err_unreg_hooks:
+	unregister_fqm_vendor_hooks();
+err_unreg_cpufreq:
+	cpufreq_unregister_notifier(&fqm_cpufreq_policy_notifier, CPUFREQ_POLICY_NOTIFIER);
+	fqm_drain_monitors();
 	return ret;
 }
 
 static void __exit oplus_freqqos_monitor_exit(void)
 {
-	unregister_fqm_vendor_hooks();
+	atomic_set(&fqm_stopping, 1);
+	WRITE_ONCE(g_fqm_monitor_enable, 0);
 
 	freqqos_monitor_proc_exit();
-
-	g_fqm_monitor_enable = 0;
+	unregister_fqm_vendor_hooks();
+	cpufreq_unregister_notifier(&fqm_cpufreq_policy_notifier, CPUFREQ_POLICY_NOTIFIER);
+	fqm_drain_monitors();
 
 	pr_info("oplus_freqqos_monitor exit\n");
 }

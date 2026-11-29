@@ -122,6 +122,8 @@ struct cpufreq_bouncing {
 
 /* main thread */
 static struct task_struct *cb_task;
+static atomic_t cb_stopping = ATOMIC_INIT(0);
+static DEFINE_MUTEX(cb_param_lock);
 
 /* sleep range */
 static unsigned long sleep_range_ms[2] = {20, 30};
@@ -202,14 +204,22 @@ static int self_activate_store(const char *buf, const struct kernel_param *kp)
 	if (sscanf(buf, "%u\n", &val) == 0)
 		return -EINVAL;
 
+	mutex_lock(&cb_param_lock);
+	if (atomic_read(&cb_stopping)) {
+		mutex_unlock(&cb_param_lock);
+		return -ENODEV;
+	}
+
 	self_activate = !!val;
 
-	if (self_activate)
-		wake_up_process(cb_task);
-	else {
+	if (self_activate) {
+		if (cb_task && !IS_ERR(cb_task))
+			wake_up_process(cb_task);
+	} else {
 		for (i = 0; i < NR_CLUS_MAX; ++i)
 			cb_reset_qos(i);
 	}
+	mutex_unlock(&cb_param_lock);
 
 	return 0;
 }
@@ -241,6 +251,12 @@ static int enable_store(const char *buf, const struct kernel_param *kp)
 		return -EINVAL;
 	}
 
+	mutex_lock(&cb_param_lock);
+	if (atomic_read(&cb_stopping)) {
+		mutex_unlock(&cb_param_lock);
+		return -ENODEV;
+	}
+
 	enable = (bool) val;
 
 	/* reset all */
@@ -262,8 +278,9 @@ static int enable_store(const char *buf, const struct kernel_param *kp)
 		cb->cur_level = cb->max_level ? cb->max_level : 0;
 	}
 
-	if (self_activate)
+	if (self_activate && cb_task && !IS_ERR(cb_task))
 		wake_up_process(cb_task);
+	mutex_unlock(&cb_param_lock);
 
 	pr_info("cb %s\n", enable ? "enabled" : "disabled");
 
@@ -290,10 +307,13 @@ static bool cb_switch;
 
 static inline struct cpufreq_bouncing *cb_get(int cpu)
 {
+	if (unlikely(atomic_read(&cb_stopping)))
+		return NULL;
+
 	if (cpu < 0 || cpu >= NR_CORE_MAX)
 		return NULL;
 
-	if (likely(cb_switch)) {
+	if (likely(READ_ONCE(cb_switch))) {
 		struct cpufreq_bouncing *cb = per_cpu(cbs, cpu);
 
 		if (unlikely(!cb))
@@ -815,9 +835,13 @@ static void cb_do_boundary_change_work(struct kthread_work *qos_work)
 {
 	struct cpufreq_bouncing *cb =
 		container_of(qos_work, struct cpufreq_bouncing, qos_work);
-	struct cpufreq_policy *pol = cpufreq_cpu_get_raw(cb->first_cpu);
+	struct cpufreq_policy *pol;
 	unsigned int target;
 
+	if (unlikely(atomic_read(&cb_stopping)))
+		return;
+
+	pol = cpufreq_cpu_get_raw(cb->first_cpu);
 	if (!pol)
 		return;
 
@@ -850,41 +874,93 @@ static void cb_do_boundary_change_work(struct kthread_work *qos_work)
 }
 #endif
 
+static void cb_cleanup_ctl(void)
+{
+	int i, cpu;
+
+	for (i = 0; i < NR_CLUS_MAX; ++i) {
+		struct cpufreq_bouncing *cb = &cb_stuff[i];
+
+		if (!cb->ctl_inited)
+			continue;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+		kthread_cancel_work_sync(&cb->qos_work);
+#endif
+	}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+	if (cb_qos_kw) {
+		kthread_destroy_worker(cb_qos_kw);
+		cb_qos_kw = NULL;
+	}
+#endif
+
+	for (i = 0; i < NR_CLUS_MAX; ++i) {
+		struct cpufreq_bouncing *cb = &cb_stuff[i];
+		struct cpufreq_policy *pol;
+
+		if (!cb->ctl_inited)
+			continue;
+
+		pol = (cb->first_cpu >= 0) ? cpufreq_cpu_get(cb->first_cpu) : NULL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+#ifndef CONFIG_OPLUS_UAG_SOFT_LIMIT
+		if (freq_qos_request_active(&cb->qos_req)) {
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_CPU_QOS_ARBITER)
+			oplus_remove_freq_qos_request(QOS_OWNER_CB, &cb->qos_req);
+#else
+			freq_qos_remove_request(&cb->qos_req);
+#endif
+		}
+#endif
+#endif
+		if (pol)
+			cpufreq_cpu_put(pol);
+		cb->ctl_inited = false;
+	}
+
+	for_each_possible_cpu(cpu)
+		per_cpu(cbs, cpu) = NULL;
+	cb_pol_idx = 0;
+}
+
 static int cb_init_ctl(void)
 {
 	struct cpufreq_bouncing *cb;
 	struct cpufreq_policy *pol;
-	int cpu;
+	int cpu, ret;
 
 	for_each_possible_cpu(cpu) {
 		pol = cpufreq_cpu_get_raw(cpu);
 		if (unlikely(!pol))
-			return -EFAULT;
+			return -ENODEV;
 
 		cb = per_cpu(cbs, cpu);
 		if (unlikely(!cb))
-			return -EFAULT;
+			return -EINVAL;
 
 		if (!cb->ctl_inited) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 			if (!cb_qos_kw) {
 				cb_qos_kw = kthread_create_worker(0, "%s", "cb_qos_kw");
-				if (!cb_qos_kw)
-					return -EFAULT;
+				if (IS_ERR_OR_NULL(cb_qos_kw)) {
+					ret = cb_qos_kw ? PTR_ERR(cb_qos_kw) : -ENOMEM;
+					cb_qos_kw = NULL;
+					return ret;
+				}
 			}
 			kthread_init_work(&cb->qos_work, cb_do_boundary_change_work);
 #ifndef CONFIG_OPLUS_UAG_SOFT_LIMIT
-			if (
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_CPU_QOS_ARBITER)
-				oplus_add_freq_qos_request(QOS_OWNER_CB, &pol->constraints, &cb->qos_req,
-					FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE) <0
+			ret = oplus_add_freq_qos_request(QOS_OWNER_CB, &pol->constraints, &cb->qos_req,
+					FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE);
 #else
-				freq_qos_add_request(&pol->constraints, &cb->qos_req,
-					FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE) < 0
+			ret = freq_qos_add_request(&pol->constraints, &cb->qos_req,
+					FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE);
 #endif /* CONFIG_OPLUS_FEATURE_CPU_QOS_ARBITER */
-) {
-				pr_err("add qos request failed. cpu %d\n", cb->first_cpu);
-				return -EFAULT;
+			if (ret < 0) {
+				pr_err("add qos request failed. cpu %d ret %d\n", cb->first_cpu, ret);
+				return ret;
 			}
 #endif /* CONFIG_OPLUS_UAG_SOFT_LIMIT */
 #endif
@@ -904,7 +980,12 @@ static int cb_main(void *arg)
 		set_current_state(TASK_RUNNING);
 		if (!enable || !self_activate) {
 			set_current_state(TASK_INTERRUPTIBLE);
+			if (kthread_should_stop()) {
+				__set_current_state(TASK_RUNNING);
+				break;
+			}
 			schedule();
+			continue;
 		}
 
 		for (i = 0; i < min(NR_CLUS_MAX, cb_pol_idx); ++i) {
@@ -981,30 +1062,56 @@ static int __init cb_init(void)
 		cpufreq_cpu_put(policy);
 	}
 
+	atomic_set(&cb_stopping, 0);
 	cb_parse_cpufreq();
-	if (cb_init_ctl()) {
-		pr_warn("cb init ctl failed\n");
-		if (cb_qos_kw) {
-			kthread_destroy_worker(cb_qos_kw);
-			cb_qos_kw = NULL;
-		}
-		for_each_possible_cpu(cpu) {
-			if (per_cpu(cbs, cpu))
-				per_cpu(cbs, cpu)->ctl_inited = false;
-		}
-		cb_switch = false;
-		pr_warn("cb finish init with disabled by default\n");
-		return 0;
+	num = cb_init_ctl();
+	if (num < 0) {
+		pr_err("cb init ctl failed: %d\n", num);
+		WRITE_ONCE(cb_switch, false);
+		smp_wmb();
+		cb_cleanup_ctl();
+		kfree(cpu_req);
+		cpu_req = NULL;
+		return num;
 	}
 
 	cb_task = kthread_run(cb_main, NULL, "cb_task");
+	if (IS_ERR(cb_task)) {
+		int err = PTR_ERR(cb_task);
+
+		pr_err("Failed to start cb_task: %d\n", err);
+		cb_task = NULL;
+		atomic_set(&cb_stopping, 1);
+		WRITE_ONCE(cb_switch, false);
+		smp_wmb();
+		cb_cleanup_ctl();
+		kfree(cpu_req);
+		cpu_req = NULL;
+		return err;
+	}
+
 	pr_info("cb inited\n");
 	return 0;
 }
 
 static void __exit cb_exit(void)
 {
+	mutex_lock(&cb_param_lock);
+	atomic_set(&cb_stopping, 1);
+	WRITE_ONCE(cb_switch, false);
+	WRITE_ONCE(enable, false);
+	WRITE_ONCE(self_activate, false);
+	smp_wmb();
+	mutex_unlock(&cb_param_lock);
+
+	if (cb_task && !IS_ERR(cb_task)) {
+		kthread_stop(cb_task);
+		cb_task = NULL;
+	}
+
+	cb_cleanup_ctl();
 	kfree(cpu_req);
+	cpu_req = NULL;
 	pr_info("cpufreq bouncing exit\n");
 }
 module_init(cb_init);
