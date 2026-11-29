@@ -56,6 +56,6 @@
 #define P61_SPI_IOC_SPI_CLOCK_SET  _IOW(P61_MAGIC, 0xFF, long)
 
 struct p61_spi_platform_data {
-	unsigned int irq_gpio;
-	unsigned int rst_gpio;
+	int irq_gpio;
+	int rst_gpio;
 };

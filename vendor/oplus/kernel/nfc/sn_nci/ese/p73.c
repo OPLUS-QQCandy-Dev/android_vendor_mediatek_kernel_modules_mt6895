@@ -47,6 +47,8 @@
 #include <linux/ktime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/version.h>
+#include <linux/kref.h>
+#include <linux/build_bug.h>
 #include "p73.h"
 #include "../nfc/common_ese.h"
 #include <linux/clk.h>
@@ -137,35 +139,37 @@ static unsigned char debug_level;
 
 /* Device specific macro and structure */
 struct p61_dev {
+	struct kref kref;
+	bool disconnected;
 	wait_queue_head_t read_wq;	/* wait queue for read interrupt */
 	struct mutex read_mutex;	/* read mutex */
 	struct mutex write_mutex;	/* write mutex */
+	struct mutex clk_mutex;		/* spi_clk balance mutex */
+	struct mutex dev_mutex;		/* nfcc_data / state mutex */
+	bool spi_clk_enabled;
 	struct spi_device *spi;	/* spi device structure */
 	struct miscdevice p61_device;	/* char device as misc driver */
-	unsigned int rst_gpio;	/* SW Reset gpio */
-	unsigned int irq_gpio;	/* P61 will interrupt DH for any ntf */
+	int rst_gpio;	/* SW Reset gpio */
+	int irq_gpio;	/* P61 will interrupt DH for any ntf */
 	bool irq_enabled;	/* flag to indicate irq is used */
 	unsigned char enable_poll_mode;	/* enable the poll mode */
 	spinlock_t irq_enabled_lock;	/*spin lock for read irq */
 	struct device *nfcc_device;	/*nfcc driver handle for driver to driver comm */
+	struct device_link *nfcc_link;
 	struct nfc_dev *nfcc_data;
 	const char *nfcc_name;
 };
 
-/* MTK SPI structure*/
+/* Exact prefix matching B drivers/spi/spi-mt65xx.c on Linux 6.12 */
 struct mtk_spi {
-    void __iomem *base;
-    u32 state;
-    int pad_num;
-    u32 *pad_sel;
-    struct clk *parent_clk, *sel_clk, *spi_clk, *spare_clk;
-    struct spi_transfer *cur_transfer;
-    u32 xfer_len;
-    u32 num_xfered;
-    struct scatterlist *tx_sgl, *rx_sgl;
-    u32 tx_sgl_len, rx_sgl_len;
-    const struct mtk_spi_compatible *dev_comp;
+	void __iomem *base;
+	u32 state;
+	int pad_num;
+	u32 *pad_sel;
+	struct clk *parent_clk, *sel_clk, *spi_clk;
+	bool no_need_unprepare;
 };
+static_assert(offsetof(struct mtk_spi, spi_clk) == 40);
 
 /* T==1 protocol specific global data */
 const unsigned char SOF = 0xA5u;
@@ -262,89 +266,153 @@ static void p61_stop_throughput_measurement(unsigned int type, int no_of_bytes)
  * \retval 0 if ok.
  *
 */
+static void p61_dev_release_kref(struct kref *kref)
+{
+	struct p61_dev *p61_dev = container_of(kref, struct p61_dev, kref);
+
+	mutex_destroy(&p61_dev->dev_mutex);
+	mutex_destroy(&p61_dev->clk_mutex);
+	mutex_destroy(&p61_dev->read_mutex);
+	mutex_destroy(&p61_dev->write_mutex);
+	kfree(p61_dev);
+}
+
+static struct clk *p61_get_mtk_spi_clk(struct p61_dev *p61_dev)
+{
+	struct spi_device *spi = p61_dev ? p61_dev->spi : NULL;
+	struct device *ctrl_parent;
+	struct mtk_spi *spi_ms;
+
+	if (!spi || !spi->controller)
+		return NULL;
+	ctrl_parent = spi->controller->dev.parent;
+	if (!ctrl_parent || !ctrl_parent->driver || !ctrl_parent->driver->name ||
+	    strcmp(ctrl_parent->driver->name, "mtk-spi") != 0) {
+		pr_err("%s: SPI controller parent is not mtk-spi\n", __func__);
+		return NULL;
+	}
+	spi_ms = spi_controller_get_devdata(spi->controller);
+	if (!spi_ms || IS_ERR_OR_NULL(spi_ms->spi_clk))
+		return NULL;
+	return spi_ms->spi_clk;
+}
+
+static int p61_spi_clk_enable(struct p61_dev *p61_dev)
+{
+	int ret = 0;
+	struct clk *spi_clk;
+
+	mutex_lock(&p61_dev->clk_mutex);
+	if (READ_ONCE(p61_dev->disconnected)) {
+		mutex_unlock(&p61_dev->clk_mutex);
+		return -ENODEV;
+	}
+	if (p61_dev->spi_clk_enabled) {
+		mutex_unlock(&p61_dev->clk_mutex);
+		return 0;
+	}
+	spi_clk = p61_get_mtk_spi_clk(p61_dev);
+	if (!spi_clk) {
+		mutex_unlock(&p61_dev->clk_mutex);
+		return -ENODEV;
+	}
+	ret = clk_prepare_enable(spi_clk);
+	if (ret) {
+		pr_err("%s, clk_prepare_enable failed : %d\n", __func__, ret);
+	} else {
+		p61_dev->spi_clk_enabled = true;
+		pr_info("%s, clk_prepare_enable success\n", __func__);
+	}
+	mutex_unlock(&p61_dev->clk_mutex);
+	return ret;
+}
+
+static void p61_spi_clk_disable(struct p61_dev *p61_dev)
+{
+	struct clk *spi_clk;
+
+	mutex_lock(&p61_dev->clk_mutex);
+	if (p61_dev->spi_clk_enabled) {
+		spi_clk = p61_get_mtk_spi_clk(p61_dev);
+		if (spi_clk)
+			clk_disable_unprepare(spi_clk);
+		p61_dev->spi_clk_enabled = false;
+		pr_info("%s, clk_disable_unprepare\n", __func__);
+	}
+	mutex_unlock(&p61_dev->clk_mutex);
+}
+
 static int ese_dev_release(struct inode *inode, struct file *filp)
 {
-	struct p61_dev *p61_dev = NULL;
-	printk(KERN_ALERT "Enter %s: ESE driver release \n", __func__);
-	p61_dev = filp->private_data;
-	nfc_ese_pwr(p61_dev->nfcc_data, ESE_RST_PROT_DIS);
-	printk(KERN_ALERT "Exit %s: ESE driver release \n", __func__);
+	struct p61_dev *p61_dev = filp->private_data;
+
+	if (!p61_dev)
+		return 0;
+
+	printk(KERN_ALERT "Enter %s: ESE driver release\n", __func__);
+	p61_spi_clk_disable(p61_dev);
+
+	mutex_lock(&p61_dev->dev_mutex);
+	if (!READ_ONCE(p61_dev->disconnected) && p61_dev->nfcc_data &&
+	    !READ_ONCE(p61_dev->nfcc_data->disconnected))
+		nfc_ese_pwr(p61_dev->nfcc_data, ESE_RST_PROT_DIS);
+	mutex_unlock(&p61_dev->dev_mutex);
+
+	filp->private_data = NULL;
+	kref_put(&p61_dev->kref, p61_dev_release_kref);
+	printk(KERN_ALERT "Exit %s: ESE driver release\n", __func__);
 	return 0;
 }
 
-/**
- * \ingroup spi_driver
- * \brief Called from SPI LibEse to initilaize the P61 device
- *
- * \param[in]       struct inode *
- * \param[in]       struct file *
- *
- * \retval 0 if ok.
- *
-*/
-
 static int p61_dev_open(struct inode *inode, struct file *filp)
 {
+	struct p61_dev *p61_dev = container_of(filp->private_data,
+					       struct p61_dev,
+					       p61_device);
 
-	struct p61_dev
-	*p61_dev = container_of(filp->private_data,
-				struct p61_dev,
-				p61_device);
+	if (!p61_dev)
+		return -ENODEV;
+
+	mutex_lock(&p61_dev->dev_mutex);
+	if (READ_ONCE(p61_dev->disconnected)) {
+		mutex_unlock(&p61_dev->dev_mutex);
+		return -ENODEV;
+	}
 
 	/* Find the NFC parent device if it exists. */
-	if (p61_dev != NULL && p61_dev->nfcc_data == NULL) {
+	if (p61_dev->nfcc_data == NULL) {
 		struct device *nfc_dev = bus_find_device_by_name(&i2c_bus_type, NULL,
 					 p61_dev->nfcc_name);
+		struct nfc_dev *nfcc_data;
+
 		if (!nfc_dev) {
 			P61_ERR_MSG("%s: cannot find NFC controller '%s'\n", __func__,
 				    p61_dev->nfcc_name);
+			mutex_unlock(&p61_dev->dev_mutex);
 			return -ENODEV;
 		}
-		p61_dev->nfcc_data = dev_get_drvdata(nfc_dev);
-		if (!p61_dev->nfcc_data) {
-			P61_ERR_MSG("%s: cannot find NFC controller device data\n", __func__);
+		nfcc_data = dev_get_drvdata(nfc_dev);
+		if (!nfcc_data || READ_ONCE(nfcc_data->disconnected)) {
+			P61_ERR_MSG("%s: cannot find active NFC controller device data\n", __func__);
 			put_device(nfc_dev);
+			mutex_unlock(&p61_dev->dev_mutex);
 			return -ENODEV;
 		}
-		P61_DBG_MSG("%s: NFC controller found\n", __func__);
+		p61_dev->nfcc_link = device_link_add(&p61_dev->spi->dev, nfc_dev,
+						     DL_FLAG_AUTOREMOVE_SUPPLIER);
+		p61_dev->nfcc_data = nfcc_data;
 		p61_dev->nfcc_device = nfc_dev;
+		P61_DBG_MSG("%s: NFC controller found\n", __func__);
 	}
+
+	kref_get(&p61_dev->kref);
 	filp->private_data = p61_dev;
+	mutex_unlock(&p61_dev->dev_mutex);
 
 	P61_DBG_MSG("%s : Major No: %d, Minor No: %d\n", __func__, imajor(inode),
 		    iminor(inode));
 
 	return 0;
-}
-
-static int p61_spi_clk_enable(struct p61_dev *p61_dev)
-{
-    int ret = 0;
-    struct spi_device *spi = p61_dev->spi;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 2)
-    struct mtk_spi *spi_ms = spi_controller_get_devdata(spi->controller);
-#else
-    struct mtk_spi *spi_ms = spi_master_get_devdata(spi->master);
-#endif
-    ret = clk_prepare_enable(spi_ms->spi_clk);
-    if (ret) {
-        pr_err("%s, clk_prepare_enable failed : %d\n", __func__,ret);
-    } else {
-        pr_err("%s, clk_prepare_enable success\n", __func__);
-    }
-    return ret;
- }
-
-static void p61_spi_clk_disable(struct p61_dev *p61_dev)
-{
-    struct spi_device *spi = p61_dev->spi;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 2)
-    struct mtk_spi *spi_ms = spi_controller_get_devdata(spi->controller);
-#else
-    struct mtk_spi *spi_ms = spi_master_get_devdata(spi->master);
-#endif
-    clk_disable_unprepare(spi_ms->spi_clk);
-    pr_err("%s, clk_disable_unprepare\n", __func__);
 }
 
 /**
@@ -371,6 +439,8 @@ static long p61_dev_ioctl(struct file *filp, unsigned int cmd,
 
 	P61_DBG_MSG(KERN_ALERT "p61_dev_ioctl-Enter %u arg = %ld\n", cmd, arg);
 	p61_dev = filp->private_data;
+	if (!p61_dev || READ_ONCE(p61_dev->disconnected))
+		return -ENODEV;
 
 	switch (cmd) {
 	case P61_SET_PWR:
@@ -389,15 +459,14 @@ static long p61_dev_ioctl(struct file *filp, unsigned int cmd,
 
 		} else if (arg == 1) {
 			P61_DBG_MSG(KERN_ALERT " Soft Reset");
-			//gpio_set_value(p61_dev->rst_gpio, 1);
-			//msleep(20);
-			gpio_set_value(p61_dev->rst_gpio, 0);
+			if (gpio_is_valid(p61_dev->rst_gpio))
+				gpio_set_value(p61_dev->rst_gpio, 0);
 			msleep(50);
 			ret = spi_read(p61_dev->spi, (void *)buf, sizeof(buf));
 			msleep(50);
-			gpio_set_value(p61_dev->rst_gpio, 1);
+			if (gpio_is_valid(p61_dev->rst_gpio))
+				gpio_set_value(p61_dev->rst_gpio, 1);
 			msleep(20);
-
 		}
 		break;
 
@@ -419,12 +488,18 @@ static long p61_dev_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	case P61_SET_SPM_PWR:
 		P61_DBG_MSG(KERN_ALERT " P61_SET_SPM_PWR: enter");
-		ret = nfc_ese_pwr(p61_dev->nfcc_data, arg);
+		mutex_lock(&p61_dev->dev_mutex);
+		ret = (p61_dev->nfcc_data && !READ_ONCE(p61_dev->disconnected)) ?
+		      nfc_ese_pwr(p61_dev->nfcc_data, arg) : -ENODEV;
+		mutex_unlock(&p61_dev->dev_mutex);
 		P61_DBG_MSG(KERN_ALERT " P61_SET_SPM_PWR: exit");
 		break;
 	case P61_GET_SPM_STATUS:
 		P61_DBG_MSG(KERN_ALERT " P61_GET_SPM_STATUS: enter");
-		ret = nfc_ese_pwr(p61_dev->nfcc_data, ESE_POWER_STATE);
+		mutex_lock(&p61_dev->dev_mutex);
+		ret = (p61_dev->nfcc_data && !READ_ONCE(p61_dev->disconnected)) ?
+		      nfc_ese_pwr(p61_dev->nfcc_data, ESE_POWER_STATE) : -ENODEV;
+		mutex_unlock(&p61_dev->dev_mutex);
 		P61_DBG_MSG(KERN_ALERT " P61_GET_SPM_STATUS: exit");
 		break;
 	case P61_SET_DWNLD_STATUS:
@@ -456,13 +531,19 @@ static long p61_dev_ioctl(struct file *filp, unsigned int cmd,
 		break;
 	case ESE_PERFORM_COLD_RESET:
 		P61_DBG_MSG(KERN_ALERT " ESE_PERFORM_COLD_RESET: enter");
-		ret = nfc_ese_pwr(p61_dev->nfcc_data, ESE_CLD_RST);
+		mutex_lock(&p61_dev->dev_mutex);
+		ret = (p61_dev->nfcc_data && !READ_ONCE(p61_dev->disconnected)) ?
+		      nfc_ese_pwr(p61_dev->nfcc_data, ESE_CLD_RST) : -ENODEV;
+		mutex_unlock(&p61_dev->dev_mutex);
 		P61_DBG_MSG(KERN_ALERT " ESE_PERFORM_COLD_RESET ret: %d exit", ret);
 		break;
 	case PERFORM_RESET_PROTECTION:
 		P61_DBG_MSG(KERN_ALERT " PERFORM_RESET_PROTECTION: enter");
-		ret = nfc_ese_pwr(p61_dev->nfcc_data,
-				  (arg == 1 ? ESE_RST_PROT_EN : ESE_RST_PROT_DIS));
+		mutex_lock(&p61_dev->dev_mutex);
+		ret = (p61_dev->nfcc_data && !READ_ONCE(p61_dev->disconnected)) ?
+		      nfc_ese_pwr(p61_dev->nfcc_data,
+				  (arg == 1 ? ESE_RST_PROT_EN : ESE_RST_PROT_DIS)) : -ENODEV;
+		mutex_unlock(&p61_dev->dev_mutex);
 		P61_DBG_MSG(KERN_ALERT " PERFORM_RESET_PROTECTION ret: %d exit", ret);
 		break;
     case P61_SPI_IOC_SPI_CLOCK_SET:
@@ -533,8 +614,14 @@ static ssize_t p61_dev_write(struct file *filp, const char *buf, size_t count,
 	P61_DBG_MSG(KERN_ALERT "p61_dev_write -Enter count %zu\n", count);
 
 	p61_dev = filp->private_data;
+	if (!p61_dev || READ_ONCE(p61_dev->disconnected))
+		return -ENODEV;
 
 	mutex_lock(&p61_dev->write_mutex);
+	if (READ_ONCE(p61_dev->disconnected)) {
+		mutex_unlock(&p61_dev->write_mutex);
+		return -ENODEV;
+	}
 	if (count > MAX_BUFFER_SIZE)
 		count = MAX_BUFFER_SIZE;
 
@@ -635,9 +722,16 @@ static ssize_t p61_dev_read(struct file *filp, char *buf, size_t count,
 	struct p61_dev *p61_dev = filp->private_data;
 	unsigned char rx_buffer[MAX_BUFFER_SIZE];
 
+	if (!p61_dev || READ_ONCE(p61_dev->disconnected))
+		return -ENODEV;
+
 	P61_DBG_MSG("p61_dev_read count %zu - Enter \n", count);
 
 	mutex_lock(&p61_dev->read_mutex);
+	if (READ_ONCE(p61_dev->disconnected)) {
+		mutex_unlock(&p61_dev->read_mutex);
+		return -ENODEV;
+	}
 	if (count > MAX_BUFFER_SIZE) {
 		count = MAX_BUFFER_SIZE;
 	}
@@ -898,6 +992,8 @@ static int p61_probe(struct spi_device *spi)
 #endif
 
 	memset(&platform_data1, 0x00, sizeof(struct p61_spi_platform_data));
+	platform_data1.irq_gpio = -EINVAL;
+	platform_data1.rst_gpio = -EINVAL;
 #if !DRAGON_P61
 	platform_data = spi->dev.platform_data;
 	if (platform_data == NULL) {
@@ -926,6 +1022,13 @@ static int p61_probe(struct spi_device *spi)
 		ret = -ENOMEM;
 		goto err_exit;
 	}
+	kref_init(&p61_dev->kref);
+	p61_dev->disconnected = false;
+	init_waitqueue_head(&p61_dev->read_wq);
+	mutex_init(&p61_dev->read_mutex);
+	mutex_init(&p61_dev->write_mutex);
+	mutex_init(&p61_dev->clk_mutex);
+	mutex_init(&p61_dev->dev_mutex);
 	ret = p61_hw_setup(platform_data, p61_dev, spi);
 	if (ret < 0) {
 		P61_ERR_MSG("Failed to p61_enable_P61_IRQ_ENABLE\n");
@@ -968,11 +1071,6 @@ static int p61_probe(struct spi_device *spi)
 	p61_dev->rst_gpio = platform_data->rst_gpio;
 
 	dev_set_drvdata(&spi->dev, p61_dev);
-
-	/* init mutex and queues */
-	init_waitqueue_head(&p61_dev->read_wq);
-	mutex_init(&p61_dev->read_mutex);
-	mutex_init(&p61_dev->write_mutex);
 
 #ifdef P61_IRQ_ENABLE
 	spin_lock_init(&p61_dev->irq_enabled_lock);
@@ -1024,10 +1122,9 @@ err_exit1:
 	misc_deregister(&p61_dev->p61_device);
 #endif
 err_exit0:
-	mutex_destroy(&p61_dev->read_mutex);
-	mutex_destroy(&p61_dev->write_mutex);
+	dev_set_drvdata(&spi->dev, NULL);
 	if (p61_dev != NULL)
-		kfree(p61_dev);
+		kref_put(&p61_dev->kref, p61_dev_release_kref);
 err_exit:
 	P61_DBG_MSG("ERROR: Exit : %s ret %d\n", __FUNCTION__, ret);
 	return ret;
@@ -1059,18 +1156,41 @@ static int p61_remove(struct spi_device *spi)
 		P61_ERR_MSG("ERROR %s p61_regulator not enabled \n", __func__);
 	}
 #endif
-        if (p61_dev != NULL) {
-          gpio_free(p61_dev->rst_gpio);
+	if (p61_dev != NULL) {
+		WRITE_ONCE(p61_dev->disconnected, true);
+		misc_deregister(&p61_dev->p61_device);
+		wake_up_all(&p61_dev->read_wq);
 
-#ifdef P61_IRQ_ENABLE
-          free_irq(p61_dev->spi->irq, p61_dev);
-          gpio_free(p61_dev->irq_gpio);
+		p61_spi_clk_disable(p61_dev);
+
+		mutex_lock(&p61_dev->read_mutex);
+		mutex_unlock(&p61_dev->read_mutex);
+		mutex_lock(&p61_dev->write_mutex);
+		mutex_unlock(&p61_dev->write_mutex);
+
+		mutex_lock(&p61_dev->dev_mutex);
+		p61_dev->nfcc_data = NULL;
+		if (p61_dev->nfcc_device) {
+			put_device(p61_dev->nfcc_device);
+			p61_dev->nfcc_device = NULL;
+		}
+		p61_dev->nfcc_link = NULL;
+		mutex_unlock(&p61_dev->dev_mutex);
+
+#ifdef P61_HARD_RESET
+		if (gpio_is_valid(p61_dev->rst_gpio))
+			gpio_free(p61_dev->rst_gpio);
 #endif
 
-          mutex_destroy(&p61_dev->read_mutex);
-          misc_deregister(&p61_dev->p61_device);
-          kfree(p61_dev);
-        }
+#ifdef P61_IRQ_ENABLE
+		free_irq(p61_dev->spi->irq, p61_dev);
+		if (gpio_is_valid(p61_dev->irq_gpio))
+			gpio_free(p61_dev->irq_gpio);
+#endif
+
+		p61_set_data(spi, NULL);
+		kref_put(&p61_dev->kref, p61_dev_release_kref);
+	}
 
         P61_DBG_MSG("Exit : %s\n", __FUNCTION__);
 
@@ -1092,7 +1212,6 @@ static struct of_device_id p61_dt_match[] = {
 static struct spi_driver p61_driver = {
 	.driver = {
 		.name = "sn-ese",
-		.bus = &spi_bus_type,
 		.owner = THIS_MODULE,
 #if DRAGON_P61
 		.of_match_table = p61_dt_match,
