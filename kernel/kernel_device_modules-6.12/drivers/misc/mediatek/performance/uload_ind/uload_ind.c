@@ -66,6 +66,13 @@ static cpumask_t specify_cpu_mask = CPU_MASK_NONE; /*specify cpus' mask*/
 			pr_debug(fmt, ##x); \
 	} while (0)
 
+/*
+ * Lock hierarchy: uload_op_lock -> provider lt_mlock -> cl_mlock.
+ * calculat_loading_callback() only acquires cl_mlock under provider lt_mlock,
+ * while proc writers and uload_cleanup() serialize tracking transitions with
+ * uload_op_lock and never call reg/unreg_loading_tracking() holding cl_mlock.
+ */
+static DEFINE_MUTEX(uload_op_lock);
 DEFINE_MUTEX(cl_mlock);
 static inline void cl_lock(const char *tag)
 {
@@ -84,6 +91,7 @@ enum {
 };
 
 static struct miscdevice cpu_loading_object;
+static struct proc_dir_entry *lt_dir;
 
 /*default setting*/
 static void init_cpu_loading_value(void)
@@ -231,68 +239,115 @@ static void calculat_loading_callback(int mask_loading, int loading,
 	cl_unlock(__func__);
 }
 
-static void start_calculate_loading(void)
+static bool uload_valid_specify_cpus(int val)
+{
+	int start, end;
+
+	if (val < 0)
+		return false;
+	if (val == 0)
+		return true;
+	start = val % 10;
+	end = val / 10;
+	return (start <= end && end < nr_cpus);
+}
+
+/* Caller holds uload_op_lock and must NOT hold cl_mlock. */
+static int uload_do_start_locked(void)
 {
 	int ret_reg;
-	int poll_ms;
+	int poll_ms, spec;
 	unsigned int i, start, end;
 
+	cl_lock(__func__);
 	poll_ms = polling_ms;
-
+	spec = specify_cpus;
+	if (spec != 0) {
+		cpumask_clear(&specify_cpu_mask);
+		start = (unsigned int)(spec % 10);
+		end = (unsigned int)(spec / 10);
+		for (i = start; i <= end && i < (unsigned int)nr_cpus; i++)
+			cpumask_set_cpu(i, &specify_cpu_mask);
+	}
 	cl_unlock(__func__);
 
-	if (specify_cpus != 0) {
-		cpumask_clear(&specify_cpu_mask);
-
-		start = specify_cpus%10;
-		end = specify_cpus/10;
-
-		for (i = start; i <= end; i++)
-			cpumask_set_cpu(i, &specify_cpu_mask);
+	if (spec != 0)
 		ret_reg = reg_loading_tracking(calculat_loading_callback, poll_ms,
 				&specify_cpu_mask);
-	} else {
+	else
 		ret_reg = reg_loading_tracking(calculat_loading_callback, poll_ms,
 				cpu_possible_mask);
-	}
 
 	show_debug("ret_reg:%d\n", ret_reg);
 
 	cl_lock(__func__);
-	if (!ret_reg)
+	if (!ret_reg) {
 		curr_cpu_loading = REG_SUCCESS;
-	else
+		onoff = 1;
+	} else {
 		curr_cpu_loading = REG_FAIL;
+		onoff = 0;
+	}
 	perfmgr_trace_log("cpu_loading", "ret_reg:%d\n", ret_reg);
 	state = ULOAD_STATE_MID;
+	cl_unlock(__func__);
+
+	return ret_reg;
 }
 
-static void stop_calculate_loading(void)
+/* Caller holds uload_op_lock and must NOT hold cl_mlock. */
+static int uload_do_stop_locked(void)
 {
 	int ret_unreg;
 
-	cl_unlock(__func__);
 	ret_unreg = unreg_loading_tracking(calculat_loading_callback);
 
 	cl_lock(__func__);
+	onoff = 0;
 	show_debug("ret_unreg:%d\n", ret_unreg);
 	if (!ret_unreg)
 		curr_cpu_loading = UNREG_SUCCESS;
 	else
 		curr_cpu_loading = UNREG_FAIL;
 	perfmgr_trace_log("cpu_loading", "ret_unreg:%d\n", ret_unreg);
+	cl_unlock(__func__);
+
+	return ret_unreg;
+}
+
+/* Caller holds uload_op_lock and must NOT hold cl_mlock. */
+static int uload_restart_if_active_locked(void)
+{
+	bool was_active;
+
+	cl_lock(__func__);
+	was_active = (onoff != 0);
+	cl_unlock(__func__);
+
+	if (!was_active)
+		return 0;
+
+	uload_do_stop_locked();
+	return uload_do_start_locked();
+}
+
+static void free_core_cpus_list(struct core_cpus_struct *head)
+{
+	struct core_cpus_struct *next;
+
+	while (head) {
+		next = head->next;
+		kfree(head);
+		head = next;
+	}
 }
 
 static void free_core_cpus(void)
 {
-	struct core_cpus_struct *curr_core_cpus = core_cpus_head;
-	struct core_cpus_struct *next_core_cpus;
+	struct core_cpus_struct *head = core_cpus_head;
 
-	while (curr_core_cpus) {
-		next_core_cpus = curr_core_cpus->next;
-		kfree(curr_core_cpus);
-		curr_core_cpus = next_core_cpus;
-	}
+	core_cpus_head = NULL;
+	free_core_cpus_list(head);
 }
 
 static struct core_cpus_struct *new_core_cpus(int start, int end)
@@ -313,38 +368,34 @@ static struct core_cpus_struct *new_core_cpus(int start, int end)
 static int init_core_cpus(int val)
 {
 	int value = val;
-	int start = 0;
-	int end = 0;
-
-	int core_cpu_value = 0;
-	struct core_cpus_struct *core_cpus = NULL;
-	struct core_cpus_struct *curr_core_cpus = NULL;
+	int start, end, core_cpu_value;
+	struct core_cpus_struct *head = NULL, *tail = NULL, *node;
 
 	while (value) {
 		core_cpu_value = value % 100;
-
-		if (core_cpu_value > 10) {
-			start = core_cpu_value % 10;
-			end = core_cpu_value / 10;
-			if (start <= end)
-				core_cpus = new_core_cpus(start, end);
-		}
-		if (!core_cpus)
-			goto new_core_cpus_alloc_err;
-
-		if (curr_core_cpus == NULL) {
-			curr_core_cpus = core_cpus;
-			core_cpus_head = curr_core_cpus;
-		} else {
-			curr_core_cpus->next = core_cpus;
-			curr_core_cpus = core_cpus;
-		}
-		value = value / 100;
+		if (core_cpu_value <= 10)
+			goto alloc_error;
+		start = core_cpu_value % 10;
+		end = core_cpu_value / 10;
+		if (start > end || end >= nr_cpus)
+			goto alloc_error;
+		node = new_core_cpus(start, end);
+		if (!node)
+			goto alloc_error;
+		if (tail)
+			tail->next = node;
+		else
+			head = node;
+		tail = node;
+		value /= 100;
 	}
+	/* Caller holds cl_mlock, also used by the loading callback. */
+	free_core_cpus();
+	core_cpus_head = head;
 	return 0;
 
-new_core_cpus_alloc_err:
-	free_core_cpus();
+alloc_error:
+	free_core_cpus_list(head);
 	return 1;
 }
 
@@ -368,20 +419,17 @@ static ssize_t perfmgr_poltime_secs_proc_write(struct file *filp,
 	if (val <= 0 || val >= 10000)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
 	polling_sec = val;
 	polling_ms = val * 1000;
-
 	pr_debug("c polling_sec :%d\n", polling_sec);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
-
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 }
 
 static ssize_t perfmgr_poltime_secs_proc_show(struct file *file,
@@ -446,23 +494,28 @@ static ssize_t perfmgr_onoff_proc_write(struct file *filp,
 	if (ret != 0)
 		return ret;
 
-	if (val == onoff)
-		return -EINVAL;
-
 	if (val > 1 || 0 > val)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
-	onoff = val;
-	if (onoff)
-		start_calculate_loading();
-	else
-		stop_calculate_loading();
-
-	pr_debug("c onoff :%d\n", onoff);
+	if (val == onoff) {
+		cl_unlock(__func__);
+		mutex_unlock(&uload_op_lock);
+		return -EINVAL;
+	}
 	cl_unlock(__func__);
-	return cnt;
+
+	if (val)
+		ret = uload_do_start_locked();
+	else {
+		uload_do_stop_locked();
+		ret = 0;
+	}
+	pr_debug("c onoff :%d\n", onoff);
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 }
 
 static ssize_t perfmgr_onoff_proc_show(struct file *file,
@@ -510,24 +563,21 @@ static ssize_t perfmgr_underThrhld_proc_write(
 	if (ret != 0)
 		return ret;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
 	if (val < 1 || over_threshold <= val) {
 		cl_unlock(__func__);
+		mutex_unlock(&uload_op_lock);
 		return -EINVAL;
 	}
-
 	under_threshold = val;
-
 	pr_debug("c under_threshold :%d\n", under_threshold);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
-
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 }
 
 static ssize_t perfmgr_overThrhld_proc_show(struct file *file,
@@ -558,22 +608,21 @@ static ssize_t perfmgr_overThrhld_proc_write(
 	if (ret != 0)
 		return ret;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
 	if (val > 99 || under_threshold >= val) {
 		cl_unlock(__func__);
+		mutex_unlock(&uload_op_lock);
 		return -EINVAL;
 	}
-
 	over_threshold = val;
 	pr_debug("c over_threshold :%d\n", over_threshold);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 }
 
 static ssize_t perfmgr_specify_cpus_proc_show(struct file *file,
@@ -604,20 +653,21 @@ static ssize_t perfmgr_specify_cpus_proc_write(
 	if (ret != 0)
 		return ret;
 
-	if (val < 0 || val > 76543210)
-		return -EINVAL;
-
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
+	if (!uload_valid_specify_cpus(val)) {
+		cl_unlock(__func__);
+		mutex_unlock(&uload_op_lock);
+		return -EINVAL;
+	}
 	specify_cpus = val;
 	pr_debug("c specify_cpus :%d\n", specify_cpus);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 
 }
 
@@ -652,17 +702,16 @@ static ssize_t perfmgr_specify_overThrhld_proc_write(
 	if (val < 0 || val > 100)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
 	specify_overThrhld = val;
 	pr_debug("c specify_overThrhld :%d\n", specify_overThrhld);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 
 }
 
@@ -696,23 +745,21 @@ static ssize_t perfmgr_core_cpus_proc_write(
 	if (val < 10)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
-	core_cpus = val;
-	pr_debug("c core_cpus_value :%d\n", core_cpus);
 	ret = init_core_cpus(val);
 	if (ret != 0) {
 		cl_unlock(__func__);
+		mutex_unlock(&uload_op_lock);
 		return -EINVAL;
 	}
-
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
-
+	core_cpus = val;
+	pr_debug("c core_cpus_value :%d\n", core_cpus);
 	cl_unlock(__func__);
-	return cnt;
+
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+	return ret ? ret : cnt;
 }
 static ssize_t perfmgr_core_cpus_overThrhld_proc_show(struct file *file,
 		char __user *ubuf, size_t count, loff_t *ppos)
@@ -743,16 +790,15 @@ static ssize_t perfmgr_core_cpus_overThrhld_proc_write(
 	if (val < 0 || val > 100)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
 	core_cpus_overThrhld = val;
 	pr_debug("c core_cpus_overThrhld :%d\n", core_cpus_overThrhld);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
-
 	cl_unlock(__func__);
-	return cnt;
+
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+	return ret ? ret : cnt;
 }
 
 static ssize_t perfmgr_uevent_enable_proc_show(struct file *file,
@@ -787,17 +833,16 @@ static ssize_t perfmgr_uevent_enable_proc_write(
 	if (val > 1 || 0 > val)
 		return -EINVAL;
 
+	mutex_lock(&uload_op_lock);
 	cl_lock(__func__);
-
 	uevent_enable = val;
 	pr_debug("c uevent_enable :%d\n", uevent_enable);
-	if (onoff) {
-		stop_calculate_loading();
-		start_calculate_loading();
-	}
 	cl_unlock(__func__);
 
-	return cnt;
+	ret = uload_restart_if_active_locked();
+	mutex_unlock(&uload_op_lock);
+
+	return ret ? ret : cnt;
 
 }
 
@@ -899,9 +944,30 @@ static int init_cpu_loading_kobj(void)
 
 }
 
+static void uload_cleanup(void)
+{
+	int ret;
+
+	/* proc_remove drains active operations, including start/stop writers. */
+	proc_remove(lt_dir);
+	lt_dir = NULL;
+	mutex_lock(&uload_op_lock);
+	/* Provider serializes its callback and unregister with lt_mlock.
+	 * Do not hold cl_mlock here: that callback also acquires cl_mlock.
+	 */
+	ret = unreg_loading_tracking(calculat_loading_callback);
+	if (ret && ret != -EINVAL)
+		pr_warn("uload_ind: loading callback unregister failed: %d\n", ret);
+	cl_lock(__func__);
+	onoff = 0;
+	free_core_cpus();
+	cl_unlock(__func__);
+	mutex_unlock(&uload_op_lock);
+	misc_deregister(&cpu_loading_object);
+}
+
 static int __init uload_init(void)
 {
-	struct proc_dir_entry *lt_dir = NULL;
 	struct proc_dir_entry *parent = NULL;
 	int ret;
 	size_t i;
@@ -914,7 +980,6 @@ static int __init uload_init(void)
 	const struct pentry entries[] = {
 		PROC_ENTRY(poltime_secs),
 		PROC_ENTRY(poltime_nsecs),
-		PROC_ENTRY(onoff),
 		PROC_ENTRY(overThrhld),
 		PROC_ENTRY(specify_cpus),
 		PROC_ENTRY(specify_overThrhld),
@@ -924,34 +989,41 @@ static int __init uload_init(void)
 		PROC_ENTRY(uevent_enable),
 		PROC_ENTRY(curr_cpu_loading),
 		PROC_ENTRY(debug_enable),
+		/* Publish the only start control last, after every fallible entry. */
+		PROC_ENTRY(onoff),
 	};
 
+	init_cpu_loading_value();
+	ret = init_cpu_loading_kobj();
+	if (ret)
+		return ret;
 	lt_dir = proc_mkdir("cpu_loading", parent);
+	if (!lt_dir) {
+		ret = -ENOMEM;
+		goto err_cleanup;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(entries); i++) {
 		if (!proc_create(entries[i].name, 0644,
 					lt_dir, entries[i].fops)) {
 			pr_debug("%s(), lt_dir%s failed\n",
 					__func__, entries[i].name);
-			ret = -EINVAL;
-			return ret;
+			ret = -ENOMEM;
+			goto err_cleanup;
 		}
 	}
 
-
-	/* dev init */
-	ret = init_cpu_loading_kobj();
-	if (ret) {
-		pr_debug("init cpu_loading_kobj failed");
-		return ret;
-	}
-
-	init_cpu_loading_value();
-
 	return 0;
+
+err_cleanup:
+	uload_cleanup();
+	return ret;
 }
 
-static void __exit uload_exit(void){}
+static void __exit uload_exit(void)
+{
+	uload_cleanup();
+}
 
 module_init(uload_init);
 module_exit(uload_exit);
