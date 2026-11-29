@@ -95,8 +95,11 @@ int i2c_enable_irq(struct nfc_dev *dev)
 {
 	unsigned long flags;
 
+	if (READ_ONCE(dev->disconnected))
+		return -ENODEV;
+
 	spin_lock_irqsave(&dev->i2c_dev.irq_enabled_lock, flags);
-	if (!dev->i2c_dev.irq_enabled) {
+	if (!dev->i2c_dev.irq_enabled && !READ_ONCE(dev->disconnected)) {
 		dev->i2c_dev.irq_enabled = true;
 		enable_irq(dev->i2c_dev.client->irq);
 	}
@@ -133,20 +136,25 @@ int i2c_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 	if (count > MAX_NCI_BUFFER_SIZE)
 		count = MAX_NCI_BUFFER_SIZE;
 
+	if (READ_ONCE(nfc_dev->disconnected))
+		return -ENODEV;
+
 	if (!gpio_get_value(nfc_gpio->irq)) {
 		while (1) {
 			ret = 0;
-			if (!i2c_dev->irq_enabled) {
-				i2c_dev->irq_enabled = true;
-				enable_irq(i2c_dev->client->irq);
-			}
+			if (READ_ONCE(nfc_dev->disconnected))
+				return -ENODEV;
+			i2c_enable_irq(nfc_dev);
 			if (!gpio_get_value(nfc_gpio->irq)) {
 				if (timeout) {
 					ret = wait_event_interruptible_timeout(
 						nfc_dev->read_wq,
-						!i2c_dev->irq_enabled,
+						!i2c_dev->irq_enabled ||
+						READ_ONCE(nfc_dev->disconnected) ||
+						nfc_dev->release_read,
 						msecs_to_jiffies(timeout));
 					if (ret <= 0) {
+						i2c_disable_irq(nfc_dev);
 						pr_err("%s: timeout error\n",
 						       __func__);
 						goto err;
@@ -154,17 +162,19 @@ int i2c_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 				} else {
 					ret = wait_event_interruptible(
 						nfc_dev->read_wq,
-						!i2c_dev->irq_enabled);
+						!i2c_dev->irq_enabled ||
+						READ_ONCE(nfc_dev->disconnected) ||
+						nfc_dev->release_read);
 					if (ret) {
-						/*marked confused log of system-suspend*/
-						/*pr_err("%s: err wakeup of wq\n",
-						       __func__);*/
+						i2c_disable_irq(nfc_dev);
 						goto err;
 					}
 				}
 			}
 			i2c_disable_irq(nfc_dev);
 
+			if (READ_ONCE(nfc_dev->disconnected))
+				return -ENODEV;
 			if (gpio_get_value(nfc_gpio->irq))
 				break;
 			if (!gpio_get_value(nfc_gpio->ven)) {
@@ -199,8 +209,9 @@ int i2c_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 	 * NFC HAL process shouldn't receive this data as
 	 * command was sent by driver
 	 */
-	if (nfc_dev->cold_reset.rsp_pending) {
-		if (IS_PROP_CMD_RSP(buf)) {
+	if (nfc_dev->cold_reset.rsp_pending && count >= NCI_HDR_LEN) {
+		if (IS_PROP_CMD_RSP(buf) &&
+		    (NCI_PAYLOAD_IDX + buf[NCI_PAYLOAD_LEN_IDX] <= MAX_NCI_BUFFER_SIZE)) {
 			/* Read data */
 			ret = i2c_master_recv(nfc_dev->i2c_dev.client,
 					      &buf[NCI_PAYLOAD_IDX],
@@ -275,11 +286,17 @@ ssize_t nfc_i2c_dev_read(struct file *filp, char __user *buf, size_t count,
 	int ret;
 	struct nfc_dev *nfc_dev = (struct nfc_dev *)filp->private_data;
 
-	if (!nfc_dev) {
+	if (!nfc_dev || READ_ONCE(nfc_dev->disconnected)) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
 		return -ENODEV;
 	}
+	if (count > MAX_NCI_BUFFER_SIZE)
+		count = MAX_NCI_BUFFER_SIZE;
 	mutex_lock(&nfc_dev->read_mutex);
+	if (READ_ONCE(nfc_dev->disconnected)) {
+		mutex_unlock(&nfc_dev->read_mutex);
+		return -ENODEV;
+	}
 	if (filp->f_flags & O_NONBLOCK) {
 		ret = i2c_master_recv(nfc_dev->i2c_dev.client, nfc_dev->read_kbuf, count);
 		pr_debug("%s: NONBLOCK read ret = %d\n", __func__, ret);
@@ -305,12 +322,16 @@ ssize_t nfc_i2c_dev_write(struct file *filp, const char __user *buf,
 	if (count > MAX_DL_BUFFER_SIZE)
 		count = MAX_DL_BUFFER_SIZE;
 
-	if (!nfc_dev) {
+	if (!nfc_dev || READ_ONCE(nfc_dev->disconnected)) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
 		return -ENODEV;
 	}
 
 	mutex_lock(&nfc_dev->write_mutex);
+	if (READ_ONCE(nfc_dev->disconnected)) {
+		mutex_unlock(&nfc_dev->write_mutex);
+		return -ENODEV;
+	}
 	if (copy_from_user(nfc_dev->write_kbuf, buf, count)) {
 		pr_err("%s: failed to copy from user space\n", __func__);
 		mutex_unlock(&nfc_dev->write_mutex);
@@ -367,6 +388,9 @@ static int read_id_properties(struct device_node *np, u32 id_count, struct id_en
 static int get_gpio_value(struct device_node *np, int *gpio_value)
 {
     int gpio_num = of_get_named_gpio(np, "id-gpio", 0);
+
+    if (gpio_num == -EPROBE_DEFER)
+        return -EPROBE_DEFER;
 
     if (!gpio_is_valid(gpio_num)) {
         pr_err("id-gpio is not valid\n");
@@ -505,9 +529,10 @@ int nfc_i2c_dev_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	pr_debug("%s: enter\n", __func__);
 	ret = checkNfcChip(&client->dev);
 	if (ret) {
+		struct pinctrl *pinctrl = NULL;
+		struct pinctrl_state *pinctrl_clk_nc = NULL;
+
 		pr_err("NxpDrv: %s: failed to checkNfcChip\n", __func__);
-		struct pinctrl * pinctrl = NULL;
-		struct pinctrl_state * pinctrl_clk_nc = NULL;
 		pinctrl=devm_pinctrl_get(&client->dev);
 		if (IS_ERR(pinctrl)) {
 			pr_err("pinctrl fail\n");
@@ -528,6 +553,8 @@ int nfc_i2c_dev_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		ret = -ENOMEM;
 		goto err;
 	}
+	kref_init(&nfc_dev->kref);
+	nfc_dev->disconnected = false;
 	nfc_configs = &nfc_dev->configs;
 	nfc_gpio = &nfc_configs->gpio;
 	/* retrieve details of gpios from dt */
@@ -626,6 +653,7 @@ int nfc_i2c_dev_probe(struct i2c_client *client, const struct i2c_device_id *id)
 err_nfc_misc_unregister:
 	nfc_misc_unregister(nfc_dev, DEV_COUNT);
 err_mutex_destroy:
+	common_ese_exit(nfc_dev);
 	mutex_destroy(&nfc_dev->dev_ref_mutex);
 	mutex_destroy(&nfc_dev->read_mutex);
 	mutex_destroy(&nfc_dev->write_mutex);
@@ -657,32 +685,31 @@ int nfc_i2c_dev_remove(struct i2c_client *client)
 	nfc_dev = i2c_get_clientdata(client);
 	if (!nfc_dev) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
-
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 		return;
 #else
-		ret = -ENODEV;
-		return ret;
+		return -ENODEV;
 #endif
 	}
-	if (nfc_dev->dev_ref_count > 0) {
-		pr_err("%s: device already in use\n", __func__);
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-		return;
-#else
-		return -EBUSY;
-#endif
-	}
-	device_init_wakeup(&client->dev, false);
-	free_irq(client->irq, nfc_dev);
+	WRITE_ONCE(nfc_dev->disconnected, true);
+	nfc_dev->release_read = true;
+	common_ese_exit(nfc_dev);
 	nfc_misc_unregister(nfc_dev, DEV_COUNT);
-	mutex_destroy(&nfc_dev->read_mutex);
-	mutex_destroy(&nfc_dev->write_mutex);
+	device_init_wakeup(&client->dev, false);
+	i2c_disable_irq(nfc_dev);
+	free_irq(client->irq, nfc_dev);
+	wake_up_all(&nfc_dev->read_wq);
+
+	/* Drain any in-flight read/write before releasing hardware GPIOs */
+	mutex_lock(&nfc_dev->read_mutex);
+	mutex_unlock(&nfc_dev->read_mutex);
+	mutex_lock(&nfc_dev->write_mutex);
+	mutex_unlock(&nfc_dev->write_mutex);
+
 	gpio_free_all(nfc_dev);
-	kfree(nfc_dev->read_kbuf);
-	kfree(nfc_dev->write_kbuf);
-	kfree(nfc_dev);
+	i2c_set_clientdata(client, NULL);
+	kref_put(&nfc_dev->kref, nfc_dev_release_kref);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
 	return ret;
@@ -721,14 +748,15 @@ int nfc_i2c_dev_suspend(struct device *device)
 	struct i2c_client *client = to_i2c_client(device);
 	struct nfc_dev *nfc_dev = i2c_get_clientdata(client);
 	struct i2c_dev *i2c_dev = NULL;
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-	//#ifdef OPLUS_BUG_STABILITY
-	struct platform_configs *nfc_config = &nfc_dev->configs;
-	//#endif /*OPLUS_BUG_STABILITY*/
-	if (!nfc_dev) {
+	struct platform_gpio *nfc_gpio = NULL;
+	struct platform_configs *nfc_config = NULL;
+
+	if (!nfc_dev || READ_ONCE(nfc_dev->disconnected)) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
 		return -ENODEV;
 	}
+	nfc_gpio = &nfc_dev->configs.gpio;
+	nfc_config = &nfc_dev->configs;
 	i2c_dev = &nfc_dev->i2c_dev;
 
 	if (device_may_wakeup(&client->dev) && i2c_dev->irq_enabled) {
@@ -765,15 +793,15 @@ int nfc_i2c_dev_resume(struct device *device)
 	struct i2c_client *client = to_i2c_client(device);
 	struct nfc_dev *nfc_dev = i2c_get_clientdata(client);
 	struct i2c_dev *i2c_dev = NULL;
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-        //#ifdef OPLUS_BUG_STABILITY
-        struct platform_configs *nfc_config = &nfc_dev->configs;
-        //#endif /*OPLUS_BUG_STABILITY*/
+	struct platform_gpio *nfc_gpio = NULL;
+	struct platform_configs *nfc_config = NULL;
 
-	if (!nfc_dev) {
+	if (!nfc_dev || READ_ONCE(nfc_dev->disconnected)) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
 		return -ENODEV;
 	}
+	nfc_gpio = &nfc_dev->configs.gpio;
+	nfc_config = &nfc_dev->configs;
 	i2c_dev = &nfc_dev->i2c_dev;
 
 	if (device_may_wakeup(&client->dev) && i2c_dev->irq_wake_up) {

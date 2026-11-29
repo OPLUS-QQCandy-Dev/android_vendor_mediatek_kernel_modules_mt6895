@@ -22,6 +22,7 @@
 #define _COMMON_H_
 
 #include <linux/cdev.h>
+#include <linux/kref.h>
 
 #include "i2c_drv.h"
 #include "nfcinfo.h"
@@ -156,10 +157,10 @@ enum gpio_values {
 
 /* NFC GPIO variables */
 struct platform_gpio {
-	unsigned int irq;
-	unsigned int ven;
-	unsigned int dwl_req;
-	unsigned int clkreq;
+	int irq;
+	int ven;
+	int dwl_req;
+	int clkreq;
 };
 
 /* NFC Struct to get all the required configs from DTS */
@@ -235,6 +236,8 @@ struct nfc_dev {
 	struct mutex write_mutex;
 	uint8_t *read_kbuf;
 	uint8_t *write_kbuf;
+	struct kref kref;
+	bool disconnected;
 	struct mutex dev_ref_mutex;
 	unsigned int dev_ref_count;
 	struct class *nfc_class;
@@ -274,11 +277,12 @@ long nfc_dev_compat_ioctl(struct file *pfile, unsigned int cmd,
 long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg);
 int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
 		 uint8_t interface);
+void nfc_dev_release_kref(struct kref *kref);
 int nfc_misc_register(struct nfc_dev *nfc_dev,
 		      const struct file_operations *nfc_fops, int count,
 		      char *devname, char *classname);
 void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count);
-int configure_gpio(unsigned int gpio, int flag);
+int configure_gpio(int gpio, int flag);
 void gpio_set_ven(struct nfc_dev *nfc_dev, int value);
 void gpio_free_all(struct nfc_dev *nfc_dev);
 int validate_nfc_state_nci(struct nfc_dev *nfc_dev);

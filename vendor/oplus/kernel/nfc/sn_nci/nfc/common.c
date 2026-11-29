@@ -43,7 +43,9 @@ int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
 	/* irq required for i2c based chips only */
 	if (interface == PLATFORM_IF_I2C) {
 		nfc_gpio->irq = of_get_named_gpio(np, DTS_IRQ_GPIO_STR, 0);
-		if ((!gpio_is_valid(nfc_gpio->irq))) {
+		if (nfc_gpio->irq == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		if (!gpio_is_valid(nfc_gpio->irq)) {
 			pr_err("%s: irq gpio invalid %d\n", __func__,
 			       nfc_gpio->irq);
 			return -EINVAL;
@@ -51,18 +53,24 @@ int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
 		pr_info("%s: irq %d\n", __func__, nfc_gpio->irq);
 	}
 	nfc_gpio->ven = of_get_named_gpio(np, DTS_VEN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->ven))) {
+	if (nfc_gpio->ven == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (!gpio_is_valid(nfc_gpio->ven)) {
 		pr_err("%s: ven gpio invalid %d\n", __func__, nfc_gpio->ven);
 		return -EINVAL;
 	}
 	/* some products like sn220 does not required fw dwl pin */
 	nfc_gpio->dwl_req = of_get_named_gpio(np, DTS_FWDN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->dwl_req)))
+	if (nfc_gpio->dwl_req == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (!gpio_is_valid(nfc_gpio->dwl_req))
 		pr_warn("%s: dwl_req gpio invalid %d\n", __func__,
 			nfc_gpio->dwl_req);
 
 	nfc_gpio->clkreq = of_get_named_gpio(np, DTS_CLKREQ_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->clkreq)))
+	if (nfc_gpio->clkreq == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+	if (!gpio_is_valid(nfc_gpio->clkreq))
 		pr_warn("%s: clkreq gpio invalid %d\n", __func__,
 			nfc_gpio->clkreq);
 
@@ -97,6 +105,9 @@ void gpio_set_ven(struct nfc_dev *nfc_dev, int value)
 {
 	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
 
+	if (!gpio_is_valid(nfc_gpio->ven))
+		return;
+
 	if (gpio_get_value(nfc_gpio->ven) != value) {
 		pr_debug("%s: value %d\n", __func__, value);
 		/* reset on change in level from high to low */
@@ -110,7 +121,7 @@ void gpio_set_ven(struct nfc_dev *nfc_dev, int value)
 	}
 }
 
-int configure_gpio(unsigned int gpio, int flag)
+int configure_gpio(int gpio, int flag)
 {
 	int ret;
 
@@ -162,14 +173,20 @@ void gpio_free_all(struct nfc_dev *nfc_dev)
 {
 	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
 
-	if (gpio_is_valid(nfc_gpio->dwl_req))
+	if (gpio_is_valid(nfc_gpio->dwl_req)) {
 		gpio_free(nfc_gpio->dwl_req);
+		nfc_gpio->dwl_req = -EINVAL;
+	}
 
-	if (gpio_is_valid(nfc_gpio->irq))
+	if (gpio_is_valid(nfc_gpio->irq)) {
 		gpio_free(nfc_gpio->irq);
+		nfc_gpio->irq = -EINVAL;
+	}
 
-	if (gpio_is_valid(nfc_gpio->ven))
+	if (gpio_is_valid(nfc_gpio->ven)) {
 		gpio_free(nfc_gpio->ven);
+		nfc_gpio->ven = -EINVAL;
+	}
 }
 
 void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count)
@@ -250,16 +267,24 @@ static int nfc_gpio_info(struct nfc_dev *nfc_dev, unsigned long arg)
 	int ret = 0;
 	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
 
-	for (i = 0; i < sizeof(struct platform_gpio) / sizeof(unsigned int);
-	     i++) {
-		gpio_no = *((unsigned int *)nfc_gpio + i);
-		value = get_valid_gpio(gpio_no);
-		if (value < 0)
-			value = -2;
-		gpios_status |= (value & GPIO_STATUS_MASK_BITS)<<(GPIO_POS_SHIFT_VAL*i);
+	{
+		int gpios[4] = {
+			nfc_gpio->irq,
+			nfc_gpio->ven,
+			nfc_gpio->dwl_req,
+			nfc_gpio->clkreq,
+		};
+
+		for (i = 0; i < 4; i++) {
+			gpio_no = gpios[i];
+			value = get_valid_gpio(gpio_no);
+			if (value < 0)
+				value = -2;
+			gpios_status |= (value & GPIO_STATUS_MASK_BITS) << (GPIO_POS_SHIFT_VAL * i);
+		}
 	}
-	ret = copy_to_user((uint32_t *) arg, &gpios_status, sizeof(value));
-	if (ret < 0) {
+	ret = copy_to_user((uint32_t __user *)arg, &gpios_status, sizeof(gpios_status));
+	if (ret) {
 		pr_err("%s : Unable to copy data from kernel space to user space", __func__);
 		return -EFAULT;
 	}
@@ -399,7 +424,7 @@ long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg)
 	int ret = 0;
 	struct nfc_dev *nfc_dev = pfile->private_data;
 
-	if (!nfc_dev)
+	if (!nfc_dev || READ_ONCE(nfc_dev->disconnected))
 		return -ENODEV;
 
 	pr_debug("%s: cmd = %x(dec: %d) arg = %zx\n", __func__, cmd, cmd, arg);
@@ -437,23 +462,39 @@ long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg)
 	return ret;
 }
 
+void nfc_dev_release_kref(struct kref *kref)
+{
+	struct nfc_dev *nfc_dev = container_of(kref, struct nfc_dev, kref);
+
+	mutex_destroy(&nfc_dev->dev_ref_mutex);
+	mutex_destroy(&nfc_dev->read_mutex);
+	mutex_destroy(&nfc_dev->write_mutex);
+	kfree(nfc_dev->read_kbuf);
+	kfree(nfc_dev->write_kbuf);
+	kfree(nfc_dev);
+}
+
 int nfc_dev_open(struct inode *inode, struct file *filp)
 {
 	struct nfc_dev *nfc_dev = NULL;
-	nfc_dev = container_of(inode->i_cdev, struct nfc_dev, c_dev);
 
+	nfc_dev = container_of(inode->i_cdev, struct nfc_dev, c_dev);
 	if (!nfc_dev)
 		return -ENODEV;
 
 	pr_debug("%s: %d, %d\n", __func__, imajor(inode), iminor(inode));
 
 	mutex_lock(&nfc_dev->dev_ref_mutex);
+	if (READ_ONCE(nfc_dev->disconnected)) {
+		mutex_unlock(&nfc_dev->dev_ref_mutex);
+		return -ENODEV;
+	}
 
+	kref_get(&nfc_dev->kref);
 	filp->private_data = nfc_dev;
 
 	if (nfc_dev->dev_ref_count == 0) {
 		set_valid_gpio(nfc_dev->configs.gpio.dwl_req, 0);
-
 		nfc_dev->nfc_enable_intr(nfc_dev);
 	}
 	nfc_dev->dev_ref_count = nfc_dev->dev_ref_count + 1;
@@ -486,15 +527,14 @@ int nfc_dev_flush(struct file *pfile, fl_owner_t id)
 
 int nfc_dev_close(struct inode *inode, struct file *filp)
 {
-	struct nfc_dev *nfc_dev = NULL;
-	nfc_dev = container_of(inode->i_cdev, struct nfc_dev, c_dev);
+	struct nfc_dev *nfc_dev = filp->private_data;
 
 	if (!nfc_dev)
 		return -ENODEV;
 
 	pr_debug("%s: %d, %d\n", __func__, imajor(inode), iminor(inode));
 	mutex_lock(&nfc_dev->dev_ref_mutex);
-	if (nfc_dev->dev_ref_count == 1) {
+	if (nfc_dev->dev_ref_count == 1 && !READ_ONCE(nfc_dev->disconnected)) {
 		nfc_dev->nfc_disable_intr(nfc_dev);
 		set_valid_gpio(nfc_dev->configs.gpio.dwl_req, 0);
 		/*
@@ -510,8 +550,9 @@ int nfc_dev_close(struct inode *inode, struct file *filp)
 		nfc_dev->dev_ref_count = nfc_dev->dev_ref_count - 1;
 
 	filp->private_data = NULL;
-
 	mutex_unlock(&nfc_dev->dev_ref_mutex);
+
+	kref_put(&nfc_dev->kref, nfc_dev_release_kref);
 	return 0;
 }
 
@@ -701,9 +742,11 @@ static bool validate_download_gpio(struct nfc_dev *nfc_dev, enum chip_types chip
 		status = gpio_is_valid(nfc_gpio->dwl_req);
 	} else if (chip_type == CHIP_SN220) {
 		/* gpio should not be configured for SN220 */
-		set_valid_gpio(nfc_gpio->dwl_req, 0);
-		gpio_free(nfc_gpio->dwl_req);
-		nfc_gpio->dwl_req = -EINVAL;
+		if (gpio_is_valid(nfc_gpio->dwl_req)) {
+			set_valid_gpio(nfc_gpio->dwl_req, 0);
+			gpio_free(nfc_gpio->dwl_req);
+			nfc_gpio->dwl_req = -EINVAL;
+		}
 		status = true;
 	}
 	return status;
