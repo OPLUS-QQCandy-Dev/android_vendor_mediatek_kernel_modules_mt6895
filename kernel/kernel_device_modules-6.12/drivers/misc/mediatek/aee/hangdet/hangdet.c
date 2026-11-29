@@ -147,9 +147,13 @@ static unsigned int aee_dump_timer_c;
 static unsigned int cpus_skip_bit;
 static uint32_t apwdt_en;
 static bool is_s2idle_status;
+static int g_cpuhp_online_state = -1;
+static int g_cpuhp_offline_state = -1;
+static bool g_pm_nb_registered;
 
 #if IS_ENABLED(CONFIG_ARM64)
 struct clock_event_device *bc_mtk_clkevt;
+static bool g_kp_clkevt_registered;
 
 static int clockevents_exchange_device_pre(struct kprobe *p, struct pt_regs *regs);
 
@@ -433,7 +437,7 @@ static int start_kicker_thread_with_default_setting(void)
 
 void wk_start_kick_cpu(int cpu)
 {
-	if (IS_ERR(wk_tsk[cpu])) {
+	if (IS_ERR_OR_NULL(wk_tsk[cpu])) {
 		pr_debug("[wdk] wk_task[%d] is NULL\n", cpu);
 	} else {
 		kthread_bind(wk_tsk[cpu], cpu);
@@ -1437,11 +1441,15 @@ static void wdk_work_callback(struct work_struct *work)
 		"watchdog:wdkctrl:online", wk_cpu_callback_online, NULL);
 	if (res < 0)
 		pr_info("[wdk]setup CPUHP_AP_ONLINE_DYN fail %d\n", res);
+	else
+		g_cpuhp_online_state = res;
 
 	res = cpuhp_setup_state_nocalls(CPUHP_BP_PREPARE_DYN,
 		"watchdog:wdkctrl:offline", NULL, wk_cpu_callback_offline);
 	if (res < 0)
 		pr_info("[wdk]setup CPUHP_BP_PREPARE_DYN fail %d\n", res);
+	else
+		g_cpuhp_offline_state = res;
 
 	for (i = 0; i < CPU_NR; i++) {
 		if (cpu_online(i)) {
@@ -1533,7 +1541,12 @@ static void wdt_mark_stage(unsigned int stage)
 
 static void reboot_set_flag(bool op)
 {
-	unsigned int reg = ioread32(toprgu_base + WDT_NONRST_REG2);
+	unsigned int reg;
+
+	if (!toprgu_base)
+		return;
+
+	reg = ioread32(toprgu_base + WDT_NONRST_REG2);
 
 	pr_info("reboot set flag, old value 0x%x, %d.\n", reg, op);
 	reg = ((reg & ~(REBOOT_FLAG_MASK << REBOOT_FLAG_OFS))
@@ -1615,7 +1628,9 @@ static int clockevents_exchange_device_pre(struct kprobe *p, struct pt_regs *reg
 }
 
 #if IS_ENABLED(CONFIG_MTK_IRQ_MONITOR_DEBUG) && IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
-static int arch_timer_irq, arch_timer_phys_irq;
+static int arch_timer_irq = -EINVAL, arch_timer_phys_irq = -EINVAL;
+static bool g_kp_usleep_registered;
+static bool g_kp_hrtimer_registered;
 
 static int arch_timer_burst_irq_callback(unsigned int irq, enum irq_mon_aee_type type)
 {
@@ -1799,8 +1814,9 @@ static int __init hangdet_init(void)
 #endif
 	struct device_node *np_toprgu, *np_systimer, *s2idle_node;
 	s2idle_node = of_find_node_by_name(NULL, "s2idle");
-	if(s2idle_node) {
+	if (s2idle_node) {
 		is_s2idle_status = 1;
+		of_node_put(s2idle_node);
 	}
 
 #if IS_ENABLED(CONFIG_MTK_HANG_DETECT_DB)
@@ -1841,6 +1857,7 @@ static int __init hangdet_init(void)
 		pr_info("apwdt %s\n", apwdt_en ? "enabled" : "disabled");
 		wdt_mark_stage(WDT_STAGE_KERNEL);
 	}
+	of_node_put(np_toprgu);
 
 	for_each_matching_node(np_systimer, systimer_of_match) {
 		pr_info("%s: compatible node found: %s\n",
@@ -1859,6 +1876,7 @@ static int __init hangdet_init(void)
 	else
 		systimer_irq = systirq;
 #endif
+	of_node_put(np_systimer);
 	init_wk_check_bit();
 
 #if IS_ENABLED(CONFIG_SMP)
@@ -1868,16 +1886,19 @@ static int __init hangdet_init(void)
 	}
 #endif
 
-	wdk_workqueue = create_singlethread_workqueue("mt-wdk");
 	INIT_WORK(&wdk_work, wdk_work_callback);
-
-	res = queue_work(wdk_workqueue, &wdk_work);
-
-	if (!res)
-		pr_info("[wdk]wdk_work start return:%d!\n", res);
+	wdk_workqueue = create_singlethread_workqueue("mt-wdk");
+	if (wdk_workqueue) {
+		res = queue_work(wdk_workqueue, &wdk_work);
+		if (!res)
+			pr_info("[wdk]wdk_work start return:%d!\n", res);
+	} else {
+		pr_err("[wdk]create mt-wdk workqueue failed\n");
+	}
 
 	wdt_pm_nb.notifier_call = wdt_pm_notify;
-	register_pm_notifier(&wdt_pm_nb);
+	if (register_pm_notifier(&wdt_pm_nb) == 0)
+		g_pm_nb_registered = true;
 
 	if (systimer_base) {
 		uint64_t cnt;
@@ -1900,11 +1921,13 @@ static int __init hangdet_init(void)
 #if IS_ENABLED(CONFIG_ARM64)
 
 	res = register_kprobe(&kp_clockevents_exchange_device);
-	if (res < 0)
+	if (res < 0) {
 		pr_info("kp_clockevents_exchange_device kprobe failed %d\n", res);
-	else
+	} else {
+		g_kp_clkevt_registered = true;
 		pr_info("Planted kprobe at %llx for clockevents_exchange_device\n",
 			(unsigned long long) kp_clockevents_exchange_device.addr);
+	}
 
 #if IS_ENABLED(CONFIG_MTK_IRQ_MONITOR_DEBUG) && IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 	static const struct of_device_id arch_timer_of_match[] = {
@@ -1922,7 +1945,7 @@ static int __init hangdet_init(void)
 
 	if (np_arch_timer) {
 		arch_timer_irq = of_irq_get(np_arch_timer, ARCH_TIMER_VIRT_PPI);
-		if (arch_timer_irq < 0) {
+		if (arch_timer_irq <= 0) {
 			pr_info("Failed to get arch_timer VIRT IRQ number\n");
 		} else {
 			pr_info("arch_timer VIRT IRQ number: %d\n", arch_timer_irq);
@@ -1930,29 +1953,34 @@ static int __init hangdet_init(void)
 		}
 
 		arch_timer_phys_irq = of_irq_get(np_arch_timer, ARCH_TIMER_PHYS_NONSECURE_PPI);
-		if (arch_timer_phys_irq < 0) {
+		if (arch_timer_phys_irq <= 0) {
 			pr_info("Failed to get arch_timer PHYS_NONSECURE IRQ number\n");
 		} else {
 			pr_info("arch_timer PHYS_NONSECURE IRQ number: %d\n", arch_timer_phys_irq);
 			irq_mon_aee_callback_register(arch_timer_phys_irq, arch_timer_burst_irq_callback);
 		}
+		of_node_put(np_arch_timer);
 	} else {
 		pr_info("No arch_timer compatible node found\n");
 	}
 
 	res = register_kprobe(&kp_usleep_range_state);
-	if (res < 0)
+	if (res < 0) {
 		pr_info("usleep_range_state kprobe failed %d\n", res);
-	else
+	} else {
+		g_kp_usleep_registered = true;
 		pr_info("Planted kprobe at %p for usleep_range_state\n",
 			kp_usleep_range_state.addr);
+	}
 
 	res = register_kprobe(&kp_hrtimer_wakeup_entry);
-	if (res < 0)
+	if (res < 0) {
 		pr_info("hrtimer_wakeup_entry kprobe failed %d\n", res);
-	else
+	} else {
+		g_kp_hrtimer_registered = true;
 		pr_info("Planted kprobe at %p for hrtimer_wakeup_entry\n",
 			kp_hrtimer_wakeup_entry.addr);
+	}
 
 	register_symbol_probe("update_process_times");
 	register_symbol_probe("sched_tick");
@@ -1977,32 +2005,87 @@ static void __exit hangdet_exit(void)
 {
 	int i = 0;
 
+	if (wdk_workqueue) {
+		cancel_work_sync(&wdk_work);
+		destroy_workqueue(wdk_workqueue);
+		wdk_workqueue = NULL;
+	}
+
+	if (g_cpuhp_online_state >= 0) {
+		cpuhp_remove_state_nocalls(g_cpuhp_online_state);
+		g_cpuhp_online_state = -1;
+	}
+	if (g_cpuhp_offline_state >= 0) {
+		cpuhp_remove_state_nocalls(g_cpuhp_offline_state);
+		g_cpuhp_offline_state = -1;
+	}
+	g_kicker_init = 0;
+
+	for (i = 0; i < CPU_NR; i++) {
+		if (!IS_ERR_OR_NULL(wk_tsk[i])) {
+			kthread_stop(wk_tsk[i]);
+			wk_tsk[i] = NULL;
+		} else {
+			pr_debug("[wdk] wk_task[%d] is NULL\n", i);
+		}
+	}
+
 #if IS_ENABLED(CONFIG_ARM64)
-	unregister_kprobe(&kp_clockevents_exchange_device);
+	if (g_kp_clkevt_registered) {
+		unregister_kprobe(&kp_clockevents_exchange_device);
+		g_kp_clkevt_registered = false;
+	}
 #if IS_ENABLED(CONFIG_MTK_IRQ_MONITOR_DEBUG) && IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
-	irq_mon_aee_callback_unregister(arch_timer_irq);
-	irq_mon_aee_callback_unregister(arch_timer_phys_irq);
-	unregister_kprobe(&kp_usleep_range_state);
-        unregister_kprobe(&kp_hrtimer_wakeup_entry);
+	if (arch_timer_irq > 0) {
+		irq_mon_aee_callback_unregister(arch_timer_irq);
+		arch_timer_irq = -EINVAL;
+	}
+	if (arch_timer_phys_irq > 0) {
+		irq_mon_aee_callback_unregister(arch_timer_phys_irq);
+		arch_timer_phys_irq = -EINVAL;
+	}
+	if (g_kp_usleep_registered) {
+		unregister_kprobe(&kp_usleep_range_state);
+		g_kp_usleep_registered = false;
+	}
+	if (g_kp_hrtimer_registered) {
+		unregister_kprobe(&kp_hrtimer_wakeup_entry);
+		g_kp_hrtimer_registered = false;
+	}
 	hrtimer_tp_unregister();
 	for (i = 0; i < num_probes; i++) {
 		unregister_kretprobe(registered_probes[i]);
 		kfree(registered_probes[i]);
+		registered_probes[i] = NULL;
 	}
+	num_probes = 0;
 #endif
 #endif
-	unregister_pm_notifier(&wdt_pm_nb);
-
-	for (i = 0; i < CPU_NR; i++) {
-		if (IS_ERR(wk_tsk[i]))
-			pr_debug("[wdk] wk_task[%d] is NULL\n", i);
-		else
-			kthread_stop(wk_tsk[i]);
+	if (g_pm_nb_registered) {
+		unregister_pm_notifier(&wdt_pm_nb);
+		g_pm_nb_registered = false;
 	}
 
+	timer_shutdown_sync(&aee_dump_timer);
 	aee_reboot_hook_exit();
-	kfree(hwt_irq_info);
 	timer_list_debug_exit();
+
+#if IS_ENABLED(CONFIG_MTK_TICK_BROADCAST_DEBUG)
+	if (systimer_irq) {
+		irq_dispose_mapping(systimer_irq);
+		systimer_irq = 0;
+	}
+#endif
+	if (toprgu_base) {
+		iounmap(toprgu_base);
+		toprgu_base = NULL;
+	}
+	if (systimer_base) {
+		iounmap(systimer_base);
+		systimer_base = NULL;
+	}
+	kfree(hwt_irq_info);
+	hwt_irq_info = NULL;
 }
 
 module_init(hangdet_init);
