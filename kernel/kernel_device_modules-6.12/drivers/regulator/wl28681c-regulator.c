@@ -135,11 +135,11 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c)
     struct multi_reg_platform_data *pdata;
     struct regulator_config config = { };
     struct regulator_dev *rdev;
-    int i, ret, index=0;
+    int i, ret, index = 0, last_err = -ENODEV;
     unsigned int data;
+    unsigned short orig_addr = i2c->addr;
     struct pinctrl *pinctrl;
     struct pinctrl_state *reset_output_high;
-    int access_time = 3;
     struct regulator_desc *multi_reg_regulators = NULL;
     if (i2c->dev.of_node) {
         pdata = devm_kzalloc(&i2c->dev,
@@ -165,15 +165,20 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c)
     pinctrl = devm_pinctrl_get(&i2c->dev);
     if (IS_ERR(pinctrl)) {
         ret = PTR_ERR(pinctrl);
-        dev_err(&i2c->dev, "Cannot find pinctrl!\n");
-        //return ret;
+        if (ret == -EPROBE_DEFER)
+            return ret;
+        dev_err(&i2c->dev, "Cannot find pinctrl: %d\n", ret);
     } else {
         reset_output_high = pinctrl_lookup_state(pinctrl, "reset_high");
         if (IS_ERR(reset_output_high)) {
             ret = PTR_ERR(reset_output_high);
-            dev_err(&i2c->dev, "Cannot find pinctrl reset_output_high!\n");
+            dev_err(&i2c->dev, "Cannot find pinctrl reset_output_high: %d\n", ret);
         } else {
-            pinctrl_select_state(pinctrl, reset_output_high);
+            ret = pinctrl_select_state(pinctrl, reset_output_high);
+            if (ret < 0) {
+                dev_err(&i2c->dev, "Failed to select reset_high pinctrl: %d\n", ret);
+                return ret;
+            }
         }
     }
 
@@ -185,15 +190,21 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c)
         return ret;
     }
 
-    while(dev_info[index].mult_reg_slave_id != 0xFF){
+    while (dev_info[index].mult_reg_slave_id != 0xFF) {
+        int retry;
+
         dev_info(&i2c->dev, "Wenqingfeng get product id of regulator(slaveId:0x%x)\n", dev_info[index].mult_reg_slave_id);
         i2c->addr = dev_info[index].mult_reg_slave_id;
-        ret = regmap_read(pdata->regmap, dev_info[index].product_id_reg, &data);
-        while(ret<0 && --access_time) {
-            mdelay(2);
+        ret = -EIO;
+        for (retry = 0; retry < 3; retry++) {
+            if (retry > 0)
+                mdelay(2);
             ret = regmap_read(pdata->regmap, dev_info[index].product_id_reg, &data);
+            if (ret == 0)
+                break;
         }
         if (ret < 0) {
+            last_err = ret;
             dev_err(&i2c->dev, "Failed to read PRODUCT_ID: %d\n", ret);
             index += 1;
             continue;
@@ -201,11 +212,13 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c)
         if (data == dev_info[index].product_id) {
             break;
         }
+        last_err = -ENODEV;
         index += 1;
     }
-    if(0xFF == dev_info[index].mult_reg_slave_id){
+    if (0xFF == dev_info[index].mult_reg_slave_id) {
+        i2c->addr = orig_addr;
         dev_err(&i2c->dev, "No valid regulator IC.\n");
-        return -ENODEV;
+        return last_err < 0 ? last_err : -ENODEV;
     }
     dev_info(&i2c->dev, "Wenqingfeng find the regulator ic, slaveId:0x%x.\n", dev_info[index].mult_reg_slave_id);
 
@@ -221,6 +234,7 @@ static int multi_reg_i2c_probe(struct i2c_client *i2c)
                            &config);
         if (IS_ERR(rdev)) {
             ret = PTR_ERR(rdev);
+            i2c->addr = orig_addr;
             dev_err(&i2c->dev, "Failed to register %s: %d\n",
                 multi_reg_regulators[i].name, ret);
             return ret;
