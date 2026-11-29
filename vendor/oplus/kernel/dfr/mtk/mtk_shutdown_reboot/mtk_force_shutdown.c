@@ -33,6 +33,7 @@
 extern void (*pm_power_off)(void);
 
 static int mtk_pmic_custommade_enable = 1;
+static struct proc_dir_entry *mtk_pmic_proc_entry;
 
 static void psci_sys_reset(void)
 {
@@ -46,19 +47,24 @@ static ssize_t mtk_pmic_custommade_write(struct file *file, const char __user *b
 	char buffer[4] = {0};
 	unsigned int value = 0;
 
+	if (size == 0)
+		return 0;
+
 	if (size > 2) {
 		pr_err("size error\n");
-		return size;
+		return -EINVAL;
 	}
 
 	if (copy_from_user(buffer, buf, size)) {
 		pr_err("%s: read proc input error.\n", __func__);
-		return size;
+		return -EFAULT;
 	}
 
 	if (size != 0) {
 		pr_info("[%s] buffer is %s, size is %d\n", __func__, buffer, (int)size);
-		ret = kstrtou32(buffer, 16, (unsigned int *)&value);
+		ret = kstrtou32(buffer, 16, &value);
+		if (ret < 0)
+			return ret;
 
 		if (mtk_pmic_custommade_enable == 0 && value != 1) {
 			pr_err("mtk_pmic_custommade closed\n");
@@ -130,19 +136,23 @@ static const struct proc_ops mtk_pmic_custommade_fops = {
 
 static int __init mtk_pmic_custommade_init(void)
 {
-	struct proc_dir_entry *p_entry;
-
-	p_entry = proc_create_data("mtk_pmic_shutdown", S_IRUGO, NULL, &mtk_pmic_custommade_fops, NULL);
-	if (!p_entry)
-		goto error_init;
+	mtk_pmic_proc_entry = proc_create_data("mtk_pmic_shutdown", S_IRUGO, NULL, &mtk_pmic_custommade_fops, NULL);
+	if (!mtk_pmic_proc_entry)
+		return -ENOMEM;
 
 	return 0;
+}
 
-error_init:
-	return -ENOENT;
+static void __exit mtk_pmic_custommade_exit(void)
+{
+	if (mtk_pmic_proc_entry) {
+		proc_remove(mtk_pmic_proc_entry);
+		mtk_pmic_proc_entry = NULL;
+	}
 }
 
 late_initcall(mtk_pmic_custommade_init);
+module_exit(mtk_pmic_custommade_exit);
 
 MODULE_DESCRIPTION("mtk pmic custommade version");
 MODULE_LICENSE("GPL v2");

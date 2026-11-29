@@ -160,6 +160,8 @@ static unsigned int gjavatimeout = SHUTDOWN_DEFAULT_JAVA_TIME;
 static unsigned int gnativetimeout = SHUTDOWN_DEFAULT_NATIVE_TIME;
 static struct task_struct *shutdown_task = NULL;
 struct task_struct *shd_complete_monitor = NULL;
+static struct proc_dir_entry *shutdown_pe;
+static bool reboot_nb_registered;
 
 static struct timer_list shutdown_timer;
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
@@ -192,6 +194,8 @@ unsigned long long shutdown_kernel_start_time = 0;
 
 static int shutdown_kthread(void *data)
 {
+	if (kthread_should_stop())
+		return 0;
 	kernel_power_off();
 	return 0;
 }
@@ -506,7 +510,11 @@ static int store_current_shutdown_record(struct notifier_block *nb, unsigned lon
 	bdev = get_reserve_partition_bdev();
 #endif
 	if (!bdev) {
-		pr_err("get_reserve_partition_bdev fail, err=%ld\n", PTR_ERR(bdev));
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+		if (bdev_file)
+			fput(bdev_file);
+#endif
+		pr_err("get_reserve_partition_bdev fail\n");
 
 		return NOTIFY_DONE;
 	}
@@ -730,6 +738,8 @@ static ssize_t shutdown_detect_trigger(struct file *filp, const char *ubuf,
 					    "shutdown_detect_thread");
 			if (IS_ERR(shd_complete_monitor)) {
 				ret = PTR_ERR(shd_complete_monitor);
+				shd_complete_monitor = NULL;
+				shutdown_detect_started = false;
 				pr_err("shutdown_detect: cannot start thread: %d\n",
 				       ret);
 			}
@@ -771,6 +781,12 @@ static ssize_t shutdown_detect_trigger(struct file *filp, const char *ubuf,
 			shd_complete_monitor =
 				kthread_run(shutdown_detect_func, NULL,
 					    "shutdown_detect_thread");
+			if (IS_ERR(shd_complete_monitor)) {
+				pr_err("shutdown_detect: cannot start thread: %ld\n",
+				       PTR_ERR(shd_complete_monitor));
+				shd_complete_monitor = NULL;
+				shutdown_detect_started = false;
+			}
 		}
 		shutdown_phase = val;
 		g_shutdown_flag = 1;
@@ -981,15 +997,17 @@ static void task_comm_to_struct(const char *pcomm,
 				struct task_struct **t_result)
 {
 	struct task_struct *g, *t;
+
+	*t_result = NULL;
 	rcu_read_lock();
 	for_each_process_thread(g, t) {
 		if (!strcmp(t->comm, pcomm)) {
+			get_task_struct(t);
 			*t_result = t;
 			rcu_read_unlock();
 			return;
 		}
 	}
-	t_result = NULL;
 	rcu_read_unlock();
 }
 
@@ -1009,6 +1027,7 @@ void shutdown_dump_android_log(void)
 #else
 		send_sig(SIG_SHUTDOWN, sd_init, 0);
 #endif
+		put_task_struct(sd_init);
 		pr_err("after send shutdown_dump_android_log signal %d",
 		       SIG_SHUTDOWN);
 		/* wait to collect shutdown log finished */
@@ -1049,6 +1068,7 @@ static void shutdown_dump_ubt(void)
 		rcu_read_lock();
 		for_each_process(p) {
 			if (!strncmp(p->comm, shutdown_key_processes[idx], TASK_COMM_LEN)) {
+				get_task_struct(p);
 				target_task = p;
 				break;
 			}
@@ -1057,6 +1077,7 @@ static void shutdown_dump_ubt(void)
 		if (target_task) {
 			/* user space backtrace */
 			dump_userspace_bt(target_task);
+			put_task_struct(target_task);
 		}
 		target_task = NULL;
 		idx++;
@@ -1090,8 +1111,16 @@ static void shutdown_timeout_flag_write(int timeout)
 
 static int shutdown_detect_func(void *dummy)
 {
-	/* schedule_timeout_uninterruptible(gtotaltimeout * HZ); */
-	msleep(gtotaltimeout * 1000);
+	unsigned int waited_ms = 0;
+
+	while (waited_ms < gtotaltimeout * 1000) {
+		if (kthread_should_stop())
+			return 0;
+		msleep(200);
+		waited_ms += 200;
+	}
+	if (kthread_should_stop())
+		return 0;
 
 	pr_err("shutdown_detect:%s call sysrq show block and cpu thread. BUG\n",
 	       __func__);
@@ -1130,6 +1159,7 @@ static int shutdown_detect_func(void *dummy)
 	} else {
 		pr_err("shutdown_detect_error, keep origin follow in !release build, but you can still get log in oplusreserve3\n");
 	}
+	WRITE_ONCE(shd_complete_monitor, NULL);
 	return 0;
 }
 
@@ -1152,11 +1182,6 @@ static int __init init_shutdown_detect_ctrl(void)
 #endif
 
 	pr_err("shutdown_detect:register shutdown_detect interface\n");
-	pe = proc_create("shutdown_detect", 0664, NULL, &shutdown_detect_fops);
-	if (!pe) {
-		pr_err("shutdown_detect:Failed to register shutdown_detect interface\n");
-		return -ENOMEM;
-	}
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
 	wake_lock_init(&shutdown_wakelock, WAKE_LOCK_SUSPEND, "shutdown_wakelock");
 #elif (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 102) && LINUX_VERSION_CODE > KERNEL_VERSION(4, 14, 999))
@@ -1164,6 +1189,9 @@ static int __init init_shutdown_detect_ctrl(void)
 #else
 	shutdown_ws = wakeup_source_register(NULL, "shutdown_wakelock");
 #endif
+	if (!shutdown_ws)
+		return -ENOMEM;
+
 	/* init shutdown timer */
 	timer_setup(&shutdown_timer, shutdown_timer_func,
   		TIMER_DEFERRABLE);
@@ -1172,7 +1200,24 @@ static int __init init_shutdown_detect_ctrl(void)
 #endif /* CONFIG_OPLUS_BSP_DFR_USERSPACE_BACKTRACE */
 
 	/* For recording the current shutdown record */
-	register_reboot_notifier(&reboot_nb);
+	ret = register_reboot_notifier(&reboot_nb);
+	if (ret) {
+		wakeup_source_unregister(shutdown_ws);
+		shutdown_ws = NULL;
+		return ret;
+	}
+	reboot_nb_registered = true;
+
+	pe = proc_create("shutdown_detect", 0664, NULL, &shutdown_detect_fops);
+	if (!pe) {
+		pr_err("shutdown_detect:Failed to register shutdown_detect interface\n");
+		unregister_reboot_notifier(&reboot_nb);
+		reboot_nb_registered = false;
+		wakeup_source_unregister(shutdown_ws);
+		shutdown_ws = NULL;
+		return -ENOMEM;
+	}
+	shutdown_pe = pe;
 
 	/* Get the last shutdown record from oplusreserve1 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
@@ -1184,7 +1229,11 @@ static int __init init_shutdown_detect_ctrl(void)
 	bdev = get_reserve_partition_bdev();
 #endif
 	if (!bdev) {
-		pr_err("get_reserve_partition_bdev fail, err=%ld\n", PTR_ERR(bdev));
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+		if (bdev_file)
+			fput(bdev_file);
+#endif
+		pr_err("get_reserve_partition_bdev fail\n");
 	} else {
 		ret = restore_last_shutdown_record(bdev);
 		if (ret) {
@@ -1205,7 +1254,41 @@ static int __init init_shutdown_detect_ctrl(void)
 	return 0;
 }
 
+static void __exit exit_shutdown_detect_ctrl(void)
+{
+	struct task_struct *mon_tsk;
+
+	WRITE_ONCE(shutdown_detect_enable, false);
+	if (shutdown_pe) {
+		proc_remove(shutdown_pe);
+		shutdown_pe = NULL;
+	}
+	if (reboot_nb_registered) {
+		unregister_reboot_notifier(&reboot_nb);
+		reboot_nb_registered = false;
+	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	timer_shutdown_sync(&shutdown_timer);
+#else
+	del_timer_sync(&shutdown_timer);
+#endif
+	mon_tsk = READ_ONCE(shd_complete_monitor);
+	if (mon_tsk && !IS_ERR(mon_tsk)) {
+		kthread_stop(mon_tsk);
+		WRITE_ONCE(shd_complete_monitor, NULL);
+	}
+	if (shutdown_task && !IS_ERR(shutdown_task)) {
+		kthread_stop(shutdown_task);
+		shutdown_task = NULL;
+	}
+	if (shutdown_ws) {
+		wakeup_source_unregister(shutdown_ws);
+		shutdown_ws = NULL;
+	}
+}
+
 device_initcall(init_shutdown_detect_ctrl);
+module_exit(exit_shutdown_detect_ctrl);
 
 #if IS_MODULE(CONFIG_OPLUS_FEATURE_SHUTDOWN_DETECT)
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
