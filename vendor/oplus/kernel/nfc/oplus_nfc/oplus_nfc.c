@@ -165,11 +165,12 @@ static int single_nfc_probe(struct platform_device *pdev)
 
 	if (readRet != 0)
 	{
-		snprintf(current_chipset, sizeof(current_chipset) , "NULL");
+		snprintf(current_chipset, sizeof(current_chipset), "NULL");
+		support_nfc = false;
 	} else
 	{
 		pr_err("%s, get chipset_node content = %s", __func__, chipset_node);
-		strncpy(current_chipset, chipset_node, sizeof(current_chipset) - 1);
+		strscpy(current_chipset, chipset_node, sizeof(current_chipset));
 		support_nfc = true;
 	}
 
@@ -187,20 +188,25 @@ static int single_nfc_probe(struct platform_device *pdev)
 		goto error_init;
 	}
 
-        if (of_property_read_string(dev->of_node, "manifest", &chipset_manifest)) {
-                pr_err("read manifest node fail");
-        } else {
-	        pr_err("%s, get chipset_node content = %s", __func__, chipset_manifest);
-                pr_err("read manifest node success");
-                proc_symlink("manifest", nfc_info , chipset_manifest);
-        }
+	if (of_property_read_string(dev->of_node, "manifest", &chipset_manifest)) {
+		pr_err("read manifest node fail");
+	} else {
+		pr_err("%s, get chipset_node content = %s", __func__, chipset_manifest);
+		pr_err("read manifest node success");
+		if (!proc_symlink("manifest", nfc_info, chipset_manifest)) {
+			pr_err("%s, create manifest symlink fail", __func__);
+			goto error_init;
+		}
+	}
 
 	return 0;
 
 error_init:
 	pr_err("%s error_init", __func__);
-	remove_proc_entry("oplus_nfc", NULL);
-	return -ENOENT;
+	support_nfc = false;
+	current_chipset[0] = '\0';
+	remove_proc_subtree("oplus_nfc", NULL);
+	return -ENOMEM;
 }
 
 static int read_id_properties(struct device_node *np, u32 id_count, struct id_entry *id_entries)
@@ -247,6 +253,9 @@ static int get_gpio_value(struct device_node *np, int *gpio_value)
 {
     int gpio_num = of_get_named_gpio(np, "id-gpio", 0);
 
+    if (gpio_num == -EPROBE_DEFER)
+        return -EPROBE_DEFER;
+
     if (!gpio_is_valid(gpio_num)) {
         pr_err("%s, id-gpio is not valid\n", __func__);
         return -EINVAL;
@@ -260,7 +269,7 @@ static int get_gpio_value(struct device_node *np, int *gpio_value)
 static int create_chipset_file_and_symlinks(struct id_entry entry)
 {
     struct proc_dir_entry *p_entry;
-    static struct proc_dir_entry *nfc_info = NULL;
+    struct proc_dir_entry *nfc_info = NULL;
 
     pr_info("%s, entry.chipset:%s entry.manifest_path:%s entry.feature_path:%s", __func__,
         entry.chipset, entry.manifest_path, entry.feature_path);
@@ -270,33 +279,42 @@ static int create_chipset_file_and_symlinks(struct id_entry entry)
     if (!nfc_info)
     {
         pr_err("%s, make oplus_nfc dir fail", __func__);
-        remove_proc_entry("oplus_nfc", NULL);
-        return -ENOENT;
+        return -ENOMEM;
     }
 
     if (strcmp("none", entry.chipset) != 0)
     {
         //nfc chip exist
         support_nfc = true;
-        strncpy(current_chipset, entry.chipset, sizeof(current_chipset) - 1);
+        strscpy(current_chipset, entry.chipset, sizeof(current_chipset));
         p_entry = proc_create_data("chipset", S_IRUGO, nfc_info, &nfc_info_fops, (uint32_t *)(NFC_CHIPSET_VERSION));
 
         if (!p_entry)
         {
             pr_err("%s, make chipset node fail", __func__);
-            remove_proc_entry("oplus_nfc", NULL);
-            return -ENOENT;
+            goto err_cleanup;
         }
     }
     else
     {
+        support_nfc = false;
+        current_chipset[0] = '\0';
         pr_info("%s, there is no nfc chip", __func__);
     }
 
-    proc_symlink("manifest", nfc_info , entry.manifest_path);
-    proc_symlink("feature", nfc_info , entry.feature_path);
+    if (!proc_symlink("manifest", nfc_info, entry.manifest_path) ||
+        !proc_symlink("feature", nfc_info, entry.feature_path)) {
+        pr_err("%s, create manifest/feature symlink fail", __func__);
+        goto err_cleanup;
+    }
     pr_info("%s, create_chipset_file_and_symlinks success", __func__);
     return 0;
+
+err_cleanup:
+    support_nfc = false;
+    current_chipset[0] = '\0';
+    remove_proc_subtree("oplus_nfc", NULL);
+    return -ENOMEM;
 }
 
 
@@ -327,7 +345,10 @@ static int mixed_nfc_probe(struct platform_device *pdev)
       return -ENOENT;
     }
 
-    id_entries = (struct id_entry *)kzalloc(sizeof(struct id_entry) * id_count, GFP_DMA | GFP_KERNEL);
+    if (id_count == 0)
+        return -EINVAL;
+
+    id_entries = kcalloc(id_count, sizeof(struct id_entry), GFP_KERNEL);
     if(NULL == id_entries)
     {
       pr_err("%s error:can not kzalloc memory for id_entry", __func__);
@@ -419,9 +440,11 @@ static int oplus_nfc_probe(struct platform_device *pdev)
 static void oplus_nfc_remove(struct platform_device *pdev)
 #else
 static int oplus_nfc_remove(struct platform_device *pdev)
-#endif 
+#endif
 {
-	remove_proc_entry("oplus_nfc", NULL);
+	support_nfc = false;
+	current_chipset[0] = '\0';
+	remove_proc_subtree("oplus_nfc", NULL);
 	#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
 	return 0;
 	#endif
