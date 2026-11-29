@@ -48,13 +48,15 @@ struct tracepoints_table {
  */
 static void mtk_pidmap_update(struct task_struct *task, const char *task_comm)
 {
-	char *name;
-	int len;
+	char *map, *name;
+	int len, max_pid;
 	pid_t pid;
 
 	pid = task->pid;
+	max_pid = READ_ONCE(mtk_pidmap_max_pid);
+	map = READ_ONCE(mtk_pidmap);
 
-	if (unlikely((pid < 1) || (pid > mtk_pidmap_max_pid)))
+	if (unlikely(!map || (pid < 1) || (pid > max_pid)))
 		return;
 
 	/*
@@ -63,7 +65,7 @@ static void mtk_pidmap_update(struct task_struct *task, const char *task_comm)
 	 * this could be lockless because the specific offset
 	 * will be updated by its task only.
 	 */
-	name = mtk_pidmap + ((pid - 1) * PIDMAP_ENTRY_SIZE);
+	name = map + ((pid - 1) * PIDMAP_ENTRY_SIZE);
 
 	/* copy task name */
 	strncpy(name, task_comm, PIDMAP_TASKNAME_SIZE);
@@ -121,22 +123,40 @@ static void lookup_tracepoints(struct tracepoint *tp, void *ignore)
 static void mtk_pidmap_deinit(void)
 {
 	int i;
+	bool had_registered = false;
+
+	WRITE_ONCE(mtk_pidmap_max_pid, 0);
 
 	FOR_EACH_INTEREST(i) {
 		if (interests[i].init) {
 			tracepoint_probe_unregister(interests[i].tp,
 						    interests[i].func, NULL);
+			interests[i].init = false;
+			had_registered = true;
 		}
+		interests[i].tp = NULL;
 	}
+
+	if (had_registered)
+		tracepoint_synchronize_unregister();
 }
 
 static int mtk_pidmap_init_map(void)
 {
-	int i;
+	int i, ret;
+	char *buf;
 
-	mtk_pidmap = kzalloc(PIDMAP_AEE_BUF_SIZE, GFP_KERNEL);
-	if (!mtk_pidmap)
+	buf = kzalloc(PIDMAP_AEE_BUF_SIZE, GFP_KERNEL);
+	if (!buf)
 		return -ENOMEM;
+
+	WRITE_ONCE(mtk_pidmap, buf);
+	/*
+	 * Set max_pid before registering probes so early probe callbacks
+	 * observe a valid table and bound.
+	 */
+	WRITE_ONCE(mtk_pidmap_max_pid,
+		   PIDMAP_AEE_BUF_SIZE / PIDMAP_ENTRY_SIZE);
 
 	/* Install the tracepoints */
 	for_each_kernel_tracepoint(lookup_tracepoints, NULL);
@@ -144,24 +164,27 @@ static int mtk_pidmap_init_map(void)
 	FOR_EACH_INTEREST(i) {
 		if (interests[i].tp == NULL) {
 			pr_info("Error: %s not found\n", interests[i].name);
-			/* Unload previously loaded */
-			mtk_pidmap_deinit();
-			return -EINVAL;
+			ret = -EINVAL;
+			goto err_deinit;
 		}
 
-		tracepoint_probe_register(interests[i].tp, interests[i].func,
-					  NULL);
+		ret = tracepoint_probe_register(interests[i].tp,
+						interests[i].func, NULL);
+		if (ret) {
+			pr_info("Error: register %s failed: %d\n",
+				interests[i].name, ret);
+			goto err_deinit;
+		}
 		interests[i].init = true;
 	}
 
-	/*
-	 * now pidmap is designed for keeping
-	 * maximum 32768 pids in 512 KB buffer.
-	 */
-	mtk_pidmap_max_pid =
-		PIDMAP_AEE_BUF_SIZE / PIDMAP_ENTRY_SIZE;
-
 	return 0;
+
+err_deinit:
+	mtk_pidmap_deinit();
+	WRITE_ONCE(mtk_pidmap, NULL);
+	kfree(buf);
+	return ret;
 }
 
 static void mtk_pidmap_seq_dump_readable(char **buff, unsigned long *size,
@@ -265,17 +288,17 @@ EXPORT_SYMBOL(get_pidmap_aee_buffer);
 static ssize_t mtk_pidmap_proc_write(struct file *file, const char *buf,
 	size_t count, loff_t *data)
 {
-	int ret;
+	size_t orig_count = count;
 
 	if (count == 0)
-		goto err;
-	else if (count > PIDMAP_PROC_CMD_BUF_SIZE)
+		return -EINVAL;
+	if (!buf)
+		return -EFAULT;
+	if (count > PIDMAP_PROC_CMD_BUF_SIZE)
 		count = PIDMAP_PROC_CMD_BUF_SIZE;
 
-	ret = copy_from_user(mtk_pidmap_proc_cmd_buf, buf, count);
-
-	if (ret < 0)
-		goto err;
+	if (copy_from_user(mtk_pidmap_proc_cmd_buf, buf, count))
+		return -EFAULT;
 
 	if (mtk_pidmap_proc_cmd_buf[0] == '0') {
 		mtk_pidmap_proc_dump_mode = PIDMAP_PROC_DUMP_RAW;
@@ -284,18 +307,15 @@ static ssize_t mtk_pidmap_proc_write(struct file *file, const char *buf,
 		mtk_pidmap_proc_dump_mode = PIDMAP_PROC_DUMP_READABLE;
 		pr_info("[pidmap] dump mode: readable\n");
 	} else if (mtk_pidmap_proc_cmd_buf[0] == '2') {
-		memset(mtk_pidmap, 0, PIDMAP_AEE_BUF_SIZE);
+		if (mtk_pidmap)
+			memset(mtk_pidmap, 0, PIDMAP_AEE_BUF_SIZE);
 		pr_info("[pidmap] reset pidmap\n");
-	} else
-		goto err;
+	} else {
+		pr_info("[pidmap] invalid arg: 0x%x\n", mtk_pidmap_proc_cmd_buf[0]);
+		return -EINVAL;
+	}
 
-	goto out;
-
-err:
-	pr_info("[pidmap] invalid arg: 0x%x\n", mtk_pidmap_proc_cmd_buf[0]);
-	return -1;
-out:
-	return count;
+	return orig_count;
 }
 
 static int mtk_pidmap_proc_open(struct inode *inode, struct file *file)
@@ -323,10 +343,11 @@ static int mtk_pidmap_proc_init(void)
 		PIDMAP_PROC_PERM, NULL,
 		&mtk_pidmap_proc_fops);
 
-	if (mtk_pidmap_proc_entry)
-		proc_set_user(mtk_pidmap_proc_entry, uid, gid);
-	else
+	if (!mtk_pidmap_proc_entry) {
 		pr_info("[pidmap] failed to create /proc/pidmap\n");
+		return -ENOMEM;
+	}
+	proc_set_user(mtk_pidmap_proc_entry, uid, gid);
 
 	return 0;
 }
@@ -340,13 +361,27 @@ static int __init mtk_pidmap_init(void)
 		return ret;
 
 	ret = mtk_pidmap_proc_init();
+	if (ret) {
+		char *buf = mtk_pidmap;
 
-	return ret;
+		mtk_pidmap_deinit();
+		WRITE_ONCE(mtk_pidmap, NULL);
+		kfree(buf);
+		return ret;
+	}
+
+	return 0;
 }
 
 static void __exit mtk_pidmap_exit(void)
 {
+	char *buf = mtk_pidmap;
+
 	proc_remove(mtk_pidmap_proc_entry);
+	mtk_pidmap_proc_entry = NULL;
+	mtk_pidmap_deinit();
+	WRITE_ONCE(mtk_pidmap, NULL);
+	kfree(buf);
 }
 
 /*
