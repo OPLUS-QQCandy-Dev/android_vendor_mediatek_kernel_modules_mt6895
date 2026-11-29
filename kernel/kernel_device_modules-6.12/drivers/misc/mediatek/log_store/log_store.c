@@ -60,6 +60,8 @@ static u32 last_boot_phase = FLAG_INVALID;
 static struct regmap *map;
 static u32 pmic_addr;
 static bool early_log_disable;
+static bool logstore_pm_registered;
+static bool logstore_reboot_registered;
 
 #if IS_ENABLED(CONFIG_MTK_LOG_STORE_BOOTPROF)
 struct log_store_partition *expdb_logstore;
@@ -613,7 +615,7 @@ EXPORT_SYMBOL_GPL(close_monitor_thread);
 
 bool get_pmic_interface(void)
 {
-	struct device_node *np;
+	struct device_node *np = NULL;
 	struct platform_device *pmic_pdev = NULL;
 	unsigned int reg_val = 0;
 	int pmic_name_size = ARRAY_SIZE(pmic_name);
@@ -631,14 +633,18 @@ bool get_pmic_interface(void)
 		return false;
 	}
 
-	pmic_pdev = of_find_device_by_node(np->child);
+	if (np->child)
+		pmic_pdev = of_find_device_by_node(np->child);
+	of_node_put(np);
 	if (!pmic_pdev) {
 		pr_err("log_store: pmic child device not found.\n");
 		return false;
 	}
 
 	/* get regmap */
-	map = dev_get_regmap(pmic_pdev->dev.parent, NULL);
+	if (pmic_pdev->dev.parent)
+		map = dev_get_regmap(pmic_pdev->dev.parent, NULL);
+	put_device(&pmic_pdev->dev);
 	if (!map) {
 		pr_err("log_store:pmic regmap not found.\n");
 		return false;
@@ -723,6 +729,9 @@ void set_boot_phase(u32 step)
 	struct log_emmc_header pEmmc;
 	int ret = 0;
 #endif
+
+	if (!sram_header)
+		return;
 
 	if (sram_header->reserve[SRAM_PMIC_BOOT_PHASE] == FLAG_ENABLE) {
 		set_pmic_boot_phase(step);
@@ -823,7 +832,10 @@ static void *remap_lowmem(phys_addr_t start, phys_addr_t size)
 
 static int pl_lk_log_show(struct seq_file *m, void *v)
 {
-	if (dram_curlog_header == NULL || pbuff == NULL) {
+	u64 total_len;
+
+	if (sram_header == NULL || sram_dram_buff == NULL ||
+	    dram_curlog_header == NULL || pbuff == NULL) {
 		seq_puts(m, "log buff is null.\n");
 		return 0;
 	}
@@ -834,12 +846,14 @@ static int pl_lk_log_show(struct seq_file *m, void *v)
 			sram_header->reserve[SRAM_HISTORY_BOOT_PHASE] ?
 			sram_header->reserve[SRAM_HISTORY_BOOT_PHASE] : last_boot_phase);
 
-	if (dram_log_store_status == BUFF_READY)
-		if (dram_curlog_header->buff_size >= (dram_curlog_header->off_pl
-		+ dram_curlog_header->sz_pl
-		+ dram_curlog_header->sz_lk))
-			seq_write(m, pbuff, dram_curlog_header->off_pl +
-				dram_curlog_header->sz_lk + dram_curlog_header->sz_pl);
+	if (dram_log_store_status == BUFF_READY) {
+		total_len = (u64)dram_curlog_header->off_pl +
+			    (u64)dram_curlog_header->sz_pl +
+			    (u64)dram_curlog_header->sz_lk;
+		if (total_len <= dram_curlog_header->buff_size &&
+		    total_len <= sram_dram_buff->buf_size)
+			seq_write(m, pbuff, (size_t)total_len);
+	}
 
 	return 0;
 }
@@ -921,7 +935,9 @@ struct logstore_tag_bootmode {
 static unsigned int get_boot_mode_from_dts(void)
 {
 	struct device_node *np_chosen = NULL;
-	struct logstore_tag_bootmode *tag = NULL;
+	const struct logstore_tag_bootmode *tag = NULL;
+	unsigned int bootmode = NORMAL_BOOT_MODE;
+	int len = 0;
 
 	np_chosen = of_find_node_by_path("/chosen");
 	if (!np_chosen) {
@@ -934,23 +950,25 @@ static unsigned int get_boot_mode_from_dts(void)
 		}
 	}
 
-	tag = (struct logstore_tag_bootmode *)
-			of_get_property(np_chosen, "atag,boot", NULL);
-	if (!tag) {
-		pr_notice("log_store: error: not find tag: 'atag,boot';\n");
+	tag = (const struct logstore_tag_bootmode *)
+			of_get_property(np_chosen, "atag,boot", &len);
+	if (!tag || len < (int)sizeof(*tag)) {
+		pr_notice("log_store: error: not find valid tag: 'atag,boot';\n");
+		of_node_put(np_chosen);
 		return NORMAL_BOOT_MODE;
 	}
 
-
+	bootmode = tag->bootmode;
 	pr_notice("log_store: bootmode: 0x%x boottype: 0x%x.\n",
 		tag->bootmode, tag->boottype);
+	of_node_put(np_chosen);
 
-	return tag->bootmode;
+	return bootmode;
 }
 
 int logstore_reset(struct notifier_block *nb, unsigned long action, void *data)
 {
-	if(data == NULL)
+	if (data == NULL || sram_header == NULL)
 		return 0;
 
 	pr_info("reboot reason: %s\n", (char *)data);
@@ -968,26 +986,95 @@ static struct notifier_block logstore_reboot_notify = {
 	.notifier_call = logstore_reset,
 };
 
+static struct notifier_block logstore_pm_nb = {
+	.notifier_call = logstore_pm_notify,
+};
+
+static void log_store_unmap_sram(void)
+{
+	if (sram_header)
+		iounmap(sram_header);
+	sram_header = NULL;
+	sram_dram_buff = NULL;
+	dram_curlog_header = NULL;
+	sram_log_store_status = BUFF_NOT_READY;
+}
+
+static void log_store_late_cleanup(void)
+{
+	/* Stop proc ingress and drain active callbacks before releasing state. */
+	if (entry) {
+		proc_remove(entry);
+		entry = NULL;
+	}
+	if (logstore_reboot_registered) {
+		unregister_reboot_notifier(&logstore_reboot_notify);
+		logstore_reboot_registered = false;
+	}
+	if (logstore_pm_registered) {
+		unregister_pm_notifier(&logstore_pm_nb);
+		logstore_pm_registered = false;
+	}
+#if IS_ENABLED(CONFIG_MTK_LOG_STORE_BOOTPROF)
+	/* BOOTPROF callback concurrency is not admitted by this candidate. */
+	close_monitor_thread();
+	if (expdb_logstore && expdb_logstore->bdev_file)
+		bdev_fput(expdb_logstore->bdev_file);
+	kfree(expdb_logstore);
+	expdb_logstore = NULL;
+#endif
+	if (pbuff) {
+		/* remap_lowmem returns the requested offset inside a vmap. */
+		vunmap((void *)((unsigned long)pbuff & PAGE_MASK));
+		pbuff = NULL;
+	}
+	map = NULL;
+	dram_log_store_status = BUFF_NOT_READY;
+}
+
 int log_store_late_init(void)
 {
-	static struct notifier_block logstore_pm_nb;
 	unsigned int boot_mode;
+	int ret;
 
-	logstore_pm_nb.notifier_call = logstore_pm_notify;
-	if (register_pm_notifier(&logstore_pm_nb))
-		pr_warn("Failed to register PM notifier for logstore\n");
-
-	if (register_reboot_notifier(&logstore_reboot_notify))
-		pr_warn("Failed to register reboot notifier for logstore\n");
-
-	if (sram_dram_buff == NULL) {
-		pr_notice("log_store: sram header DRAM buff is null.\n");
+	if (entry || pbuff || logstore_pm_registered || logstore_reboot_registered)
+		return -EBUSY;
+	if (!sram_header || !sram_dram_buff || !dram_curlog_header) {
 		dram_log_store_status = BUFF_ALLOC_ERROR;
-		return -1;
+		return -ENODEV;
+	}
+	if (!sram_dram_buff->buf_addr || !sram_dram_buff->buf_size) {
+		dram_log_store_status = BUFF_ALLOC_ERROR;
+		return -EINVAL;
+	}
+
+	pbuff = remap_lowmem(sram_dram_buff->buf_addr, sram_dram_buff->buf_size);
+	if (!pbuff) {
+		dram_log_store_status = BUFF_ERROR;
+		return -ENOMEM;
+	}
+	if (dram_curlog_header->sig != LOG_STORE_SIG) {
+		ret = -EINVAL;
+		goto err_cleanup;
+	}
+	dram_log_store_status = BUFF_READY;
+
+	ret = register_pm_notifier(&logstore_pm_nb);
+	if (ret)
+		goto err_cleanup;
+	logstore_pm_registered = true;
+	ret = register_reboot_notifier(&logstore_reboot_notify);
+	if (ret)
+		goto err_cleanup;
+	logstore_reboot_registered = true;
+
+	entry = proc_create("pl_lk", 0664, NULL, &pl_lk_file_ops);
+	if (!entry) {
+		ret = -ENOMEM;
+		goto err_cleanup;
 	}
 
 	boot_mode = get_boot_mode_from_dts();
-
 #if IS_ENABLED(CONFIG_MTK_LOG_STORE_BOOTPROF)
 	if (boot_mode == NORMAL_BOOT_MODE &&
 		(sram_header->reserve[SRAM_EXPDB_VER] & VERSION_MASK) == VERSION_FLAG &&
@@ -1002,12 +1089,15 @@ int log_store_late_init(void)
 					MAX_LOG_INDEX_NUM : (expdb_logstore->logstore_size >> 16);
 
 			write_expdb_thread = kthread_create(write_expdb_thread_fn, NULL ,"log_store_thread");
-			if (write_expdb_thread)
-				wake_up_process(write_expdb_thread);
-			else
-				pr_notice("log_store: create log_store_thread failed.\n");
+			if (IS_ERR(write_expdb_thread)) {
+				ret = PTR_ERR(write_expdb_thread);
+				write_expdb_thread = NULL;
+				goto err_cleanup;
+			}
+			wake_up_process(write_expdb_thread);
 		} else {
-			pr_info("log_store: kzalloc expdb_logstore failed, exit write_expdb_thread.\n");
+			ret = -ENOMEM;
+			goto err_cleanup;
 		}
 	}
 #endif
@@ -1016,51 +1106,11 @@ int log_store_late_init(void)
 	if (boot_mode != NORMAL_BOOT_MODE)
 #endif
 		store_log_to_emmc_enable(false);
-
-	if (!sram_dram_buff->buf_addr || !sram_dram_buff->buf_size) {
-		pr_notice("log_store: DRAM buff is null.\n");
-		dram_log_store_status = BUFF_ALLOC_ERROR;
-		return -1;
-	}
-	pr_notice("log store:sram_dram_buff addr 0x%llx, size 0x%x.\n",
-		sram_dram_buff->buf_addr, sram_dram_buff->buf_size);
-
-	pbuff = remap_lowmem(sram_dram_buff->buf_addr,
-		sram_dram_buff->buf_size);
-	pr_notice("[PHY layout]log_store_mem:0x%08llx-0x%08llx (0x%llx)\n",
-			(unsigned long long)sram_dram_buff->buf_addr,
-			(unsigned long long)sram_dram_buff->buf_addr
-			+ sram_dram_buff->buf_size - 1,
-			(unsigned long long)sram_dram_buff->buf_size);
-	if (!pbuff) {
-		pr_notice("log_store: ioremap_wc failed.\n");
-		dram_log_store_status = BUFF_ERROR;
-		return -1;
-	}
-
-/* check buff flag */
-	if (dram_curlog_header->sig != LOG_STORE_SIG) {
-		pr_notice("log store: log sig: 0x%x.\n",
-			dram_curlog_header->sig);
-		dram_log_store_status = BUFF_ERROR;
-		return 0;
-	}
-
-	dram_log_store_status = BUFF_READY;
-	pr_notice("buff %p, sig %x size %x pl %x, sz %x lk %x, sz %x p %x, l %x\n",
-		pbuff, dram_curlog_header->sig,
-		dram_curlog_header->buff_size,
-		dram_curlog_header->off_pl, dram_curlog_header->sz_pl,
-		dram_curlog_header->off_lk, dram_curlog_header->sz_lk,
-		dram_curlog_header->pl_flag, dram_curlog_header->lk_flag);
-
-	entry = proc_create("pl_lk", 0664, NULL, &pl_lk_file_ops);
-	if (!entry) {
-		pr_notice("log_store: failed to create proc entry\n");
-		return 1;
-	}
-
 	return 0;
+
+err_cleanup:
+	log_store_late_cleanup();
+	return ret;
 }
 EXPORT_SYMBOL_GPL(log_store_late_init);
 
@@ -1112,13 +1162,18 @@ EXPORT_SYMBOL_GPL(disable_early_log);
 
 int dt_get_log_store(struct mem_desc_ls *data)
 {
-	struct mem_desc_ls *sram_ls;
+	const struct mem_desc_ls *sram_ls;
 	struct device_node *np_chosen, *np_logstore;
+	int len = 0;
+
+	if (!data)
+		return 0;
 
 	np_logstore = of_find_node_by_name(NULL, "logstore");
 	if (np_logstore) {
 		of_property_read_u32(np_logstore, "pmic-register", &pmic_addr);
 		pr_notice("log_store: get address 0x%x.\n", pmic_addr);
+		of_node_put(np_logstore);
 	} else {
 		pr_err("log_store: can't get pmic address.\n");
 	}
@@ -1126,15 +1181,19 @@ int dt_get_log_store(struct mem_desc_ls *data)
 	np_chosen = of_find_node_by_path("/chosen");
 	if (!np_chosen)
 		np_chosen = of_find_node_by_path("/chosen@0");
+	if (!np_chosen)
+		return 0;
 
-	sram_ls = (struct mem_desc_ls *) of_get_property(np_chosen,
-			"log_store", NULL);
-	if (sram_ls) {
+	sram_ls = (const struct mem_desc_ls *)of_get_property(np_chosen,
+			"log_store", &len);
+	if (sram_ls && len >= (int)sizeof(*sram_ls)) {
 		pr_notice("log_store:[DT] log_store: 0x%x@0x%x\n",
 				sram_ls->addr, sram_ls->size);
 		*data = *sram_ls;
+		of_node_put(np_chosen);
 		return 1;
 	}
+	of_node_put(np_chosen);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(dt_get_log_store);
@@ -1152,46 +1211,34 @@ int log_store_sram_init(void)
 {
 #if IS_ENABLED(CONFIG_MTK_DRAM_LOG_STORE)
 	struct mem_desc_ls sram_ls = { 0 };
+	int ret = -EINVAL;
 
-	if (dt_get_log_store(&sram_ls))
-		pr_info("log_store: get ok, sram addr:0x%x, size:0x%x\n",
-				sram_ls.addr, sram_ls.size);
-	else
-		pr_info("log_store: get fail\n");
-
-	sram_header = ioremap_wc(sram_ls.addr,
-		CONFIG_MTK_DRAM_LOG_STORE_SIZE);
-	dram_curlog_header = &(sram_header->dram_curlog_header);
-#else
-	pr_notice("log_store: not Found CONFIG_MTK_DRAM_LOG_STORE!\n");
-	return -1;
-#endif
-	pr_notice("log_store: sram header address 0x%p.\n",
-		sram_header);
-	if (sram_header->sig != SRAM_HEADER_SIG) {
-		pr_notice("log_store: sram header sig 0x%x.\n",
-			sram_header->sig);
-		sram_log_store_status = BUFF_ERROR;
-		sram_header = NULL;
-		return -1;
-	}
-
-	sram_dram_buff = &(sram_header->dram_buf);
-	if (sram_dram_buff->sig != DRAM_HEADER_SIG) {
-		pr_notice("log_store: sram header DRAM sig error");
-		sram_log_store_status = BUFF_ERROR;
-		sram_dram_buff = NULL;
-		return -1;
-	}
-
-	/* store printk log buff information to DRAM */
+	if (sram_header)
+		return -EBUSY;
+	if (!dt_get_log_store(&sram_ls))
+		return -ENODEV;
+	if (!sram_ls.addr || sram_ls.size < CONFIG_MTK_DRAM_LOG_STORE_SIZE)
+		return -EINVAL;
+	sram_header = ioremap_wc(sram_ls.addr, CONFIG_MTK_DRAM_LOG_STORE_SIZE);
+	if (!sram_header)
+		return -ENOMEM;
+	if (sram_header->sig != SRAM_HEADER_SIG)
+		goto err_unmap;
+	sram_dram_buff = &sram_header->dram_buf;
+	if (sram_dram_buff->sig != DRAM_HEADER_SIG)
+		goto err_unmap;
+	dram_curlog_header = &sram_header->dram_curlog_header;
 	store_printk_buff();
-
-	pr_notice("sig 0x%x flag 0x%x add 0x%llx size 0x%x offsize 0x%x point 0x%x\n",
-		sram_dram_buff->sig, sram_dram_buff->flag,
-		sram_dram_buff->buf_addr, sram_dram_buff->buf_size,
-		sram_dram_buff->buf_offsize, sram_dram_buff->buf_point);
+	sram_log_store_status = BUFF_READY;
 	return 0;
+
+err_unmap:
+	log_store_unmap_sram();
+	sram_log_store_status = BUFF_ERROR;
+	return ret;
+#else
+	return -ENODEV;
+#endif
 }
 EXPORT_SYMBOL_GPL(log_store_sram_init);
 
@@ -1199,29 +1246,22 @@ EXPORT_SYMBOL_GPL(log_store_sram_init);
 /* store log_store information to */
 static int __init log_store_early_init(void)
 {
+	int ret;
 
-	log_store_sram_init();
-	log_store_late_init();
-
-	return 0;
+	ret = log_store_sram_init();
+	if (ret)
+		return ret;
+	ret = log_store_late_init();
+	if (ret)
+		log_store_unmap_sram();
+	return ret;
 }
 
 #ifdef MODULE
 static void __exit log_store_exit(void)
 {
-	static struct notifier_block logstore_pm_nb;
-
-	if (entry)
-		proc_remove(entry);
-
-#if IS_ENABLED(CONFIG_MTK_LOG_STORE_BOOTPROF)
-	close_monitor_thread();
-	if (expdb_logstore && expdb_logstore->bdev_file)
-		bdev_fput(expdb_logstore->bdev_file);
-#endif
-	logstore_pm_nb.notifier_call = logstore_pm_notify;
-	unregister_pm_notifier(&logstore_pm_nb);
-	unregister_reboot_notifier(&logstore_reboot_notify);
+	log_store_late_cleanup();
+	log_store_unmap_sram();
 }
 
 module_init(log_store_early_init);
