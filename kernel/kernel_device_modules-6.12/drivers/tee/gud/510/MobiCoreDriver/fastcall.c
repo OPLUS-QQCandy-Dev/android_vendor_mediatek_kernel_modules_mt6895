@@ -16,6 +16,7 @@
 #include <linux/device.h>
 #include <linux/debugfs.h>
 #include <linux/sched.h>	/* local_clock */
+#include <linux/spinlock.h>
 #include <linux/version.h>
 #if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 #include <linux/sched/clock.h>	/* local_clock */
@@ -165,6 +166,7 @@ struct smc_log_entry {
 #define SMC_LOG_SIZE 1024
 static struct smc_log_entry smc_log[SMC_LOG_SIZE];
 static int smc_log_index;
+static DEFINE_SPINLOCK(smc_log_lock);
 
 /*
  * convert fast call return code to linux driver module error code
@@ -190,14 +192,17 @@ static int convert_fc_ret(u32 ret)
  */
 static inline int __smc(union fc_common *fc, const char *func)
 {
+	unsigned long flags;
 	int ret = 0;
 
 	/* Log SMC call */
+	spin_lock_irqsave(&smc_log_lock, flags);
 	smc_log[smc_log_index].cpu_clk = local_clock();
 	smc_log[smc_log_index].cpu_id  = raw_smp_processor_id();
 	smc_log[smc_log_index].fc = *fc;
 	if (++smc_log_index >= SMC_LOG_SIZE)
 		smc_log_index = 0;
+	spin_unlock_irqrestore(&smc_log_lock, flags);
 
 #ifdef MC_SMC_FASTCALL
 	ret = smc_fastcall(fc, sizeof(*fc));
@@ -439,23 +444,30 @@ static int show_smc_log_entry(struct kasnprintf_buf *buf,
  */
 int mc_fastcall_debug_smclog(struct kasnprintf_buf *buf)
 {
-	int i, ret = 0;
+	unsigned long flags;
+	int idx, i, ret = 0;
 
 	ret = kasnprintf(buf, "%10s %20s %10s %-10s %-10s %-10s\n", "CPU id",
 			 "CPU clock", "command", "param1", "param2", "param3");
 	if (ret < 0)
 		return ret;
 
-	if (smc_log[smc_log_index].cpu_clk)
+	spin_lock_irqsave(&smc_log_lock, flags);
+	idx = smc_log_index;
+	spin_unlock_irqrestore(&smc_log_lock, flags);
+	if (idx < 0 || idx >= SMC_LOG_SIZE)
+		idx = 0;
+
+	if (smc_log[idx].cpu_clk)
 		/* Buffer has wrapped around, dump end (oldest records) */
-		for (i = smc_log_index; i < SMC_LOG_SIZE; i++) {
+		for (i = idx; i < SMC_LOG_SIZE; i++) {
 			ret = show_smc_log_entry(buf, &smc_log[i]);
 			if (ret < 0)
 				return ret;
 		}
 
 	/* Dump first records */
-	for (i = 0; i < smc_log_index; i++) {
+	for (i = 0; i < idx; i++) {
 		ret = show_smc_log_entry(buf, &smc_log[i]);
 		if (ret < 0)
 			return ret;
