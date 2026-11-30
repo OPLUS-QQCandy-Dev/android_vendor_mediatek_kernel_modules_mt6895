@@ -1,6 +1,7 @@
 #include <linux/uaccess.h>
 #include <linux/of.h>
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/proc_fs.h>
@@ -104,7 +105,12 @@ static int nfc_read_func(struct seq_file *s, void *v)
 
 static int nfc_open(struct inode *inode, struct file *file)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+	/* PDE_DATA() was replaced by pde_data() in 5.17. */
+	return single_open(file, nfc_read_func, pde_data(inode));
+#else
 	return single_open(file, nfc_read_func, PDE_DATA(inode));
+#endif
 }
 
 static const struct proc_ops nfc_info_fops = {
