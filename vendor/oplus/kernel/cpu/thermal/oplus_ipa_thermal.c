@@ -625,7 +625,7 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 			if (cpufreq_cdev->em) {
 				rcu_read_lock();
 				table = em_perf_state_from_pd(cpufreq_cdev->em);
-				nr_states = em_nr_perf_states(cpufreq_cdev->em);
+				nr_states = em_pd_nr_perf_states(cpufreq_cdev->em);
 				if (table && nr_states > 0) {
 					int start = min_t(int, cpufreq_cdev->max_level,
 							  nr_states - 1);
