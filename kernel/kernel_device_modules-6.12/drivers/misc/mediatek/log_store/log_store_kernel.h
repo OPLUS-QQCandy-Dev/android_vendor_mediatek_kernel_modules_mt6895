@@ -8,7 +8,12 @@
 
 #include <linux/types.h>
 
+#ifdef QQCANDY_LOG_STORE_LEGACY_SRAM
+/* stock mt6895 preloader/LK (5.10 era) SRAM header ABI */
+#define SRAM_HEADER_SIG (0xabcd1234)
+#else
 #define SRAM_HEADER_SIG (0x25011387)
+#endif
 #define DRAM_HEADER_SIG (0x5678ef90)
 #define LOG_STORE_SIG (0xcdab3412)
 #define LOG_EMMC_SIG (0x785690ef)
@@ -57,6 +62,33 @@ struct pl_lk_log {
 	u32 lk_flag;        // lk log flag
 };
 
+#ifdef QQCANDY_LOG_STORE_LEGACY_SRAM
+/* total 40 bytes: all-u32 legacy layout */
+struct dram_buf_header {
+	u32 sig;
+	u32 flag;
+	u32 buf_addr;
+	u32 buf_size;
+	u32 buf_offsize;
+	u32 buf_point;
+	u32 klog_addr;
+	u32 klog_size;
+	u32 atf_log_addr;
+	u32 atf_log_len;
+} __packed;
+
+/* total 256 bytes */
+struct sram_log_header {
+	u32 sig;
+	u32 reboot_count;
+	u32 save_to_emmc;
+	struct dram_buf_header dram_buf;        /* 40 bytes */
+	struct pl_lk_log dram_curlog_header;    /* 32 bytes */
+	u32 gz_log_addr;
+	u32 gz_log_len;
+	u32 reserve[41];
+} __packed;
+#else
 /* total 52 bytes <= u32(4 bytes) * 7 + u64(8 bytes) * 3 = 52 bytes */
 struct dram_buf_header {
 	u32 sig;
@@ -90,6 +122,7 @@ struct sram_log_header {
 	/* reserve[6] reboot count, not clear*/
 	/* reserve[7] Abnormal reboot count, not clear*/
 } __packed;
+#endif
 #define SRAM_RECORD_LOG_SIZE 0X00
 #define SRAM_BLOCK_SIZE 0x01
 #define SRAM_PMIC_BOOT_PHASE 0x02

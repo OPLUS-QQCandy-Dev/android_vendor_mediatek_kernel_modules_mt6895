@@ -31,6 +31,7 @@ define_mgk_ddk_ko(
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/mtprof/",
         "-I$(srctree)/kernel/",
     ],
+    local_defines = ["QQCANDY_LOG_STORE_LEGACY_SRAM"],
     out = "log_store.ko",
 )
 

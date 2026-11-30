@@ -660,10 +660,14 @@ u32 set_pmic_boot_phase(u32 boot_phase)
 {
 	unsigned int reg_val = 0, ret;
 
+	if (!pmic_addr)
+		return -1;
 	if (!map) {
 		if (get_pmic_interface() == false)
 			return -1;
 	}
+	if (!map)
+		return -1;
 	boot_phase = boot_phase & BOOT_PHASE_MASK;
 	ret = regmap_read(map, pmic_addr, &reg_val);
 	if (ret == 0) {
@@ -681,10 +685,14 @@ u32 get_pmic_boot_phase(void)
 {
 	unsigned int reg_val = 0, ret;
 
+	if (!pmic_addr)
+		return -1;
 	if (!map) {
 		if (get_pmic_interface() == false)
 			return -1;
 	}
+	if (!map)
+		return -1;
 
 	ret = regmap_read(map, pmic_addr, &reg_val);
 
@@ -1134,13 +1142,21 @@ void store_printk_buff(void)
 
 	buff = prb->text_data_ring.data;
 	buff_size = (u32)(1 << prb->text_data_ring.size_bits);
+#ifdef QQCANDY_LOG_STORE_LEGACY_SRAM
+	{
+		phys_addr_t pa = __virt_to_phys_nodebug(buff);
+
+		sram_dram_buff->klog_addr = (pa >> 32) ? 0 : (u32)pa;
+	}
+#else
 	sram_dram_buff->klog_addr = __virt_to_phys_nodebug(buff);
+#endif
 	sram_dram_buff->klog_size = buff_size;
 
 	if (!early_log_disable)
 		sram_dram_buff->flag |= BUFF_EARLY_PRINTK;
 	pr_notice("log_store printk_buff addr:0x%llx,sz:0x%x,buff-flag:0x%x.\n",
-		sram_dram_buff->klog_addr,
+		(unsigned long long)sram_dram_buff->klog_addr,
 		sram_dram_buff->klog_size,
 		sram_dram_buff->flag);
 	return;
@@ -1171,7 +1187,8 @@ int dt_get_log_store(struct mem_desc_ls *data)
 
 	np_logstore = of_find_node_by_name(NULL, "logstore");
 	if (np_logstore) {
-		of_property_read_u32(np_logstore, "pmic-register", &pmic_addr);
+		if (of_property_read_u32(np_logstore, "pmic-register", &pmic_addr))
+			of_property_read_u32(np_logstore, "pmic_register", &pmic_addr);
 		pr_notice("log_store: get address 0x%x.\n", pmic_addr);
 		of_node_put(np_logstore);
 	} else {
@@ -1222,11 +1239,18 @@ int log_store_sram_init(void)
 	sram_header = ioremap_wc(sram_ls.addr, CONFIG_MTK_DRAM_LOG_STORE_SIZE);
 	if (!sram_header)
 		return -ENOMEM;
-	if (sram_header->sig != SRAM_HEADER_SIG)
+	BUILD_BUG_ON(sizeof(struct sram_log_header) != 0x100);
+	if (sram_header->sig != SRAM_HEADER_SIG) {
+		pr_notice("log_store: sram sig 0x%x (expect 0x%x)\n",
+			  sram_header->sig, SRAM_HEADER_SIG);
 		goto err_unmap;
+	}
 	sram_dram_buff = &sram_header->dram_buf;
-	if (sram_dram_buff->sig != DRAM_HEADER_SIG)
+	if (sram_dram_buff->sig != DRAM_HEADER_SIG) {
+		pr_notice("log_store: dram sig 0x%x (expect 0x%x)\n",
+			  sram_dram_buff->sig, DRAM_HEADER_SIG);
 		goto err_unmap;
+	}
 	dram_curlog_header = &sram_header->dram_curlog_header;
 	store_printk_buff();
 	sram_log_store_status = BUFF_READY;
