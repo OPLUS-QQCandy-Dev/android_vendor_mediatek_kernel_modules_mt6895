@@ -98,6 +98,7 @@ define_mgk_ddk_ko(
 	copts = [
 		"-I$(srctree)/drivers/ufs",
 		"-I$(srctree)/drivers/mmc",
+		"-I$(srctree)/drivers/mmc/core",
 		"-I$(srctree)/drivers/mmc/host",
 	],
 )

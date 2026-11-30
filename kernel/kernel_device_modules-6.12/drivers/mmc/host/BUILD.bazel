@@ -74,6 +74,10 @@ define_mgk_ddk_ko(
 		"cqhci-core.c",
 		"cqhci-crypto.c"
 	],
+	hdrs = [
+		"cqhci.h",
+		"cqhci-crypto.h",
+	],
 	ko_deps = [
 		"//kernel_device_modules-{}/drivers/misc/mediatek/blocktag:blocktag".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/ufs:ufs-mediatek-mod".format(kernel_version),

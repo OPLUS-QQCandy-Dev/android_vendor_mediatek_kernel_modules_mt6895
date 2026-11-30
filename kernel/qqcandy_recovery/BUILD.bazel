@@ -190,7 +190,6 @@ _EXPANSION_DEVICE = [
     "drivers/clk/mediatek:clk-disable-unused",
     "drivers/clk/mediatek:clk-fmeter-mt6895",
     "drivers/clk/mediatek:clk-mt6895-adsp",
-    "drivers/dma/mediatek:mtk-uart-apdma",
     "drivers/iio/buffer:kfifo_buf",
     "drivers/iio/buffer:industrialio-triggered-buffer",
     "drivers/misc/mediatek/aee/hangdet:aee_hangdet",
@@ -203,15 +202,17 @@ _EXPANSION_DEVICE = [
     "drivers/misc/mediatek/vcp/rv_v2:vcp_status_v2",
     "drivers/regulator:wl28681c-regulator",
     "drivers/scsi:sg",
-    "drivers/tty/serial/8250:8250_mtk",
 ]
 
-_EXPANSION_VENDOR = [
+_EXPANSION_CLOUD = [
     "//qqcandy_cloud_next50_v1:haptic",
     "//qqcandy_cloud_next50_v1:leds_aw210xx",
     "//qqcandy_cloud_next50_v1:p73",
     "//qqcandy_cloud_next50_v1:pn553",
     "//qqcandy_cloud_next50_v1:wl2868c",
+]
+
+_EXPANSION_VENDOR = [
     "//vendor/oplus/kernel/cpu:cpufreq_bouncing",
     "//vendor/oplus/kernel/cpu:oplus_bsp_omrg",
     "//vendor/oplus/kernel/cpu:oplus_freqqos_monitor",
@@ -235,13 +236,20 @@ _EXPANSION_CORE = [
     "//kernel_device_modules-6.12:mgk_64_k612_kernel_aarch64.user/lib/crypto/libarc4.ko",
 ]
 
+# These DDK targets already use their own canonical target names; unlike the
+# device-module labels above, they must not receive the MGK variant suffix.
+_DMA_CANDIDATE = [
+    "//qqcandy_dma_ports_v3:mtk-uart-apdma",
+    "//qqcandy_dma_ports_v3:8250_mtk",
+]
+
 kernel_modules_install(
     name = "qqcandy_recovery_modules_install",
     kernel_build = _DEVICE_MODULES + ":mgk_64_k612.user",
     kernel_modules = [
         _DEVICE_MODULES + "/" + module + _VARIANT
         for module in _USB + _DISPLAY + _DISPLAY_DEPENDENCIES + _INPUT + _STORAGE + _TEE + _EXPANSION_DEVICE
-    ] + [module + _VARIANT for module in _VENDOR_INPUT + _EXPANSION_VENDOR] + _EXPANSION_CORE,
+    ] + [module + _VARIANT for module in _VENDOR_INPUT + _EXPANSION_VENDOR] + _EXPANSION_CLOUD + _EXPANSION_CORE + _DMA_CANDIDATE,
     outs = [
         "modules.alias",
         "modules.builtin",
