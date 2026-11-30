@@ -201,7 +201,6 @@ _EXPANSION_DEVICE = [
     "drivers/misc/mediatek/pidmap:pidmap",
     "drivers/misc/mediatek/vcp/rv_v2:vcp_status_v2",
     "drivers/regulator:wl28681c-regulator",
-    "drivers/scsi:sg",
 ]
 
 _EXPANSION_CLOUD = [
@@ -230,6 +229,7 @@ _EXPANSION_VENDOR = [
 
 _EXPANSION_CORE = [
     # These are common-kernel modules, produced by the same MT6895 Image.
+    "//kernel_device_modules-6.12:mgk_64_k612_kernel_aarch64.user/drivers/scsi/sg.ko",
     "//kernel_device_modules-6.12:mgk_64_k612_kernel_aarch64.user/net/mac80211/mac80211.ko",
     "//kernel_device_modules-6.12:mgk_64_k612_kernel_aarch64.user/net/rfkill/rfkill.ko",
     "//kernel_device_modules-6.12:mgk_64_k612_kernel_aarch64.user/net/wireless/cfg80211.ko",
