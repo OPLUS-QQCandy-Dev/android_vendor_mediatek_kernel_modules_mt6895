@@ -3748,7 +3748,10 @@ static int cmdq_probe(struct platform_device *pdev)
 	cmdq_util_controller->track_ctrl(cmdq, cmdq->base_pa, false, hwid);
 #endif
 	cmdq->prebuilt_clt = cmdq_mbox_create(&pdev->dev, 0);
-	cmdq->hw_trace_clt = cmdq_mbox_create(&pdev->dev, 1);
+	if (of_count_phandle_with_args(pdev->dev.of_node, "mboxes", "#mbox-cells") > 1)
+		cmdq->hw_trace_clt = cmdq_mbox_create(&pdev->dev, 1);
+	else
+		cmdq->hw_trace_clt = NULL;
 	if (cmdq->prebuilt_clt && cmdq->gce_vm && cmdq->hw_trace_built_in) {
 		struct cmdq_thread *thread = (struct cmdq_thread *)cmdq->prebuilt_clt->chan->con_priv;
 
