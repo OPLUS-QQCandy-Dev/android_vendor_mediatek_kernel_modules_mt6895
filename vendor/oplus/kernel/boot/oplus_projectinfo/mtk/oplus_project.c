@@ -148,23 +148,18 @@ static void init_project_version(void)
 		ret = of_property_read_u32(np, "nMidPlatVer",
 				&(local_ProjectInfoCDT.nDataMidPlat.nVersion));
 		if (ret) {
-			pr_err("init_project_version_newcdt nMidPlatVer fail");
-		    local_ProjectInfoCDT.nDataMidPlat.nVersion = MIDPLAT_INFO_UNSUPPORTED;
-			goto put_node;
-		}
-		pr_err("init_project_version_newcdt MidPlatVersion = %d", local_ProjectInfoCDT.nDataMidPlat.nVersion);
+			pr_info("init_project_version_newcdt nMidPlatVer not present, mark unsupported\n");
+			local_ProjectInfoCDT.nDataMidPlat.nVersion = MIDPLAT_INFO_UNSUPPORTED;
+		} else {
+			pr_info("init_project_version_newcdt MidPlatVersion = %d\n", local_ProjectInfoCDT.nDataMidPlat.nVersion);
 
-		for (i = 0; i < OPLUS_FEAUTRE_MAX; i++) {
-			sprintf(feature_node, "MidPlatInfo%d", i);
-			ret = of_property_read_u32(np, feature_node, &minfo);
-			if (ret)
-				minfo = 0;
-			local_ProjectInfoCDT.nDataMidPlat.infoMidPlat[i] = minfo;
-			pr_err("init_project_version_newcdt infoMidPlat[%d] = %d", i, minfo);
-
-			if (ret) {
-				pr_err("init_project_version_newcdt infoMidPlat[%d]: %s %u fail",
-					i, feature_node, minfo);
+			for (i = 0; i < OPLUS_FEAUTRE_MAX; i++) {
+				sprintf(feature_node, "MidPlatInfo%d", i);
+				ret = of_property_read_u32(np, feature_node, &minfo);
+				if (ret)
+					minfo = 0;
+				local_ProjectInfoCDT.nDataMidPlat.infoMidPlat[i] = minfo;
+				pr_info("init_project_version_newcdt infoMidPlat[%d] = %d\n", i, minfo);
 			}
 		}
 
