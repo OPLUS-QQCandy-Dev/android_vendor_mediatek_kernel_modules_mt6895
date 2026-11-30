@@ -1,0 +1,30 @@
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(
+    default_visibility = [
+        "//visibility:public",
+    ],
+)
+
+filegroup(
+    name = "ddk_kconfigs",
+    srcs = glob(["**/Kconfig"]),
+)
+
+define_mgk_ddk_ko(
+    name = "zram",
+    srcs = [
+        "zram_drv.c",
+        "zcomp.c",
+        "backend_lz4.c",
+        "backend_lzo.c",
+        "backend_lzorle.c",
+    ],
+    hdrs = glob(["*.h"]),
+    includes = ["."],
+    local_defines = [
+        "CONFIG_ZRAM_BACKEND_LZO=1",
+        "CONFIG_ZRAM_BACKEND_LZ4=1",
+    ],
+    out = "zram.ko",
+)
