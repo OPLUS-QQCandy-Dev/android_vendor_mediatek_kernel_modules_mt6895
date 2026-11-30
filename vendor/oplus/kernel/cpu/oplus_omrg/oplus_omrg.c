@@ -149,6 +149,10 @@ static atomic_t is_omrg_ceiling_free;
 static void omrg_irq_work(struct irq_work *w)
 {
 	struct omrg_rule *ruler = container_of(w, struct omrg_rule, irq_work);
+
+	if (!READ_ONCE(g_omrg_initialized))
+		return;
+
 	kthread_queue_work(&g_omrg_worker, ruler->coop_work ?: &ruler->exec_work);
 }
 
@@ -576,7 +580,8 @@ static unsigned long omrg_freq_check_limit(struct omrg_freq_device *freq_dev,
 	}
 
 	freq_dev->cur_freq = ret;
-	trace_omrg_check_limit(freq_dev->np->name, cpu, target_freq,
+	trace_omrg_check_limit(freq_dev->np ? freq_dev->np->name : "unknown",
+			      cpu, target_freq,
 			      ret * KHZ / freq_dev->amp, min_freq, max_freq);
 
 	return ret * KHZ / freq_dev->amp;
@@ -808,6 +813,8 @@ unlock:
 	return ret;
 }
 
+static void omrg_kfree_freq_dev(struct rcu_head *rcu);
+
 static void omrg_policy_create_callback(struct cpufreq_policy *policy)
 {
 	struct omrg_freq_device *freq_dev = NULL;
@@ -915,7 +922,7 @@ free_freq_dev:
 	spin_lock_irqsave(&omrg_list_lock, flags);
 	list_del_rcu(&freq_dev->node);
 	spin_unlock_irqrestore(&omrg_list_lock, flags);
-	kfree(freq_dev);
+	call_rcu(&freq_dev->rcu, omrg_kfree_freq_dev);
 unlock:
 	omrg_refresh_all_rule();
 }
@@ -1303,7 +1310,13 @@ static const struct sysfs_ops sysfs_ops = {
 	.store = store,
 };
 
+static void omrg_kobj_release(struct kobject *kobj)
+{
+	(void)kobj;
+}
+
 static struct kobj_type ktype_omrg = {
+	.release = omrg_kobj_release,
 	.sysfs_ops = &sysfs_ops,
 #if (LINUX_VERSION_CODE > KERNEL_VERSION(5, 15, 0))
 	.default_groups = omrg_groups,
@@ -1427,6 +1440,62 @@ static void omrg_init_ruler_work(struct omrg_rule *ruler)
 	kthread_init_work(&ruler->exec_work, omrg_rule_update_work);
 }
 
+static void omrg_cleanup_rules(void)
+{
+	struct omrg_rule *ruler = NULL, *tmp = NULL;
+
+	list_for_each_entry_safe(ruler, tmp, &g_omrg_rule_list, node) {
+		irq_work_sync(&ruler->irq_work);
+		if (ruler->kobj.state_initialized) {
+			kobject_del(&ruler->kobj);
+			kobject_put(&ruler->kobj);
+		}
+		list_del(&ruler->node);
+	}
+	INIT_LIST_HEAD(&g_omrg_rule_list);
+}
+
+static void omrg_cleanup_freq_devices(void)
+{
+	struct omrg_freq_device *freq_dev;
+	unsigned long flags;
+
+	for (;;) {
+		spin_lock_irqsave(&omrg_list_lock, flags);
+		if (list_empty(&g_omrg_cpufreq_list)) {
+			spin_unlock_irqrestore(&omrg_list_lock, flags);
+			break;
+		}
+		freq_dev = list_first_entry(&g_omrg_cpufreq_list,
+					    struct omrg_freq_device, node);
+		list_del_rcu(&freq_dev->node);
+		spin_unlock_irqrestore(&omrg_list_lock, flags);
+
+		if (freq_dev->policy) {
+			if (freq_dev->nb_max.notifier_call)
+				freq_qos_remove_notifier(&freq_dev->policy->constraints,
+							 FREQ_QOS_MAX, &freq_dev->nb_max);
+			freq_qos_remove_request(&freq_dev->max_qos_req);
+			freq_qos_remove_request(&freq_dev->min_qos_req);
+		}
+		call_rcu(&freq_dev->rcu, omrg_kfree_freq_dev);
+	}
+
+	for (;;) {
+		spin_lock_irqsave(&omrg_list_lock, flags);
+		if (list_empty(&g_omrg_devfreq_list)) {
+			spin_unlock_irqrestore(&omrg_list_lock, flags);
+			break;
+		}
+		freq_dev = list_first_entry(&g_omrg_devfreq_list,
+					    struct omrg_freq_device, node);
+		list_del_rcu(&freq_dev->node);
+		spin_unlock_irqrestore(&omrg_list_lock, flags);
+
+		call_rcu(&freq_dev->rcu, omrg_kfree_freq_dev);
+	}
+}
+
 static int omrg_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1442,6 +1511,7 @@ static int omrg_probe(struct platform_device *pdev)
 		if (IS_ERR_OR_NULL(ruler)) {
 			dev_err(dev, "alloc ruler fail\n");
 			ret = -ENOMEM;
+			of_node_put(child);
 			goto err_probe;
 		}
 
@@ -1449,6 +1519,7 @@ static int omrg_probe(struct platform_device *pdev)
 					 &ruler->divider_num)) {
 			dev_err(dev, "read divider cells fail\n");
 			ret = -ENOENT;
+			of_node_put(child);
 			goto err_probe;
 		}
 
@@ -1466,14 +1537,18 @@ static int omrg_probe(struct platform_device *pdev)
 		ret = omrg_device_init(&pdev->dev, &ruler->master_dev,
 				      &ruler->master_num, ruler,
 				      child, "oplus,omrg-master");
-		if (ret)
+		if (ret) {
+			of_node_put(child);
 			goto err_probe;
+		}
 
 		ret = omrg_device_init(&pdev->dev, &ruler->slave_dev,
 				      &ruler->slave_num, ruler,
 				      child, "oplus,omrg-slave");
-		if (ret)
+		if (ret) {
+			of_node_put(child);
 			goto err_probe;
+		}
 
 		ruler->name = child->name;
 		/* disable ruler by default */
@@ -1482,18 +1557,20 @@ static int omrg_probe(struct platform_device *pdev)
 		if (ruler->user_mode_enable)
 			ruler->enable = false;
 
-		ret = kobject_init_and_add(&ruler->kobj, &ktype_omrg,
-					   &dev->kobj, "%s", ruler->name);
-		if (ret) {
-			dev_err(dev, "create kobj err %d\n", ret);
-			goto err_probe;
-		}
-
 		omrg_init_ruler_work(ruler);
 		ruler->work_in_progress = false;
 		ruler->state_alter_pending = false;
 		spin_lock_init(&ruler->wip_lock);
 		init_irq_work(&ruler->irq_work, omrg_irq_work);
+
+		ret = kobject_init_and_add(&ruler->kobj, &ktype_omrg,
+					   &dev->kobj, "%s", ruler->name);
+		if (ret) {
+			dev_err(dev, "create kobj err %d\n", ret);
+			kobject_put(&ruler->kobj);
+			of_node_put(child);
+			goto err_probe;
+		}
 
 		list_add_tail(&ruler->node, &g_omrg_rule_list);
 	}
@@ -1504,6 +1581,7 @@ static int omrg_probe(struct platform_device *pdev)
 	if (IS_ERR(g_omrg_work_thread)) {
 		dev_err(dev, "create omrg thread fail\n");
 		ret = PTR_ERR(g_omrg_work_thread);
+		g_omrg_work_thread = NULL;
 		goto err_probe;
 	}
 
@@ -1511,25 +1589,53 @@ static int omrg_probe(struct platform_device *pdev)
 					CPUFREQ_POLICY_NOTIFIER);
 	if (ret) {
 		dev_err(dev, "register cpufreq nb fail\n");
-		goto err_probe;
+		goto err_stop_thread;
 	}
 
 	list_for_each_entry(ruler, &g_omrg_rule_list, node)
 		of_match_omrg_freq_device(ruler);
 
-	g_omrg_initialized = true;
+	WRITE_ONCE(g_omrg_initialized, true);
 
 	omrg_refresh_all_rule();
 
 	return 0;
 
+err_stop_thread:
+	if (g_omrg_work_thread) {
+		kthread_flush_worker(&g_omrg_worker);
+		kthread_stop(g_omrg_work_thread);
+		g_omrg_work_thread = NULL;
+	}
 err_probe:
-	list_for_each_entry(ruler, &g_omrg_rule_list, node)
-		kobject_del(&ruler->kobj);
-
-	INIT_LIST_HEAD(&g_omrg_rule_list);
+	omrg_cleanup_rules();
 
 	return ret;
+}
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void omrg_remove(struct platform_device *pdev)
+#else
+static int omrg_remove(struct platform_device *pdev)
+#endif
+{
+	(void)pdev;
+
+	WRITE_ONCE(g_omrg_initialized, false);
+	cpufreq_unregister_notifier(&omrg_cpufreq_policy_notifier,
+				    CPUFREQ_POLICY_NOTIFIER);
+	omrg_cleanup_freq_devices();
+	rcu_barrier();
+	omrg_cleanup_rules();
+	if (g_omrg_work_thread) {
+		kthread_flush_worker(&g_omrg_worker);
+		kthread_stop(g_omrg_work_thread);
+		g_omrg_work_thread = NULL;
+	}
+
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
+	return 0;
+#endif
 }
 
 static const struct of_device_id omrg_of_match[] = {
@@ -1541,6 +1647,7 @@ static const struct of_device_id omrg_of_match[] = {
 
 static struct platform_driver omrg_driver = {
 	.probe = omrg_probe,
+	.remove = omrg_remove,
 	.driver = {
 		.name = "oplus-omrg",
 		.owner = THIS_MODULE,
