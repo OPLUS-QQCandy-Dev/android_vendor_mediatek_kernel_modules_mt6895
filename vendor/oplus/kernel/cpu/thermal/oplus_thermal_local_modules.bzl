@@ -11,6 +11,9 @@ def define_oplus_thermal_local_modules():
             "thermal/horae_shell_temp.c",
         ]),
         includes = ["."],
+        copts = [
+            "-I$(srctree)",
+        ],
     )
 
 #    define_oplus_ddk_module(
@@ -32,5 +35,8 @@ def define_oplus_thermal_local_modules():
             "//vendor/oplus/kernel/cpu:horae_shell_temp",
         ],
         includes = [".", "thermal"],
+        copts = [
+            "-I$(srctree)",
+        ],
     )
 
