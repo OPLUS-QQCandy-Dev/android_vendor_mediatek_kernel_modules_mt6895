@@ -184,12 +184,14 @@ _STORAGE = [
 # bootprof.ko has the same basename and matching exports, so installing both
 # would make the Recovery module directory ambiguous.
 _EXPANSION_DEVICE = [
+    "drivers/char/rpmb:rpmb-mtk",
     "drivers/clk/mediatek:clk-bringup",
     "drivers/clk/mediatek:clk-chk-mt6895",
     "drivers/clk/mediatek:clk-dbg-mt6895",
     "drivers/clk/mediatek:clk-disable-unused",
     "drivers/clk/mediatek:clk-fmeter-mt6895",
     "drivers/clk/mediatek:clk-mt6895-adsp",
+    "drivers/cpufreq:mediatek-cpufreq-hw",
     "drivers/iio/buffer:kfifo_buf",
     "drivers/iio/buffer:industrialio-triggered-buffer",
     "drivers/misc/mediatek/aee/hangdet:aee_hangdet",
@@ -200,6 +202,9 @@ _EXPANSION_DEVICE = [
     "drivers/misc/mediatek/performance:uload_ind",
     "drivers/misc/mediatek/pidmap:pidmap",
     "drivers/misc/mediatek/vcp/rv_v2:vcp_status_v2",
+    "drivers/mmc/host:cqhci",
+    "drivers/mmc/host:mtk-mmc",
+    "drivers/mmc/host:mtk-mmc-dbg",
     "drivers/regulator:wl28681c-regulator",
 ]
 
@@ -213,8 +218,10 @@ _EXPANSION_CLOUD = [
 
 _EXPANSION_VENDOR = [
     "//vendor/oplus/kernel/cpu:cpufreq_bouncing",
+    "//vendor/oplus/kernel/cpu:horae_shell_temp",
     "//vendor/oplus/kernel/cpu:oplus_bsp_omrg",
     "//vendor/oplus/kernel/cpu:oplus_freqqos_monitor",
+    "//vendor/oplus/kernel/cpu:oplus_ipa_thermal",
     "//vendor/oplus/kernel/dfr:oplus_bsp_dfr_force_shutdown",
     "//vendor/oplus/kernel/dfr:oplus_bsp_dfr_shutdown_detect",
     "//vendor/oplus/kernel/nfc:oplus_network_nfc_i2c",
