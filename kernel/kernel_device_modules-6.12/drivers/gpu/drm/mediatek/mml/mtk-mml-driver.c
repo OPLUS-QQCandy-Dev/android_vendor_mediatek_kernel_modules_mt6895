@@ -811,10 +811,20 @@ static s32 comp_init(struct platform_device *pdev, struct mml_comp *comp,
 
 	mml_msg("%s comp id %u %s (%s)", __func__, comp->id, comp->name, clkpropname);
 
-	comp->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res) {
 		dev_err(dev, "failed to get resource\n");
 		return -EINVAL;
+	}
+	if (comp->sub_idx > 0)
+		comp->base = devm_ioremap(dev, res->start, resource_size(res));
+	else
+		comp->base = devm_ioremap_resource(dev, res);
+	if (IS_ERR_OR_NULL(comp->base)) {
+		int err = comp->base ? PTR_ERR(comp->base) : -ENOMEM;
+
+		dev_err(dev, "failed to map resource: %d\n", err);
+		return err;
 	}
 	comp->base_pa = res->start;
 
