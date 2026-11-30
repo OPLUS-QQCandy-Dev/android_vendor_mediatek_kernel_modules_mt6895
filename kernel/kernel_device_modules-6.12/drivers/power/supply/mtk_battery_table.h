@@ -207,7 +207,7 @@ int g_temperature[MAX_TABLE] = {
 #define BAT_NTC_47 0
 
 #if (BAT_NTC_10 == 1)
-#define RBAT_PULL_UP_R             24000
+#define RBAT_PULL_UP_R             12000
 #ifdef OPLUS_FEATURE_CHG_BASIC
 #define RBAT_PULL_DOWN_R           24000
 #endif
