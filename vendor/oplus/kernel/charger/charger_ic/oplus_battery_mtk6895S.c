@@ -8277,8 +8277,13 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	oplus_chip->dev = &pdev->dev;
 	g_oplus_chip = oplus_chip;
 	oplus_chg_parse_svooc_dt(oplus_chip);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	if (oplus_gauge_check_chip_is_null())
+		oplus_mtk_plat_gauge_init();
+#endif
 	if (oplus_chip->vbatt_num == 1) {
 		if (oplus_gauge_check_chip_is_null()) {
+			g_oplus_chip = NULL;
 			chg_err("[oplus_chg_init] gauge null, will do after bettery init.\n");
 			return -EPROBE_DEFER;
 		}
@@ -8289,6 +8294,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 				oplus_vooc_check_chip_is_null(),
 				oplus_adapter_check_chip_is_null());
 		if (oplus_gauge_check_chip_is_null() || oplus_vooc_check_chip_is_null() || oplus_adapter_check_chip_is_null()) {
+			g_oplus_chip = NULL;
 			chg_err("[oplus_chg_init] gauge || vooc || adapter null, will do after bettery init.\n");
 			return -EPROBE_DEFER;
 		}
