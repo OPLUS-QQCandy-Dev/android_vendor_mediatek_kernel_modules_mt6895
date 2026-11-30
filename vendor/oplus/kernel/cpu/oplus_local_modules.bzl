@@ -212,6 +212,7 @@ def define_oplus_local_modules():
                 "oplus_bsp_game_opt",
                 "oplus_bsp_sched_assist",
                 "horae_shell_temp",
+                "oplus_ipa_thermal",
                 "oplus_freqqos_monitor",
                 "oplus_bsp_waker_identify",
                 "cpufreq_bouncing",

@@ -22,15 +22,15 @@ def define_oplus_thermal_local_modules():
 #         includes = ["."],
 #    )
 #
-#    define_oplus_ddk_module(
-#        name = "oplus_ipa_thermal",
-#        srcs = native.glob([
-#            "**/*.h",
-#            "oplus_ipa_thermal.c",
-#        ]),
-#        ko_deps = [
-#            "//vendor/oplus/kernel/cpu/thermal:horae_shell_temp",
-#        ],
-#        includes = ["."],
-#    )
+    define_oplus_ddk_module(
+        name = "oplus_ipa_thermal",
+        srcs = native.glob([
+            "**/*.h",
+            "thermal/oplus_ipa_thermal.c",
+        ]),
+        ko_deps = [
+            "//vendor/oplus/kernel/cpu:horae_shell_temp",
+        ],
+        includes = [".", "thermal"],
+    )
 

@@ -4,9 +4,13 @@
  */
 
 #include <linux/delay.h>
+#include <linux/energy_model.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/rcupdate.h>
+#include <linux/slab.h>
 #include <linux/suspend.h>
 #include <linux/thermal.h>
 #include <linux/threads.h>
@@ -22,12 +26,52 @@
 #include "horae_shell_temp.h"
 
 #define FRAC_BITS 10
-#define int_to_frac(x) ((x) << FRAC_BITS)
+#define int_to_frac(x) ((s64)(x) * (1LL << FRAC_BITS))
 #define frac_to_int(x) ((x) >> FRAC_BITS)
 
 #define INVALID_TRIP -1
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+
+static inline void trace_thermal_power_allocator(struct thermal_zone_device *tz,
+						 u32 *req_power,
+						 u32 total_req_power,
+						 u32 *granted_power,
+						 u32 total_granted_power,
+						 size_t num_actors,
+						 u32 power_range,
+						 u32 max_allocatable_power,
+						 int current_temp,
+						 s32 delta_temp)
+{
+	(void)tz;
+	(void)req_power;
+	(void)total_req_power;
+	(void)granted_power;
+	(void)total_granted_power;
+	(void)num_actors;
+	(void)power_range;
+	(void)max_allocatable_power;
+	(void)current_temp;
+	(void)delta_temp;
+}
+
+static inline void trace_thermal_power_allocator_pid(struct thermal_zone_device *tz,
+						     s32 err,
+						     s32 err_integral,
+						     s64 p, s64 i, s64 d,
+						     s32 output)
+{
+	(void)tz;
+	(void)err;
+	(void)err_integral;
+	(void)p;
+	(void)i;
+	(void)d;
+	(void)output;
+}
+
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 
 #define CREATE_TRACE_POINTS
 #include <thermal_trace_ipa.h>
@@ -76,16 +120,51 @@ static unsigned int num_of_devices;
 
 /* list of multiple instance for each thermal sensor */
 static LIST_HEAD(thermal_instance_list);
+static DEFINE_MUTEX(thermal_list_lock);
+static bool pm_nb_registered;
+
+static int oplus_tz_get_trip_locked(struct thermal_zone_device *tz, int idx,
+				    struct thermal_trip *trip)
+{
+	if (!tz || !trip || idx < 0 || idx >= tz->num_trips)
+		return -EINVAL;
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	*trip = tz->trips[idx].trip;
+	return 0;
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+	return __thermal_zone_get_trip(tz, idx, trip);
+#else
+	return -EINVAL;
+#endif
+}
+
+static int oplus_tz_get_trip(struct thermal_zone_device *tz, int idx,
+			     struct thermal_trip *trip)
+{
+	int ret;
+
+	if (!tz || !trip)
+		return -EINVAL;
+
+	mutex_lock(&tz->lock);
+	ret = oplus_tz_get_trip_locked(tz, idx, trip);
+	mutex_unlock(&tz->lock);
+
+	return ret;
+}
 
 static void oplus_thermal_control(struct platform_device *pdev, bool on)
 {
 	struct oplus_thermal_data *data = platform_get_drvdata(pdev);
 
-	data->enabled = on;
+	if (data)
+		data->enabled = on;
 }
 
 static int get_temp_value(int tz, int *temp)
 {
+	(void)tz;
 	*temp = get_current_shell_temp();
 
 	return 0;
@@ -93,10 +172,10 @@ static int get_temp_value(int tz, int *temp)
 
 static int oplus_get_temp(struct thermal_zone_device *p, int *temp)
 {
-	struct oplus_thermal_data *data = p->devdata;
+	struct oplus_thermal_data *data = thermal_zone_device_priv(p);
 	int soc_tm_temp = 0;
 
-	if (!data)
+	if (!data || !temp)
 		return -EINVAL;
 
 	mutex_lock(&data->lock);
@@ -112,6 +191,9 @@ static int oplus_get_temp(struct thermal_zone_device *p, int *temp)
 
 static void start_ipa_polling(struct oplus_thermal_data *data, int delay)
 {
+	if (!data || READ_ONCE(data->stopping) || !data->thermal_thread)
+		return;
+
 	kthread_mod_delayed_work(&data->thermal_worker, &data->ipa_work,
 				 msecs_to_jiffies(delay));
 }
@@ -126,12 +208,16 @@ static void reset_ipa_trips(struct oplus_thermal_data *data)
 	params->trip_switch_on = INVALID_TRIP;
 	params->trip_control_temp = INVALID_TRIP;
 
+	if (!tz)
+		return;
+
+	mutex_lock(&tz->lock);
 	for (i = 0; i < tz->num_trips; i++) {
 		enum thermal_trip_type type;
 		int ret;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
 		struct thermal_trip trip;
-		ret = __thermal_zone_get_trip(tz, i, &trip);
+		ret = oplus_tz_get_trip_locked(tz, i, &trip);
 		type = trip.type;
 #else
 		ret = tz->ops->get_trip_type(tz, i, &type);
@@ -150,6 +236,7 @@ static void reset_ipa_trips(struct oplus_thermal_data *data)
 			break;
 		}
 	}
+	mutex_unlock(&tz->lock);
 
 	if (found_first_passive) {
 		int temp = params->trip_control_temp;
@@ -169,25 +256,34 @@ static void allow_maximum_power(struct oplus_thermal_data *data)
 {
 	struct thermal_instance *instance;
 	struct thermal_zone_device *tz = data->tzd;
-        struct oplus_ipa_param *params = data->ipa_param;
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-	const struct thermal_trip *control_temp =
-			&tz->trips[params->trip_control_temp];
+	struct oplus_ipa_param *params = data->ipa_param;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	struct thermal_trip_desc *td;
+	const struct thermal_trip *control_temp;
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+	const struct thermal_trip *control_temp;
 #else
 	int control_temp = params->trip_control_temp;
 #endif
 
+	if (!tz || !params || params->trip_control_temp < 0 ||
+	    params->trip_control_temp >= tz->num_trips)
+		return;
+
 	mutex_unlock(&data->lock);
 	mutex_lock(&tz->lock);
-	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-		if (instance->trip != control_temp ||
-		    (!cdev_is_power_actor(instance->cdev)))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	td = &tz->trips[params->trip_control_temp];
+	control_temp = &td->trip;
+	list_for_each_entry(instance, &td->thermal_instances, trip_node) {
 #else
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+	control_temp = &tz->trips[params->trip_control_temp];
+#endif
+	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+#endif
 		if (instance->trip != control_temp ||
 		    (!cdev_is_power_actor(instance->cdev)))
-#endif
 			continue;
 		instance->target = 0;
 
@@ -359,7 +455,13 @@ static u32 pid_controller(struct oplus_thermal_data *data,
 	 * power being applied, slowing down the controller)
 	 */
 	d = mul_frac(params->k_d, err - params->prev_err);
-	d = div_frac(d, jiffies_to_msecs(tz->passive_delay_jiffies));
+	{
+		unsigned int delay_ms = jiffies_to_msecs(tz->passive_delay_jiffies);
+
+		if (!delay_ms)
+			delay_ms = 1;
+		d = div_frac(d, delay_ms);
+	}
 	params->prev_err = err;
 
 	power_range = p + i + d;
@@ -382,16 +484,23 @@ static u32 pid_controller(struct oplus_thermal_data *data,
 }
 
 struct cpufreq_cooling_device {
-        u32 last_load;
-        unsigned int cpufreq_state;
-        unsigned int max_level;
-        struct em_perf_domain *em;
-        struct cpufreq_policy *policy;
+	u32 last_load;
+	unsigned int cpufreq_state;
+	unsigned int max_level;
+	struct em_perf_domain *em;
+	struct cpufreq_policy *policy;
+	struct thermal_cooling_device_ops cooling_ops;
 #ifndef CONFIG_SMP
-        struct time_in_idle *idle_time;
+	struct time_in_idle *idle_time;
 #endif
-        struct freq_qos_request qos_req;
+	struct freq_qos_request qos_req;
 };
+
+static bool oplus_is_cpufreq_cdev(struct thermal_cooling_device *cdev)
+{
+	return cdev && cdev->type && strncmp(cdev->type, "cpufreq-", 8) == 0 &&
+	       cdev->devdata;
+}
 
 static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_temp)
 {
@@ -402,25 +511,42 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 	u32 *weighted_req_power;
 	u32 total_req_power, max_allocatable_power, total_weighted_req_power;
 	u32 total_granted_power, power_range;
-	int i, j, num_actors, total_weight, ret = 0;
+	int i, j, num_actors, active_actors, total_weight, ret = 0;
 	int power_buget = params->power_buget;
 	bool use_power_budget = params->use_power_budget;
 	bool use_thermalcontrol_limit = params->use_thermalcontrol_limit;
 	int power_gap;
 	bool relarge_ganted_power;
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-	const struct thermal_trip *trip_max_desired_temperature =
-			&tz->trips[params->trip_control_temp];
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	struct thermal_trip_desc *td;
+	const struct thermal_trip *trip_max_desired_temperature;
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+	const struct thermal_trip *trip_max_desired_temperature;
 #else
 	int trip_max_desired_temperature = params->trip_control_temp;
 #endif
 
+	if (!tz || !params || params->trip_control_temp < 0 ||
+	    params->trip_control_temp >= tz->num_trips)
+		return -EINVAL;
+
 	mutex_unlock(&data->lock);
 	mutex_lock(&tz->lock);
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	td = &tz->trips[params->trip_control_temp];
+	trip_max_desired_temperature = &td->trip;
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+	trip_max_desired_temperature = &tz->trips[params->trip_control_temp];
+#endif
+
 	num_actors = 0;
 	total_weight = 0;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	list_for_each_entry(instance, &td->thermal_instances, trip_node) {
+#else
 	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+#endif
 		if ((instance->trip == trip_max_desired_temperature) &&
 		    cdev_is_power_actor(instance->cdev)) {
 			num_actors++;
@@ -460,11 +586,16 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 	total_req_power = 0;
 	max_allocatable_power = 0;
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	list_for_each_entry(instance, &td->thermal_instances, trip_node) {
+#else
 	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+#endif
 		int weight;
 		struct thermal_cooling_device *cdev = instance->cdev;
-		struct cpufreq_cooling_device *cpufreq_cdev = instance->cdev->devdata;
-		int level;
+
+		if (i >= num_actors)
+			break;
 
 		if (instance->trip != trip_max_desired_temperature)
 			continue;
@@ -482,11 +613,30 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 
 		weighted_req_power[i] = frac_to_int(weight * req_power[i]);
 
+		if (use_thermalcontrol_limit && i < CLUSTER_NUM &&
+		    data->ipa_param->clt_state_limit[i] > 0 &&
+		    data->ipa_param->sustainable_power < CPU_POWER_MAX &&
+		    oplus_is_cpufreq_cdev(cdev)) {
+			struct cpufreq_cooling_device *cpufreq_cdev = cdev->devdata;
+			struct em_perf_state *table;
+			int level = 0;
+			int nr_states;
 
-		if (use_thermalcontrol_limit && data->ipa_param->clt_state_limit[i] > 0 && data->ipa_param->sustainable_power < CPU_POWER_MAX) {
-			for(level = cpufreq_cdev->max_level; level > 0; level--) {
-				if(data->ipa_param->clt_state_limit[i] >= cpufreq_cdev->em->em_table->state[level].frequency)
-					break;
+			if (cpufreq_cdev->em) {
+				rcu_read_lock();
+				table = em_perf_state_from_pd(cpufreq_cdev->em);
+				nr_states = em_nr_perf_states(cpufreq_cdev->em);
+				if (table && nr_states > 0) {
+					int start = min_t(int, cpufreq_cdev->max_level,
+							  nr_states - 1);
+
+					for (level = start; level > 0; level--) {
+						if ((unsigned long)data->ipa_param->clt_state_limit[i] >=
+						    table[level].frequency)
+							break;
+					}
+				}
+				rcu_read_unlock();
 			}
 			if (cdev->ops->state2power(cdev, (cpufreq_cdev->max_level - level),
 						   &max_power[i])) {
@@ -505,68 +655,95 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 		i++;
 	}
 
+	active_actors = i;
+	if (!active_actors) {
+		kfree(req_power);
+		ret = -ENODEV;
+		goto unlock;
+	}
+
 	power_range = pid_controller(data, control_temp, max_allocatable_power);
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0))
 	trace_android_vh_thermal_power_cap(&power_range);
 #endif
-	divvy_up_power(weighted_req_power, max_power, num_actors,
+	divvy_up_power(weighted_req_power, max_power, active_actors,
 		       total_weighted_req_power, power_range, granted_power,
 		       extra_actor_power);
 
 	total_granted_power = 0;
 	i = 0;
 	relarge_ganted_power = false;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+	list_for_each_entry(instance, &td->thermal_instances, trip_node) {
+#else
 	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
-		struct cpufreq_cooling_device *cpufreq_cdev = instance->cdev->devdata;
-		struct cpufreq_policy *policy = cpufreq_cdev->policy;
-		u32 ncpus, last_load;
+#endif
+		if (i >= active_actors)
+			break;
+
 		if (instance->trip != trip_max_desired_temperature)
 			continue;
 
 		if (!cdev_is_power_actor(instance->cdev))
 			continue;
 
-		if (params->cdev_min_power[i] > granted_power[i]) {
+		if (i < CDEV_GRANT_NUM && params->cdev_min_power[i] > granted_power[i]) {
 			granted_power[i] = params->cdev_min_power[i];
-			pr_debug("thermal: type: %s granted_power[%d]: %u params->cdev_min_power[%d]=%u\n", instance->cdev->type, i, granted_power[i], i, params->cdev_min_power[i]);
-		}
-		ncpus = cpumask_weight(policy->related_cpus);
-		if(ncpus == 0) {
-			continue;
-		}
-		last_load = cpufreq_cdev->last_load;
-		if(last_load == 0) {
-			last_load = 1;
+			pr_debug("thermal: type: %s granted_power[%d]: %u params->cdev_min_power[%d]=%u\n",
+				 instance->cdev->type, i, granted_power[i], i,
+				 params->cdev_min_power[i]);
 		}
 
-		if(use_power_budget) {
-			if(last_load / ncpus > 50) {
+		if (oplus_is_cpufreq_cdev(instance->cdev)) {
+			struct cpufreq_cooling_device *cpufreq_cdev = instance->cdev->devdata;
+			struct cpufreq_policy *policy = cpufreq_cdev->policy;
+			u32 ncpus, last_load;
+
+			if (!policy) {
+				total_granted_power += granted_power[i];
+				power_actor_set_power(instance->cdev, instance, granted_power[i]);
+				i++;
+				continue;
+			}
+			ncpus = cpumask_weight(policy->related_cpus);
+			if (ncpus == 0) {
+				i++;
+				continue;
+			}
+			last_load = cpufreq_cdev->last_load;
+			if (last_load == 0)
+				last_load = 1;
+
+			if (use_power_budget && (last_load / ncpus > 50)) {
 				relarge_ganted_power = true;
-				if(power_buget > 0) {
-					if(req_power[i] > granted_power[i]) {
+				if (power_buget > 0) {
+					if (req_power[i] > granted_power[i]) {
 						power_buget = power_buget - (req_power[i] * 6 / 5 - granted_power[i]);
 						granted_power[i] = req_power[i] * 6 / 5;
 					} else {
 						granted_power[i] = granted_power[i] * 5 / 4;
-						power_buget = power_buget -  granted_power[i] * 1 / 2;
+						power_buget = power_buget - granted_power[i] * 1 / 2;
 					}
-					pr_debug("thermal power_gap req_power: %d granted_power=%d i=%d, power_budget:%d\n", req_power[i], granted_power[i], i, power_buget);
+					pr_debug("thermal power_gap req_power: %d granted_power=%d i=%d, power_budget:%d\n",
+						 req_power[i], granted_power[i], i, power_buget);
 				}
 			}
+			total_granted_power += granted_power[i];
+			granted_power[i] = granted_power[i] / ncpus;
+			power_actor_set_power(instance->cdev, instance,
+					      (granted_power[i] * last_load + 100) / 100);
+		} else {
+			total_granted_power += granted_power[i];
+			power_actor_set_power(instance->cdev, instance, granted_power[i]);
 		}
-		total_granted_power += granted_power[i];
-
-		granted_power[i] = granted_power[i] / ncpus;
-
-		power_actor_set_power(instance->cdev, instance, (granted_power[i] * last_load + 100) /100);
 
 		i++;
 	}
 
-	if(use_power_budget) {
-		if(!relarge_ganted_power) {
+	if (use_power_budget) {
+		if (!relarge_ganted_power) {
 			power_gap = total_req_power - power_range;
-			if((power_gap > 0) && (power_buget > 0)) {
+			if ((power_gap > 0) && (power_buget > 0)) {
 				power_buget = power_buget - power_gap;
 			} else {
 				if ((power_gap < 0 && power_buget < MAX_POWER_BUDGET) || (power_gap > 0 && power_buget > MIN_POWER_BUDGET)) {
@@ -582,16 +759,17 @@ static int oplus_ipa_controller(struct oplus_thermal_data *data, int control_tem
 	}
 
 	trace_thermal_power_allocator(tz, req_power, total_req_power,
-                                      granted_power, total_granted_power,
-                                      num_actors, power_range,
-                                      max_allocatable_power, tz->temperature,
-                                      control_temp - tz->temperature);
+				      granted_power, total_granted_power,
+				      active_actors, power_range,
+				      max_allocatable_power, tz->temperature,
+				      control_temp - tz->temperature);
 
-	for(j = 0; j < num_actors; j++) {
+	for (j = 0; j < active_actors; j++) {
 		pr_debug("thermal cluster[%d] req_power:%d, granted_power:%d\n", j, req_power[j], granted_power[j]);
 	}
-	pr_debug("thermal total=%d total_weighted=%d, total_granted=%d power_range=%d max_alloc=%d\n", total_req_power, total_weighted_req_power,
-								total_granted_power, power_range, max_allocatable_power);
+	pr_debug("thermal total=%d total_weighted=%d, total_granted=%d power_range=%d max_alloc=%d\n",
+		 total_req_power, total_weighted_req_power,
+		 total_granted_power, power_range, max_allocatable_power);
 
 	kfree(req_power);
 unlock:
@@ -612,28 +790,34 @@ int oplus_thermal_zone_device_is_enabled(struct thermal_zone_device *tz)
 
 static void oplus_ipa_thermal(struct oplus_thermal_data *data)
 {
-	struct thermal_zone_device *tz = data->tzd;
-	struct oplus_ipa_param *params = data->ipa_param;
+	struct thermal_zone_device *tz;
+	struct oplus_ipa_param *params;
 	int ret = 0;
-	int switch_on_temp, control_temp, delay;
+	int switch_on_temp = 0, control_temp = 0, delay = 0;
 	struct thermal_trip trip;
+
+	if (!data || READ_ONCE(data->stopping))
+		return;
+
+	tz = data->tzd;
+	params = data->ipa_param;
+	if (!tz || !params)
+		return;
 
 	if (atomic_read(&oplus_thermal_in_suspend))
 		return;
 
-	if (tz) {
-		if (params->sustainable_power >= CPU_POWER_MAX) {
-			mutex_lock(&data->lock);
-			goto polling;
-		}
+	if (params->sustainable_power >= CPU_POWER_MAX) {
+		mutex_lock(&data->lock);
+		goto polling;
+	}
 
-		if (!oplus_thermal_zone_device_is_enabled(tz)) {
-			mutex_lock(&data->lock);
-			reset_ipa_params(data);
-			allow_maximum_power(data);
-			params->switched_on = false;
-			goto polling;
-		}
+	if (!oplus_thermal_zone_device_is_enabled(tz)) {
+		mutex_lock(&data->lock);
+		reset_ipa_params(data);
+		allow_maximum_power(data);
+		params->switched_on = false;
+		goto polling;
 	}
 
 	mutex_lock(&tz->lock);
@@ -641,27 +825,31 @@ static void oplus_ipa_thermal(struct oplus_thermal_data *data)
 	tz->temperature = get_current_shell_temp();
 	mutex_unlock(&tz->lock);
 
-
 	mutex_lock(&data->lock);
+	if (READ_ONCE(data->stopping)) {
+		mutex_unlock(&data->lock);
+		return;
+	}
 
+	if (params->trip_switch_on >= 0) {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-	ret = __thermal_zone_get_trip(tz, params->trip_switch_on, &trip);
-	switch_on_temp = trip.temperature;
+		ret = oplus_tz_get_trip(tz, params->trip_switch_on, &trip);
+		switch_on_temp = trip.temperature;
 #else
-	ret = tz->ops->get_trip_temp(tz, params->trip_switch_on,
-				     &switch_on_temp);
+		ret = tz->ops->get_trip_temp(tz, params->trip_switch_on,
+					     &switch_on_temp);
 #endif
-
-	if (!ret && tz->temperature < switch_on_temp) {
-		reset_ipa_params(data);
-		allow_maximum_power(data);
-		params->switched_on = false;
-		goto polling;
+		if (!ret && tz->temperature < switch_on_temp) {
+			reset_ipa_params(data);
+			allow_maximum_power(data);
+			params->switched_on = false;
+			goto polling;
+		}
 	}
 
 	params->switched_on = true;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
-	ret = __thermal_zone_get_trip(tz, params->trip_control_temp, &trip);
+	ret = oplus_tz_get_trip(tz, params->trip_control_temp, &trip);
 	control_temp = trip.temperature;
 #else
 	ret = tz->ops->get_trip_temp(tz, params->trip_control_temp,
@@ -688,7 +876,7 @@ polling:
 	else
 		delay = params->polling_delay_off;
 
-	if (delay)
+	if (delay && !READ_ONCE(data->stopping))
 		start_ipa_polling(data, delay);
 
 	mutex_unlock(&data->lock);
@@ -709,24 +897,31 @@ static int oplus_thermal_pm_notify(struct notifier_block *nb,
 {
 	struct oplus_thermal_data *data;
 
+	(void)nb;
+	(void)_unused;
+
 	switch (mode) {
 	case PM_HIBERNATION_PREPARE:
 	case PM_RESTORE_PREPARE:
 	case PM_SUSPEND_PREPARE:
 		atomic_set(&oplus_thermal_in_suspend, 1);
+		mutex_lock(&thermal_list_lock);
 		list_for_each_entry(data, &thermal_instance_list, node) {
-			if (data->use_ipa_thermal)
+			if (data->use_ipa_thermal && !READ_ONCE(data->stopping))
 				kthread_cancel_delayed_work_sync(&data->ipa_work);
 		}
+		mutex_unlock(&thermal_list_lock);
 		break;
 	case PM_POST_HIBERNATION:
 	case PM_POST_RESTORE:
 	case PM_POST_SUSPEND:
 		atomic_set(&oplus_thermal_in_suspend, 0);
+		mutex_lock(&thermal_list_lock);
 		list_for_each_entry(data, &thermal_instance_list, node) {
-			if (data->use_ipa_thermal)
+			if (data->use_ipa_thermal && !READ_ONCE(data->stopping))
 				start_ipa_polling(data, 0);
 		}
+		mutex_unlock(&thermal_list_lock);
 		break;
 	default:
 		break;
@@ -762,7 +957,8 @@ static int oplus_thermal_work_init(struct platform_device *pdev)
 	}
 
 	cpumask_and(&mask, cpu_possible_mask, &data->thermal_work_affinity);
-	set_cpus_allowed_ptr(thread, &mask);
+	if (!cpumask_empty(&mask))
+		set_cpus_allowed_ptr(thread, &mask);
 
 	ret = sched_setscheduler_nocheck(thread, SCHED_FIFO, &param);
 	if (ret) {
@@ -771,6 +967,7 @@ static int oplus_thermal_work_init(struct platform_device *pdev)
 		return ret;
 	}
 
+	data->thermal_thread = thread;
 	wake_up_process(thread);
 
 	return ret;
@@ -795,11 +992,12 @@ static int oplus_map_dt_data(struct platform_device *pdev)
 	if (of_property_read_string(pdev->dev.of_node, "thermal_name", &thermal_name))
 		dev_err(&pdev->dev, "Failed to get thermal_name\n");
 	else
-		strncpy(data->thermal_name, thermal_name, THERMAL_NAME_LENGTH);
+		strscpy(data->thermal_name, thermal_name, sizeof(data->thermal_name));
 
+	cpumask_copy(&data->thermal_work_affinity, cpu_possible_mask);
 	ret = of_property_read_string(pdev->dev.of_node, "thermal_work_affinity", &buf);
-	if (!ret)
-		cpulist_parse(buf, &data->thermal_work_affinity);
+	if (!ret && cpulist_parse(buf, &data->thermal_work_affinity))
+		cpumask_copy(&data->thermal_work_affinity, cpu_possible_mask);
 
 	if (of_property_read_bool(pdev->dev.of_node, "use-ipa-thermal")) {
 		struct oplus_ipa_param *params;
@@ -807,7 +1005,7 @@ static int oplus_map_dt_data(struct platform_device *pdev)
 
 		data->use_ipa_thermal = true;
 
-		params = kzalloc(sizeof(*params), GFP_KERNEL);
+		params = devm_kzalloc(&pdev->dev, sizeof(*params), GFP_KERNEL);
 		if (!params)
 			return -ENOMEM;
 
@@ -1203,6 +1401,8 @@ static int oplus_thermal_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, data);
 	mutex_init(&data->lock);
+	INIT_LIST_HEAD(&data->node);
+	data->stopping = false;
 
 	ret = oplus_map_dt_data(pdev);
 	if (ret)
@@ -1218,24 +1418,37 @@ static int oplus_thermal_probe(struct platform_device *pdev)
 
 	thermal_zone_device_disable(data->tzd);
 
+	if (data->use_ipa_thermal)
+		kthread_init_delayed_work(&data->ipa_work, oplus_ipa_polling);
+
 	ret = oplus_thermal_work_init(pdev);
 	if (ret) {
 		dev_err(&pdev->dev, "cannot initialize oplus interrupt work\n");
 		goto err_thermal;
 	}
 
-	if (data->use_ipa_thermal)
-		kthread_init_delayed_work(&data->ipa_work, oplus_ipa_polling);
-
 	oplus_thermal_control(pdev, true);
 
 	ret = sysfs_create_group(&pdev->dev.kobj, &oplus_thermal_attr_group);
-	if (ret)
-		dev_err(&pdev->dev, "cannot create oplus thermal attr group");
-	mutex_lock(&data->lock);
+	if (ret) {
+		dev_err(&pdev->dev, "cannot create oplus thermal attr group: %d\n", ret);
+		goto err_work;
+	}
+
+	mutex_lock(&thermal_list_lock);
 	list_add_tail(&data->node, &thermal_instance_list);
 	num_of_devices++;
-	mutex_unlock(&data->lock);
+	if (!pm_nb_registered) {
+		ret = register_pm_notifier(&oplus_thermal_pm_nb);
+		if (ret) {
+			list_del_init(&data->node);
+			num_of_devices--;
+			mutex_unlock(&thermal_list_lock);
+			goto err_sysfs;
+		}
+		pm_nb_registered = true;
+	}
+	mutex_unlock(&thermal_list_lock);
 
 	if (data->use_ipa_thermal) {
 		reset_ipa_trips(data);
@@ -1243,37 +1456,72 @@ static int oplus_thermal_probe(struct platform_device *pdev)
 		start_ipa_polling(data, 0);
 	}
 
-	if (list_is_singular(&thermal_instance_list))
-		register_pm_notifier(&oplus_thermal_pm_nb);
-
 	return 0;
 
+err_sysfs:
+	sysfs_remove_group(&pdev->dev.kobj, &oplus_thermal_attr_group);
+err_work:
+	WRITE_ONCE(data->stopping, true);
+	oplus_thermal_control(pdev, false);
+	if (data->use_ipa_thermal)
+		kthread_cancel_delayed_work_sync(&data->ipa_work);
+	if (data->thermal_thread) {
+		kthread_stop(data->thermal_thread);
+		data->thermal_thread = NULL;
+	}
 err_thermal:
 	devm_thermal_of_zone_unregister(&pdev->dev, data->tzd);
 err_sensor:
 	return ret;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+static void oplus_thermal_remove(struct platform_device *pdev)
+#else
 static int oplus_thermal_remove(struct platform_device *pdev)
+#endif
 {
 	struct oplus_thermal_data *data = platform_get_drvdata(pdev);
-	struct thermal_zone_device *tzd = data->tzd;
-	struct oplus_thermal_data *devnode;
+	struct thermal_zone_device *tzd;
 
-	devm_thermal_of_zone_unregister(&pdev->dev, tzd);
-	oplus_thermal_control(pdev, false);
-
-	mutex_lock(&data->lock);
-	list_for_each_entry(devnode, &thermal_instance_list, node) {
-		if (devnode->id == data->id) {
-			list_del(&devnode->node);
-			num_of_devices--;
-			break;
-		}
+	if (!data) {
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+		return;
+#else
+		return 0;
+#endif
 	}
+
+	tzd = data->tzd;
+	mutex_lock(&data->lock);
+	WRITE_ONCE(data->stopping, true);
+	oplus_thermal_control(pdev, false);
 	mutex_unlock(&data->lock);
 
+	mutex_lock(&thermal_list_lock);
+	if (!list_empty(&data->node)) {
+		list_del_init(&data->node);
+		num_of_devices--;
+	}
+	if (list_empty(&thermal_instance_list) && pm_nb_registered) {
+		unregister_pm_notifier(&oplus_thermal_pm_nb);
+		pm_nb_registered = false;
+	}
+	mutex_unlock(&thermal_list_lock);
+
+	sysfs_remove_group(&pdev->dev.kobj, &oplus_thermal_attr_group);
+	if (data->use_ipa_thermal)
+		kthread_cancel_delayed_work_sync(&data->ipa_work);
+	if (data->thermal_thread) {
+		kthread_stop(data->thermal_thread);
+		data->thermal_thread = NULL;
+	}
+	if (tzd)
+		devm_thermal_of_zone_unregister(&pdev->dev, tzd);
+
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;
+#endif
 }
 
 #if IS_ENABLED(CONFIG_PM_SLEEP)

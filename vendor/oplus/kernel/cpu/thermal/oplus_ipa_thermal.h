@@ -67,6 +67,8 @@ struct oplus_thermal_data {
 	struct kthread_delayed_work ipa_work;
 	struct oplus_ipa_param *ipa_param;
 	struct cpumask thermal_work_affinity;
+	struct task_struct *thermal_thread;
+	bool stopping;
 };
 
 #endif /* _oplus_IPA_THERMAL_H */
