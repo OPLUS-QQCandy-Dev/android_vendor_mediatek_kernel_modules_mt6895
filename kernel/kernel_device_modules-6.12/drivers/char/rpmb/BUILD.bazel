@@ -76,6 +76,10 @@ define_mgk_ddk_ko(
 		"//kernel_device_modules-{}/drivers/mmc/host:msdc_headers".format(kernel_version),
 	],
 	hdrs = [
+		"//kernel-6.12:drivers/mmc/core/core.h",
+		"//kernel-6.12:drivers/mmc/core/mmc_ops.h",
+		"//kernel-6.12:drivers/mmc/core/queue.h",
+		"//kernel-6.12:drivers/mmc/host/cqhci.h",
 		"rpmb-mtk.h",
 		"drrpmb_gp/public/dci.h",
 		"drrpmb_gp/public/drrpmb_Api.h",

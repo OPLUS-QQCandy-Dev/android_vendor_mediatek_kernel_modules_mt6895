@@ -75,8 +75,8 @@ define_mgk_ddk_ko(
 		"cqhci-crypto.c"
 	],
 	hdrs = [
-		"cqhci.h",
-		"cqhci-crypto.h",
+		"//kernel-6.12:drivers/mmc/host/cqhci.h",
+		"//kernel-6.12:drivers/mmc/host/cqhci-crypto.h",
 	],
 	ko_deps = [
 		"//kernel_device_modules-{}/drivers/misc/mediatek/blocktag:blocktag".format(kernel_version),
@@ -136,6 +136,8 @@ define_mgk_ddk_ko(
 		"//kernel_device_modules-{}/drivers/ufs:headers".format(kernel_version),
 	],
 	hdrs = [
+		"//kernel-6.12:drivers/mmc/core/card.h",
+		"mtk-mmc-swcqhci.h",
 		"mtk-mmc-dbg.h",
 		"mtk-mmc.h",
 	],
