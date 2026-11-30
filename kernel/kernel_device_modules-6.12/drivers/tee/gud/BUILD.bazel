@@ -169,3 +169,12 @@ define_mgk_ddk_ko(
     # Register during first-stage; secure start runs at daemon admin-open.
     local_defines = ["NDEBUG", "MC_DELAYED_TEE_START"],
 )
+
+ddk_headers(
+    name = "qqcandy_mobicore_510_public_hdrs",
+    hdrs = glob([
+        "510/MobiCoreDriver/public/*.h",
+        "510/MobiCoreDriver/public/GP/*.h",
+    ]),
+    includes = ["510/MobiCoreDriver/public", "510/MobiCoreDriver/public/GP"],
+)

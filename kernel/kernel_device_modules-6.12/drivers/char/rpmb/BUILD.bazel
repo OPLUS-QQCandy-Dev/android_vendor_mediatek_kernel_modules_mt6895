@@ -72,7 +72,7 @@ define_mgk_ddk_ko(
 		"rpmb-mtk.c",
 	],
 	header_deps = [
-		"//kernel_device_modules-{}/drivers/tee/gud:mobicore_public_hdrs".format(kernel_version),
+		"//kernel_device_modules-{}/drivers/tee/gud:qqcandy_mobicore_510_public_hdrs".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/mmc/host:msdc_headers".format(kernel_version),
 	],
 	hdrs = [
@@ -86,7 +86,7 @@ define_mgk_ddk_ko(
 		"drrpmb_gp/public/drrpmb_gp_Api.h",
 	],
 	ko_deps = [
-		"//kernel_device_modules-{}/drivers/tee/gud:mcDrvModule".format(kernel_version),
+		"//kernel_device_modules-{}/drivers/tee/gud:qqcandy-mcDrvModule-510".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/char/rpmb:rpmb".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/ufs:ufs-mediatek-mod".format(kernel_version),
 	],
