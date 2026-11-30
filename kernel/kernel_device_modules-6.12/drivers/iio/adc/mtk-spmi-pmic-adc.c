@@ -181,6 +181,19 @@ struct auxadc_regs {
 		.src_sel = _src_sel,			\
 	}						\
 
+#define LEGACY_TIA_ADC_REG(_chan, _src_sel, _chip)	\
+	[_chan] = {					\
+		.enable_reg = _chip##_AUXADC_RQST1,	\
+		.enable_mask = BIT(4),			\
+		.ready_reg = _chip##_AUXADC_ADC_CH12_L,	\
+		.ready_mask = AUXADC_RDY_BIT,		\
+		.value_reg = _chip##_AUXADC_ADC_CH12_L,	\
+		.ext_thr_sel_reg = _chip##_SDMADC_CON0,	\
+		.ext_thr_sel_shift = EXT_THR_PURES_SHIFT, \
+		.ext_thr_sel_mask = EXT_THR_SEL_MASK,	\
+		.src_sel = _src_sel,			\
+	}
+
 /* MT6661 EXTSRC SW trigger mode */
 #define AUXADC_EXTSRC_REG(_ch_name, _chip, _src_sel, _enable_reg, _enable_mask, _value_reg,	\
 			  _ext_thr_sel_reg, _ext_thr_shift, _ext_thr_sel_mask, _extsrc_ana_power_shift, \
@@ -246,6 +259,10 @@ static const struct auxadc_regs mt6363_auxadc_regs_tbl[] = {
 	TIA_ADC_REG(5, MT6363),
 	TIA_ADC_REG(6, MT6363),
 	TIA_ADC_REG(7, MT6363),
+	LEGACY_TIA_ADC_REG(AUXADC_THR1, 1, MT6363),
+	LEGACY_TIA_ADC_REG(AUXADC_THR2, 2, MT6363),
+	LEGACY_TIA_ADC_REG(AUXADC_THR3, 3, MT6363),
+	LEGACY_TIA_ADC_REG(AUXADC_THR4, 4, MT6363),
 };
 
 static const struct auxadc_regs mt6368_auxadc_regs_tbl[] = {
@@ -257,6 +274,8 @@ static const struct auxadc_regs mt6368_auxadc_regs_tbl[] = {
 	AUXADC_REG(HPOFS_CAL, MT6368, AUXADC_RQST1, BIT(1), AUXADC_ADC9_L),
 	TIA_ADC_REG(1, MT6368),
 	TIA_ADC_REG(2, MT6368),
+	LEGACY_TIA_ADC_REG(AUXADC_THR1, 1, MT6368),
+	LEGACY_TIA_ADC_REG(AUXADC_THR2, 2, MT6368),
 };
 
 static const struct auxadc_regs mt6373_auxadc_regs_tbl[] = {
@@ -922,6 +941,14 @@ static int auxadc_get_data_from_dt(struct pmic_adc_device *adc_dev,
 
 	auxadc_chan = &auxadc_chans[channel];
 	auxadc_chan->regs = &adc_dev->info->regs_tbl[channel];
+	if (!auxadc_chan->regs->enable_reg) {
+		dev_notice(adc_dev->dev, "unsupported channel %d in node:%s\n",
+			   channel, node->name);
+		return -EINVAL;
+	}
+	if (channel >= AUXADC_THR1 && channel <= AUXADC_THR4 &&
+	    auxadc_chan->regs->src_sel)
+		auxadc_chan->res = 15;
 
 	ret = of_property_read_u32_array(node, "resistance-ratio", val_arr, 2);
 	if (!ret) {
