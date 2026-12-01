@@ -744,7 +744,7 @@ static int oplus_optiga_probe(struct platform_device *pdev)
 
 error:
 	if (g_oplus_optiga_chip) {
-		kfree(g_oplus_optiga_chip);
+		g_oplus_optiga_chip = NULL;
 	}
 	/*
 	if (external_auth_chip) {
