@@ -18136,7 +18136,7 @@ static void mtk_drm_crtc_release_fence(struct drm_crtc *crtc)
 	}
 
 	if (session_id == -1) {
-		DDPPR_ERR("%s no session for CRTC%u\n", __func__, id);
+		DDPINFO("%s no session for CRTC%u\n", __func__, id);
 		return;
 	}
 

@@ -7119,12 +7119,12 @@ static void mtk_dsi_encoder_disable(struct drm_encoder *encoder)
 #ifdef OPLUS_FEATURE_DISPLAY
 		/* TODO: assume DSI0 would use for primary display so far */
 		if ((comp->id == DDP_COMPONENT_DSI0) && (!mtk_dsi_doze_state(dsi))) {
-			DDPPR_ERR(" EARLY MTK_DISP_BLANK_POWERDOWN,data=%d\n",data);
+			DDPINFO(" EARLY MTK_DISP_BLANK_POWERDOWN,data=%d\n",data);
 			data = MTK_DISP_BLANK_POWERDOWN;
 			mtk_disp_notifier_call_chain(MTK_DISP_EARLY_EVENT_BLANK,
 						&data);
 		} else if ((comp->id == DDP_COMPONENT_DSI0) && (mtk_dsi_doze_state(dsi))) {
-			DDPPR_ERR(" EARLY OPLUS_DISP_EVENT_POWERDOWN,data =%d\n",data);
+			DDPINFO(" EARLY OPLUS_DISP_EVENT_POWERDOWN,data =%d\n",data);
 			data = OPLUS_DISP_EVENT_POWERDOWN;
 			mtk_disp_notifier_call_chain(MTK_DISP_EARLY_EVENT_BLANK,
 						&data);
@@ -7148,13 +7148,13 @@ static void mtk_dsi_encoder_disable(struct drm_encoder *encoder)
 		CRTC_MMP_MARK(index, dsi_suspend, 3, 0);
 
 		if ((comp->id == DDP_COMPONENT_DSI0) && (!mtk_dsi_doze_state(dsi))) {
-			DDPPR_ERR("doze powerdown,data =%d\n",data);
+			DDPINFO("doze powerdown,data =%d\n",data);
 			DDP_PROFILE("[PROFILE] %s after notify start\n", __func__);
 			data = MTK_DISP_BLANK_POWERDOWN;
 			mtk_disp_notifier_call_chain(MTK_DISP_EVENT_BLANK,
 						&data);
 		} else if ((comp->id == DDP_COMPONENT_DSI0) && (mtk_dsi_doze_state(dsi))) {
-			DDPPR_ERR("doze   oplus powerdown,data =%d\n",data);
+			DDPINFO("doze   oplus powerdown,data =%d\n",data);
 			data = OPLUS_DISP_EVENT_POWERDOWN;
 			mtk_disp_notifier_call_chain(MTK_DISP_EVENT_BLANK,
 						&data);
@@ -7258,18 +7258,18 @@ static void mtk_dsi_encoder_enable(struct drm_encoder *encoder)
 	}
 #endif
 #ifdef OPLUS_FEATURE_DISPLAY
-	DDPPR_ERR("mtk_dsi_encoder_enable doze status=%d+\n",mtk_dsi_doze_state(dsi));
+	DDPINFO("mtk_dsi_encoder_enable doze status=%d+\n",mtk_dsi_doze_state(dsi));
 
 	/* TODO: assume DSI0 would use for primary display so far */
 	if ((comp->id == DDP_COMPONENT_DSI0)  && (!mtk_dsi_doze_state(dsi))) {
 		DDP_PROFILE("[PROFILE] %s before notify start\n", __func__);
-		DDPPR_ERR("MTK_DISP_EVENT_BLANK early unblank,data=%d\n",data);
+		DDPINFO("MTK_DISP_EVENT_BLANK early unblank,data=%d\n",data);
 		data = MTK_DISP_BLANK_UNBLANK;
 		mtk_disp_notifier_call_chain(MTK_DISP_EARLY_EVENT_BLANK,
 					&data);
 		DDP_PROFILE("[PROFILE] %s before notify end\n", __func__);
 	} else if ((comp->id == DDP_COMPONENT_DSI0) && (mtk_dsi_doze_state(dsi))) {
-		DDPPR_ERR("doze early set  powerdown,data =%d\n",data);
+		DDPINFO("doze early set  powerdown,data =%d\n",data);
 		DDP_PROFILE("[PROFILE] %s before notify start\n", __func__);
 		if (mtk_crtc && mtk_crtc->panel_ext && mtk_crtc->panel_ext->params &&
 						mtk_crtc->panel_ext->params->oplus_display_lcd_tp_aod == 1) {
@@ -7307,14 +7307,14 @@ static void mtk_dsi_encoder_enable(struct drm_encoder *encoder)
 	CRTC_MMP_MARK(index, dsi_resume, 2, 0);
 
 	if ((comp->id == DDP_COMPONENT_DSI0) && (!mtk_dsi_doze_state(dsi))) {
-		DDPPR_ERR("MTK_DISP_EVENT_BLANK unblank,data=%d\n",data);
+		DDPINFO("MTK_DISP_EVENT_BLANK unblank,data=%d\n",data);
 		DDP_PROFILE("[PROFILE] %s after notify start\n", __func__);
 		data = MTK_DISP_BLANK_UNBLANK;
 		mtk_disp_notifier_call_chain(MTK_DISP_EVENT_BLANK,
 					&data);
 		DDP_PROFILE("[PROFILE] %s after notify end\n", __func__);
 	} else if ((comp->id == DDP_COMPONENT_DSI0) && (mtk_dsi_doze_state(dsi))) {
-		DDPPR_ERR("doze set  powerdown,data =%d\n",data);
+		DDPINFO("doze set  powerdown,data =%d\n",data);
 		DDP_PROFILE("[PROFILE] %s after notify end\n", __func__);
 		if (mtk_crtc && mtk_crtc->panel_ext && mtk_crtc->panel_ext->params &&
 						mtk_crtc->panel_ext->params->oplus_display_lcd_tp_aod == 1) {
@@ -7324,7 +7324,7 @@ static void mtk_dsi_encoder_enable(struct drm_encoder *encoder)
 			data = MTK_DISP_BLANK_UNBLANK;
 			mtk_disp_notifier_call_chain(MTK_DISP_EVENT_BLANK,
 				&data);
-			DDPPR_ERR("doze set AOD,data =%d\n",data);
+			DDPINFO("doze set AOD,data =%d\n",data);
 		} else {
 		data = OPLUS_DISP_EVENT_POWERDOWN;
 		mtk_disp_notifier_call_chain(MTK_DISP_EVENT_BLANK,

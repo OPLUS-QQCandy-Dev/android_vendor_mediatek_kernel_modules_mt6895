@@ -210,14 +210,14 @@ static void disp_c3d_get_property(struct mtk_ddp_comp *comp, struct device_node 
 
 	ret = of_property_read_u32(node, "lut-bit", &lut_bit);
 	if (ret)
-		PQ_ERR("%s, read dts failed, use default bit: %d\n", __func__, lut_bit);
+		DDPINFO("%s, read dts failed, use default bit: %d\n", __func__, lut_bit);
 
 	if ((bin_num != 17) && (bin_num != 9))
 		PQ_ERR("%s, read dts bin_num wrong :%d\n", __func__, bin_num);
 
 	ret = of_property_read_u32(node, "auto-flip", &auto_flip);
 	if (ret)
-		PQ_ERR("%s: use default auto_flip setting: %d\n", __func__, auto_flip);
+		DDPINFO("%s: use default auto_flip setting: %d\n", __func__, auto_flip);
 
 	c3d_data->bin_num = bin_num;
 	c3d_data->sram_start_addr = c3d_data->data->def_sram_start_addr;

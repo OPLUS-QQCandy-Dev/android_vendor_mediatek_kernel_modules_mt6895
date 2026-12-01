@@ -1217,7 +1217,7 @@ static void mtk_atomic_doze_preparation(struct drm_device *dev,
 
 		crtc = connector->state->crtc;
 		if (!crtc) {
-			DDPPR_ERR("%s connector has no crtc\n", __func__);
+			DDPINFO("%s connector has no crtc\n", __func__);
 			continue;
 		}
 
@@ -1254,7 +1254,7 @@ static void mtk_atomic_doze_finish(struct drm_device *dev,
 
 		crtc = connector->state->crtc;
 		if (!crtc) {
-			DDPPR_ERR("%s connector has no crtc\n", __func__);
+			DDPINFO("%s connector has no crtc\n", __func__);
 			continue;
 		}
 
@@ -2546,7 +2546,7 @@ struct device *mtk_drm_get_pd_device(struct device *dev, const char *id)
 
 	index = of_property_match_string(dev->of_node, "pd-names", id);
 	if (index < 0) {
-		DDPPR_ERR("can't match %s device node\n", id);
+		DDPINFO("can't match %s device node\n", id);
 		return NULL;
 	}
 	np = of_parse_phandle(dev->of_node, "pd-others", index);
