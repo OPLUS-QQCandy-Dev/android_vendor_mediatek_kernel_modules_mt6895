@@ -116,7 +116,7 @@ static void enable_kernel_mpu(void)
 	dev_info(&mpu_pdev->dev, "[PMIF-M]PMIC_ALL_RGN_EN=0x%x, PMIC_ALL_RGN_EN_2=0x%x MPU late init setting done\n",
 		rgn_en, rgn_en_2);
 
-	if (!IS_ERR(mpu_arb->pmif_mpu_base[1])) {
+	if (!IS_ERR_OR_NULL(mpu_arb->pmif_mpu_base[1])) {
 		if (!of_property_read_u32(mpu_pdev->dev.of_node, "mediatek,pmic-all-rgn-en-p",
 					&pmic_all_rgn_en)) {
 			rgn_en = pmif_mpu_readl(mpu_arb->pmif_mpu_base[1], mpu_arb, PMIF_PMIC_ALL_RGN_EN);
@@ -176,16 +176,23 @@ static int mtk_spmi_pmif_mpu_probe(struct platform_device *pdev)
 
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmif_p_mpu");
-	arb->pmif_mpu_base[1] = devm_ioremap_resource(&pdev->dev, res);
-	if (IS_ERR_OR_NULL(arb->pmif_mpu_base[1])) {
-		dev_info(&pdev->dev, "failed to get remapped pmif-p-mpu address\n");
-		if (!IS_ERR_OR_NULL(ext_pmif_base[1])) {
-			arb->pmif_mpu_base[1] = ext_pmif_base[1];
-			dev_info(&pdev->dev, "get remapped pmif-p-mpu address from pmif\n");
-		} else {
-			dev_info(&pdev->dev, "failed to get remapped pmif-p-mpu address from pmif\n");
-			return 0;
+	if (res) {
+		arb->pmif_mpu_base[1] = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR_OR_NULL(arb->pmif_mpu_base[1])) {
+			dev_info(&pdev->dev, "failed to get remapped pmif-p-mpu address\n");
+			if (!IS_ERR_OR_NULL(ext_pmif_base[1])) {
+				arb->pmif_mpu_base[1] = ext_pmif_base[1];
+				dev_info(&pdev->dev, "get remapped pmif-p-mpu address from pmif\n");
+			} else {
+				dev_info(&pdev->dev, "failed to get remapped pmif-p-mpu address from pmif\n");
+				arb->pmif_mpu_base[1] = NULL;
+			}
 		}
+	} else if (!IS_ERR_OR_NULL(ext_pmif_base[1])) {
+		arb->pmif_mpu_base[1] = ext_pmif_base[1];
+		dev_info(&pdev->dev, "get remapped pmif-p-mpu address from pmif\n");
+	} else {
+		arb->pmif_mpu_base[1] = NULL;
 	}
 
 
@@ -195,7 +202,7 @@ static int mtk_spmi_pmif_mpu_probe(struct platform_device *pdev)
 		if (disable_pmif_mpu) {
 			pmif_mpu_writel(arb->pmif_mpu_base[0], arb, 0, PMIF_PMIC_ALL_RGN_EN);
 			pmif_mpu_writel(arb->pmif_mpu_base[0], arb, 0, PMIF_PMIC_ALL_RGN_EN_2);
-			if (!IS_ERR(arb->pmif_mpu_base[1])) {
+			if (!IS_ERR_OR_NULL(arb->pmif_mpu_base[1])) {
 				pmif_mpu_writel(arb->pmif_mpu_base[1], arb, 0, PMIF_PMIC_ALL_RGN_EN);
 				pmif_mpu_writel(arb->pmif_mpu_base[1], arb, 0, PMIF_PMIC_ALL_RGN_EN_2);
 			}
