@@ -29507,6 +29507,23 @@ static int mtk_ddp_sout_sel_MT6897(const struct mtk_mmsys_reg_data *data,
 	return value;
 }
 
+static unsigned int mtk_ddp_mout_chist_mask_MT6895(unsigned int addr)
+{
+	switch (addr) {
+	case MT6895_DISP_RDMA0_POS_MOUT_EN:
+		return MT6895_DISP_RDMA0_POS_MOUT_EN_TO_DISP_CHIST0_SEL_IN |
+		       MT6895_DISP_RDMA0_POS_MOUT_EN_TO_DISP_CHIST1_SEL_IN;
+	case MT6895_DISP_POSTMASK0_MOUT_EN:
+		return MT6895_DISP_POSTMASK0_MOUT_EN_TO_DISP_CHIST0_SEL_IN |
+		       MT6895_DISP_POSTMASK0_MOUT_EN_TO_DISP_CHIST1_SEL_IN;
+	case MT6895_DISP_DITHER0_MOUT_EN:
+		return MT6895_DISP_DITHER0_MOUT_EN_TO_DISP_CHIST0_SEL_IN |
+		       MT6895_DISP_DITHER0_MOUT_EN_TO_DISP_CHIST1_SEL_IN;
+	default:
+		return 0;
+	}
+}
+
 /* mt6886 is the same as mt6895  exclude dual pipe */
 static int mtk_ddp_mout_en_MT6895(const struct mtk_mmsys_reg_data *data,
 			   enum mtk_ddp_comp_id cur, enum mtk_ddp_comp_id next,
@@ -32190,7 +32207,9 @@ void mtk_ddp_add_comp_to_path(struct mtk_drm_crtc *mtk_crtc,
 		writel_relaxed(0x1, config_regs + MT6895_BYPASS_MUX_SHADOW);
 		value = mtk_ddp_mout_en_MT6895(reg_data, cur, next, &addr);
 		if (value >= 0) {
-			reg = readl_relaxed(config_regs + addr) |
+			unsigned int chist_mask = mtk_ddp_mout_chist_mask_MT6895(addr);
+
+			reg = (readl_relaxed(config_regs + addr) & ~chist_mask) |
 					(unsigned int)value;
 			writel_relaxed(reg, config_regs + addr);
 		}
@@ -32918,10 +32937,14 @@ void mtk_ddp_add_comp_to_path_with_cmdq(struct mtk_drm_crtc *mtk_crtc,
 
 		value = mtk_ddp_mout_en_MT6895(reg_data,
 			cur, next, &addr);
-		if (value >= 0)
+		if (value >= 0) {
+			unsigned int mask = (unsigned int)value |
+					    mtk_ddp_mout_chist_mask_MT6895(addr);
+
 			cmdq_pkt_write(handle, mtk_crtc->gce_obj.base,
 				config_regs_pa
-				+ addr, value, value);
+				+ addr, value, mask);
+		}
 
 		value = mtk_ddp_sout_sel_MT6895(reg_data,
 				cur, next, &addr);
@@ -33434,7 +33457,10 @@ void mtk_ddp_remove_comp_from_path(struct mtk_drm_crtc *mtk_crtc,
 
 		value = mtk_ddp_mout_en_MT6895(reg_data, cur, next, &addr);
 		if (value >= 0) {
-			reg = readl_relaxed(config_regs + addr) & ~(unsigned int)value;
+			unsigned int clear_mask = (unsigned int)value |
+						  mtk_ddp_mout_chist_mask_MT6895(addr);
+
+			reg = readl_relaxed(config_regs + addr) & ~clear_mask;
 			writel_relaxed(reg, config_regs + addr);
 		}
 		break;
@@ -33803,10 +33829,14 @@ void mtk_ddp_remove_comp_from_path_with_cmdq(struct mtk_drm_crtc *mtk_crtc,
 
 		value = mtk_ddp_mout_en_MT6895(reg_data,
 					cur, next, &addr);
-		if (value >= 0)
+		if (value >= 0) {
+			unsigned int clear_mask = (unsigned int)value |
+						  mtk_ddp_mout_chist_mask_MT6895(addr);
+
 			cmdq_pkt_write(handle, mtk_crtc->gce_obj.base,
 					   config_regs_pa + addr,
-					   ~(unsigned int)value, value);
+					   ~clear_mask, clear_mask);
+		}
 		break;
 	case MMSYS_MT6873:
 		value = mtk_ddp_mout_en_MT6873(reg_data,
