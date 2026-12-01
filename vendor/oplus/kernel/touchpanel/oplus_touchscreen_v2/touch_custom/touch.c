@@ -69,21 +69,21 @@ struct tp_dev_name tp_dev_names[] = {
 
 bool tp_judge_ic_match(char *tp_ic_name)
 {
-	pr_err("[TP] tp_ic_name = %s \n", tp_ic_name);
-	pr_err("[TP] tp_dsi_display_primary = %s \n", tp_dsi_display_primary);
-	pr_err("[TP] tp_dsi_display_secondary = %s \n", tp_dsi_display_secondary);
+	pr_info("[TP] tp_ic_name = %s \n", tp_ic_name);
+	pr_info("[TP] tp_dsi_display_primary = %s \n", tp_dsi_display_primary);
+	pr_info("[TP] tp_dsi_display_secondary = %s \n", tp_dsi_display_secondary);
 
 	if (strstr(tp_dsi_display_primary, tp_ic_name) || (strstr("synaptics-s3910", tp_ic_name))) {
-		pr_err("[TP] tp_judge_ic_match match ok\n");
+		pr_info("[TP] tp_judge_ic_match match ok\n");
 		return true;
 	}
 
 	if (strstr(tp_dsi_display_secondary, tp_ic_name)) {
-		pr_err("[TP] secondary disp match ok\n");
+		pr_info("[TP] secondary disp match ok\n");
 		return true;
 	}
 
-	pr_err("[TP] tp_judge_ic_match not match ok\n");
+	pr_info("[TP] tp_judge_ic_match not match ok\n");
 	return false;
 
 }

@@ -29,35 +29,35 @@ extern unsigned int tp_debug;
 #define TPD_BOOT_INFO(a, arg...)  pr_info("[TP]"TPD_DEVICE ": " a, ##arg)
 #define TP_BOOT_INFO(index, a, arg...)  pr_info("[TP""%x""]"TPD_DEVICE": " a, index, ##arg)
 
-#define TPD_INFO(a, arg...)  pr_err("[TP]"TPD_DEVICE ": " a, ##arg)
-#define TP_INFO(index, a, arg...)  pr_err("[TP""%x""]"TPD_DEVICE": " a, index, ##arg)
+#define TPD_INFO(a, arg...)  pr_info("[TP]"TPD_DEVICE ": " a, ##arg)
+#define TP_INFO(index, a, arg...)  pr_info("[TP""%x""]"TPD_DEVICE": " a, index, ##arg)
 
-#define GRIP_TP_INFO(a, arg...)  pr_err("[TP""%x""]"TPD_DEVICE": " a, grip_info->tp_index, ##arg)
-#define TS_TP_INFO(a, arg...)  pr_err("[TP""%x""]"TPD_DEVICE": " a, ts->tp_index, ##arg)
+#define GRIP_TP_INFO(a, arg...)  pr_info("[TP""%x""]"TPD_DEVICE": " a, grip_info->tp_index, ##arg)
+#define TS_TP_INFO(a, arg...)  pr_info("[TP""%x""]"TPD_DEVICE": " a, ts->tp_index, ##arg)
 
 
 #define TPD_DEBUG(a, arg...)\
 	do{\
 		if (LEVEL_DEBUG == tp_debug)\
-		pr_err("[TP]"TPD_DEVICE ": " a, ##arg);\
+		pr_debug("[TP]"TPD_DEVICE ": " a, ##arg);\
 	}while(0)
 
 #define TP_DEBUG(index, a, arg...)\
 			do{\
 				if (LEVEL_DEBUG == tp_debug)\
-					pr_err("[TP""%x""]"TPD_DEVICE": " a, index, ##arg);\
+					pr_debug("[TP""%x""]"TPD_DEVICE": " a, index, ##arg);\
 			}while(0)
 
 #define TPD_DETAIL(a, arg...)\
 	do{\
 		if (LEVEL_BASIC != tp_debug)\
-			pr_err("[TP]"TPD_DEVICE ": " a, ##arg);\
+			pr_debug("[TP]"TPD_DEVICE ": " a, ##arg);\
 	}while(0)
 
 #define TP_DETAIL(index, a, arg...)\
 			do{\
 				if (LEVEL_BASIC != tp_debug)\
-					pr_err("[TP""%x""]"TPD_DEVICE": " a, index, ##arg);\
+					pr_debug("[TP""%x""]"TPD_DEVICE": " a, index, ##arg);\
 			}while(0)
 
 #define TPD_SPECIFIC_PRINT(count, a, arg...)\
