@@ -4180,7 +4180,7 @@ static void aw8697_rtp_loaded(const struct firmware *cont, void *context)
 {
     struct aw8697 *aw8697 = context;
     int ret = 0;
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     if (!cont) {
         pr_err("%s: failed to read %s\n", __func__, aw8697_rtp_name[aw8697->rtp_file_num]);
@@ -4222,7 +4222,7 @@ static void aw8697_rtp_loaded(const struct firmware *cont, void *context)
 
 static int aw8697_rtp_update(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     return request_firmware_nowait(THIS_MODULE, true,
                 aw8697_rtp_name[aw8697->rtp_file_num], aw8697->dev, GFP_KERNEL,
@@ -4236,7 +4236,7 @@ static int aw8697_rtp_update(struct aw8697 *aw8697)
     int i = 0;
     unsigned int shift = 0;
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     mutex_lock(&aw8697->lock);
 
@@ -4302,7 +4302,7 @@ static int aw8697_rtp_update(struct aw8697 *aw8697)
 
     mutex_unlock(&aw8697->lock);
 
-    pr_err("%s exit\n", __func__);
+    pr_debug("%s exit\n", __func__);
 }
 
 
@@ -4313,7 +4313,7 @@ static void aw8697_ram_loaded(const struct firmware *cont, void *context)
     int i = 0;
     unsigned short check_sum = 0;
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     if (!cont) {
         pr_err("%s: failed to read %s\n", __func__, aw8697_ram_name[0]);
@@ -4472,7 +4472,7 @@ static void aw8697_ram_work_routine(struct work_struct *work)
 {
     struct aw8697 *aw8697 = container_of(work, struct aw8697, ram_work.work);
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     aw8697_ram_update(aw8697);
 
@@ -4500,7 +4500,7 @@ static int aw8697_ram_init(struct aw8697 *aw8697)
  *****************************************************/
 static int aw8697_haptic_softreset(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     aw8697_i2c_write(aw8697, AW8697_REG_ID, 0xAA);
     usleep_range(3000, 3500);
@@ -4665,7 +4665,7 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
 static int aw8697_haptic_play_go(struct aw8697 *aw8697, bool flag)
 {
     //unsigned char reg_val = 0;
-    pr_err("%s enter,flag = %d\n", __func__,flag);
+    pr_debug("%s enter,flag = %d\n", __func__,flag);
 
     if(flag == true) {
         aw8697_i2c_write_bits(aw8697, AW8697_REG_GO,
@@ -4738,7 +4738,7 @@ static int aw8697_haptic_android_stop(struct aw8697 *aw8697)
 #endif
 static int aw8697_haptic_start(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     aw8697_haptic_play_go(aw8697, true);
 
@@ -4846,7 +4846,7 @@ static int aw8697_haptic_play_wav_seq(struct aw8697 *aw8697, unsigned char flag)
 
 static int aw8697_haptic_play_repeat_seq(struct aw8697 *aw8697, unsigned char flag)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     if(flag) {
         aw8697_haptic_play_mode(aw8697, AW8697_HAPTIC_RAM_LOOP_MODE);
@@ -4863,7 +4863,7 @@ static int aw8697_haptic_play_repeat_seq(struct aw8697 *aw8697, unsigned char fl
  *****************************************************/
 static int aw8697_haptic_swicth_motorprotect_config(struct aw8697 *aw8697, unsigned char addr, unsigned char val)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
     if(addr == 1) {
         aw8697_i2c_write_bits(aw8697, AW8697_REG_DETCTRL,
                 AW8697_BIT_DETCTRL_PROTECT_MASK, AW8697_BIT_DETCTRL_PROTECT_SHUTDOWN);
@@ -4902,7 +4902,7 @@ static int aw8697_haptic_os_calibration(struct aw8697 *aw8697)
 {
     unsigned int cont = 2000;
     unsigned char reg_val = 0;
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
     aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
             AW8697_BIT_SYSCTRL_RAMINIT_MASK, AW8697_BIT_SYSCTRL_RAMINIT_EN);
     aw8697_i2c_write_bits(aw8697, AW8697_REG_DETCTRL,
@@ -4924,7 +4924,7 @@ static int aw8697_haptic_os_calibration(struct aw8697 *aw8697)
  *****************************************************/
 static int aw8697_haptic_trig_param_init(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
     aw8697->trig[0].enable = 0;
@@ -4959,7 +4959,7 @@ static int aw8697_haptic_trig_param_init(struct aw8697 *aw8697)
 
 static int aw8697_haptic_trig_param_config(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     if(aw8697->trig[0].default_level) {
         aw8697_i2c_write_bits(aw8697, AW8697_REG_TRG_CFG1,
@@ -5029,7 +5029,7 @@ static int aw8697_haptic_trig_param_config(struct aw8697 *aw8697)
 
 static int aw8697_haptic_trig_enable_config(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     aw8697_i2c_write_bits(aw8697, AW8697_REG_TRG_CFG2,
             AW8697_BIT_TRGCFG2_TRG1_ENABLE_MASK, aw8697->trig[0].enable);
@@ -7588,7 +7588,7 @@ static int aw8697_haptic_init(struct aw8697 *aw8697)
     unsigned char i = 0;
     unsigned char reg_val = 0;
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     ret = misc_register(&aw8697_haptic_misc);
     if(ret) {
@@ -7691,7 +7691,7 @@ static int aw8697_haptic_init(struct aw8697 *aw8697)
 		aw8697->cont_zc_thr = AW8697_0815_HAPTIC_CONT_ZC_THR;
 		aw8697->cont_num_brk = AW8697_0815_HAPTIC_CONT_NUM_BRK;
 	}
-    pr_err("%s get f0_pre=%d\n", __func__, aw8697->f0_pre);
+    pr_info("%s get f0_pre=%d\n", __func__, aw8697->f0_pre);
 #endif
 #ifndef OPLUS_FEATURE_CHG_BASIC
     aw8697_haptic_f0_calibration(aw8697);
@@ -7841,7 +7841,7 @@ static ssize_t aw8697_duration_store(struct device *dev,
         return rc;
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
-    pr_err("%s: value=%d\n", __FUNCTION__, val);
+    pr_debug("%s: value=%d\n", __FUNCTION__, val);
 #endif
     /* setting 0 on duration is NOP for now */
     if (val <= 0)
@@ -7919,7 +7919,7 @@ static ssize_t aw8697_activate_store(struct device *dev,
     if (val != 0 && val != 1)
         return count;
 
-    pr_err("%s: value=%d\n", __FUNCTION__, val);
+    pr_debug("%s: value=%d\n", __FUNCTION__, val);
     //vincent
     //if (0 == val)
     //{
@@ -7932,7 +7932,7 @@ static ssize_t aw8697_activate_store(struct device *dev,
 #ifdef OPLUS_FEATURE_CHG_BASIC
     if (aw8697->state)
     {
-        pr_err("%s: aw8697->gain=0x%02x\n", __FUNCTION__, aw8697->gain);
+        pr_debug("%s: aw8697->gain=0x%02x\n", __FUNCTION__, aw8697->gain);
         if (aw8697->gain >= AW8697_HAPTIC_RAM_VBAT_COMP_GAIN) {
             aw8697->gain = AW8697_HAPTIC_RAM_VBAT_COMP_GAIN;
         }
@@ -9890,7 +9890,7 @@ static enum hrtimer_restart aw8697_vibrator_timer_func(struct hrtimer *timer)
 {
     struct aw8697 *aw8697 = container_of(timer, struct aw8697, timer);
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
     aw8697->state = 0;
     //schedule_work(&aw8697->vibrator_work);
     queue_work(system_highpri_wq, &aw8697->vibrator_work);
@@ -9905,7 +9905,7 @@ static void aw8697_vibrator_work_routine(struct work_struct *work)
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
     aw8697->activate_mode = AW8697_HAPTIC_ACTIVATE_RAM_MODE;
-    pr_err("%s enter, aw8697->state[%d], aw8697->activate_mode[%d], aw8697->ram_vbat_comp[%d]\n",
+    pr_debug("%s enter, aw8697->state[%d], aw8697->activate_mode[%d], aw8697->ram_vbat_comp[%d]\n",
                 __func__, aw8697->state, aw8697->activate_mode, aw8697->ram_vbat_comp);
 #endif
     mutex_lock(&aw8697->lock);
@@ -9938,7 +9938,7 @@ static int aw8697_vibrator_init(struct aw8697 *aw8697)
 {
     int ret = 0;
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
 #ifdef TIMED_OUTPUT
     aw8697->to_dev.name = "vibrator";
@@ -10185,7 +10185,7 @@ static int aw8697_parse_dt(struct device *dev, struct aw8697 *aw8697,
 
 static int aw8697_hw_reset(struct aw8697 *aw8697)
 {
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     if (aw8697 && gpio_is_valid(aw8697->reset_gpio)) {
         gpio_set_value_cansleep(aw8697->reset_gpio, 0);
@@ -10254,7 +10254,7 @@ static int aw8697_read_chipid(struct aw8697 *aw8697)
         }
         switch (reg) {
         case AW8697_CHIPID:
-            pr_err("%s aw8697 detected\n", __func__);
+            pr_info("%s aw8697 detected\n", __func__);
             aw8697->chipid = AW8697_CHIPID;
             //aw8697->flags |= AW8697_FLAG_SKIP_INTERRUPTS;
             aw8697_haptic_softreset(aw8697);
@@ -10374,7 +10374,7 @@ static int aw8697_i2c_probe(struct i2c_client *i2c)
     int irq_flags = 0;
     int ret = -1;
 
-    pr_err("%s enter\n", __func__);
+    pr_debug("%s enter\n", __func__);
 
     AW8697_HAPTIC_RAM_VBAT_COMP_GAIN = 0x80;
 
@@ -10506,7 +10506,7 @@ static int aw8697_i2c_probe(struct i2c_client *i2c)
     aw8697->motor_old_test_mode = 0;
 #endif
 
-    pr_err("%s probe completed successfully!\n", __func__);
+    pr_info("%s probe completed successfully!\n", __func__);
 
     return 0;
 
@@ -10599,7 +10599,7 @@ static int __init aw8697_i2c_init(void)
 {
     int ret = 0;
 
-    pr_err("aw8697 driver version %s\n", AW8697_VERSION);
+    pr_info("aw8697 driver version %s\n", AW8697_VERSION);
 
     ret = i2c_add_driver(&aw8697_i2c_driver);
     if(ret){
