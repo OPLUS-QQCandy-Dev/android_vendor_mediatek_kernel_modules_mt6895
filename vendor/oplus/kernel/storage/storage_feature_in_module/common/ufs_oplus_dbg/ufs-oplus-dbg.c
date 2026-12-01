@@ -1310,7 +1310,7 @@ static void iostack_monitor_work(struct work_struct *work)
 			mcq_irqs += kstat_irqs_usr(host->mcq_intr_info[i].irq);
 		}
 	}
-	pr_err("iostack:hba_irqs = %d, mcq_irqs = %d, self-block = %d\n", hba_irqs, mcq_irqs, self_block);
+	pr_debug("iostack:hba_irqs = %d, mcq_irqs = %d, self-block = %d\n", hba_irqs, mcq_irqs, self_block);
 	schedule_delayed_work(&host->iostack_work, IOSTACK_WORK_DELAY);
 }
 #endif

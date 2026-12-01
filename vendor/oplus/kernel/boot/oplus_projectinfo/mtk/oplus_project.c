@@ -116,7 +116,7 @@ static void init_project_version(void)
 			local_ProjectInfoCDT.nDataBCDT.Feature[i] = ret ? 0 : tmp_feature[3];
 
 			if (ret) {
-				pr_err("init_project_version_newcdt nFeature[%d]: %s %u fail",
+				pr_debug("init_project_version_newcdt nFeature[%d]: %s %u fail",
 					i, feature_node, local_ProjectInfoCDT.nDataBCDT.Feature[i]);
 			}
 		}
@@ -166,7 +166,7 @@ static void init_project_version(void)
 		g_project = &local_ProjectInfoCDT;
 
 		if (g_project->nDataBCDT.ProjectNo < 100000) {
-			pr_err("KE new cdt newcdt:%u nVersion:%u Project:%u, Dtsi:%u, Audio:%u, nRF:%u, "\
+			pr_info("KE new cdt newcdt:%u nVersion:%u Project:%u, Dtsi:%u, Audio:%u, nRF:%u, "\
 				"PCB:%u eng_version:%u confidential:%u\n",
 				newcdt,
 				g_project->Version,
@@ -178,13 +178,13 @@ static void init_project_version(void)
 				g_project->nDataECDT.Version,
 				g_project->nDataECDT.Is_confidential);
 
-			pr_err("Feature is: ");
+			pr_debug("Feature is: ");
 			for (i = 0; i < FEATURE_COUNT; i++) {
-				pr_err("[%d]:%u\t", i, g_project->nDataBCDT.Feature[i]);
+				pr_debug("[%d]:%u\t", i, g_project->nDataBCDT.Feature[i]);
 			}
-			pr_err("\n");
+			pr_debug("\n");
 		} else {
-			pr_err("KE new cdt newcdt:%u nVersion:%u Project:%X, Dtsi:%X, Audio:%X, nRF:%u, "\
+			pr_info("KE new cdt newcdt:%u nVersion:%u Project:%X, Dtsi:%X, Audio:%X, nRF:%u, "\
 				"PCB:%u eng_version:%u confidential:%u\n",
 				newcdt,
 				g_project->Version,
@@ -195,21 +195,21 @@ static void init_project_version(void)
 				g_project->nDataSCDT.PCB,
 				g_project->nDataECDT.Version,
 				g_project->nDataECDT.Is_confidential);
-			pr_err("Feature is: ");
+			pr_debug("Feature is: ");
 			for (i = 0; i < FEATURE_COUNT; i++) {
-				pr_err("[%d]:%u\t", i, g_project->nDataBCDT.Feature[i]);
+				pr_debug("[%d]:%u\t", i, g_project->nDataBCDT.Feature[i]);
 			}
-			pr_err("\n");
+			pr_debug("\n");
 		}
 
-		pr_err("OCP: %d 0x%x %c %d 0x%x %c\n",
+		pr_info("OCP: %d 0x%x %c %d 0x%x %c\n",
 			g_project->nDataSCDT.PmicOcp[0],
 			g_project->nDataSCDT.PmicOcp[1],
 			g_project->nDataSCDT.PmicOcp[2],
 			g_project->nDataSCDT.PmicOcp[3],
 			g_project->nDataSCDT.PmicOcp[4],
 			g_project->nDataSCDT.PmicOcp[5]);
-		pr_err("oplus project info loading finished\n");
+		pr_info("oplus project info loading finished\n");
 	}
 
 put_node:
@@ -606,7 +606,7 @@ static int __init oplus_project_init(void)
 {
 	struct proc_dir_entry *p_entry;
 
-	pr_err("oplus_project_init start\n");
+	pr_info("oplus_project_init start\n");
 	oplus_info = proc_mkdir("oplusVersion", NULL);
 
 	if (!oplus_info) {

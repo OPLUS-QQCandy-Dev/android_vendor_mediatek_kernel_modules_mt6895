@@ -41,7 +41,7 @@
 #define MICRON_VENDOR_ID 255
 #define DEVINFO_NAME "devinfo"
 #define MAX_CMDLINE_PARAM_LEN 1024
-#define dev_msg(msg, arg...) pr_err("devinfo:" msg, ##arg);
+#define dev_msg(msg, arg...) pr_debug("devinfo:" msg, ##arg);
 #define MAX_CMD_LENGTH 32
 #define BOARD_GPIO_SUPPORT 4
 #define MAIN_BOARD_SUPPORT 256
@@ -1338,7 +1338,7 @@ static int get_process_name(char *process_name) {
 	}
 
 	if(vendor_process_tmp == NULL) {
-		pr_err("can't find vendor_processes key-value pair, mr5_value is %d\n", vendor_id_tmp);
+		pr_debug("can't find vendor_processes key-value pair, mr5_value is %d\n", vendor_id_tmp);
 		return -1;
 	}
 
@@ -1480,7 +1480,7 @@ static int __attribute__((__unused__)) init_ddr_vendor_size(struct device_info *
 	snprintf(ddr_manufacture, sizeof(ddr_manufacture), "%s|%s|%dG", vendor_name, process_name, (rk_size[0] +  rk_size[1]) * DRAMC_SIZE_UNIT);
 
 	memcpy(info->manufacture, ddr_manufacture, strlen(ddr_manufacture) > 31?31:strlen(ddr_manufacture));
-	pr_err("device_info.vendor_size= %s\n", ddr_manufacture);
+	pr_info("device_info.vendor_size= %s\n", ddr_manufacture);
 	kfree(mr_info);
 	mr_info = NULL;
 	return register_devinfo("ddr", info);
@@ -1573,7 +1573,7 @@ static int __attribute__((__unused__)) init_ddr_vendor_size(struct device_info *
 	}
 
 	snprintf(info->manufacture, DDR_INFO_LEN - 1, "%s|%s|%uG", ddr_manufacture, process_name, ddr_size_int);
-	pr_err("device_info.vendor_size= %s\n", info->manufacture);
+	pr_info("device_info.vendor_size= %s\n", info->manufacture);
 
 	return register_devinfo("ddr", info);
 }
