@@ -143,7 +143,7 @@ int battery_log_ops_register(struct battery_log_ops *ops)
 	}
 	if (!l_dev) {
 		g_ops_register_fail[register_fail_num++] = ops;
-		chg_err("l_dev is not ready, ops register when l_dev is ready\n");
+		chg_debug("l_dev is not ready, ops register when l_dev is ready\n");
 		return -EINVAL;
 	}
 

@@ -378,7 +378,7 @@ static int mt6375_gauge_dump_registers(struct mt6375_priv *priv)
 		{ .reg = MT6375_REG_AUXADC_NAG_18, .name = "NAG_18" },
 	};
 
-	dev_err(priv->dev, "%s, ++\n", __func__);
+	dev_dbg(priv->dev, "%s, ++\n", __func__);
 	for (i = 0; i < ARRAY_SIZE(regs); i++) {
 		ret = regmap_read(priv->regmap, regs[i].reg, &val);
 		if (ret) {
@@ -395,8 +395,8 @@ static int mt6375_gauge_dump_registers(struct mt6375_priv *priv)
 				    "%s(0x%X) = 0x%02X, ", regs[i].name, regs[i].reg, val);
 	}
 
-	dev_err(priv->dev, "%s\n", buf);
-	dev_err(priv->dev, "%s, --\n", __func__);
+	dev_dbg(priv->dev, "%s\n", buf);
+	dev_dbg(priv->dev, "%s, --\n", __func__);
 
 	return 0;
 }

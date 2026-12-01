@@ -328,7 +328,7 @@ void enable_gauge_irq(struct mtk_gauge *gauge,
 	gm = get_mtk_battery();
 
 	if (!gm) {
-		pr_err("%s:gm is null\n", __func__);
+		pr_debug("%s:gm is null\n", __func__);
 		return;
 	}
 
@@ -380,7 +380,7 @@ struct mtk_battery *get_mtk_battery(void)
 		psy = power_supply_get_by_name("mtk-battery");
 #endif
 		if (psy == NULL) {
-			pr_err("[%s] psy is not rdy\n", __func__);
+			pr_debug("[%s] psy is not rdy\n", __func__);
 			return NULL;
 		}
 		bm = (struct mtk_battery_manager *)power_supply_get_drvdata(psy);
@@ -4320,7 +4320,7 @@ int battery_init(struct platform_device *pdev)
 
 	g_switch_ntc = of_get_named_gpio(pdev->dev.of_node, "ntc_switch_gpio", 0);
 	if (g_switch_ntc < 0) {
-		pr_err("ntc_switch_gpio < 0 !!!\r\n");
+		pr_debug("ntc_switch_gpio < 0 !!!\r\n");
 		g_switch_ntc = 0;
 	}
 

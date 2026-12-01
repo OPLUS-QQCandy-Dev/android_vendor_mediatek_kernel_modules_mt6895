@@ -4478,7 +4478,7 @@ static int oplus_mt6375_check_charging_enable(void)
 	if (rc < 0) {
 		chg_debug("charger_dev_is_powerpath_enabled fail\n");
 	}
-	chg_err("enable = %d,power_path_en = %d\n",enable,power_path_en);
+	chg_debug("enable = %d,power_path_en = %d\n",enable,power_path_en);
 
 	return (power_path_en && enable);
 }
@@ -4634,7 +4634,7 @@ void oplus_chg_choose_gauge_curve(int index_curve)
 	if ((target_index_curve < CHARGER_NORMAL_CHG_CURVE) || (target_index_curve > CHARGER_FASTCHG_VOOC_AND_QCPD_CURVE))
 		target_index_curve = CHARGER_NORMAL_CHG_CURVE;
 
-	chg_err("target_index_curve=%d, last_curve_index=%d, index_curve=%d, svooc_30w_adapter is %s\n",
+	chg_debug("target_index_curve=%d, last_curve_index=%d, index_curve=%d, svooc_30w_adapter is %s\n",
 					target_index_curve,
                                         last_curve_index,
 					index_curve,
@@ -6010,7 +6010,7 @@ static __s16 oplus_res_to_temp(struct ntc_temp *ntc_param)
 
 	/* convert register to temperature */
 	chg_tmp = oplus_ch_thermistor_conver_temp(tres, ntc_param);
-	pr_err("%s:[subboard_temp] tres :%d,chg_tmp :%d\n", __func__, tres, chg_tmp);
+	pr_debug("%s:[subboard_temp] tres :%d,chg_tmp :%d\n", __func__, tres, chg_tmp);
 	return chg_tmp;
 }
 
@@ -6032,7 +6032,7 @@ static int oplus_get_temp_volt(struct ntc_temp *ntc_param)
 		break;
 	case NTC_CHARGER_IC:
 		if (!pinfo->chargeric_temp_chan) {
-			chg_err("chargeric_temp_chan NULL\n");
+			chg_debug("chargeric_temp_chan NULL\n");
 			return -1;
 		}
 		temp_chan = pinfo->chargeric_temp_chan;
@@ -6067,7 +6067,7 @@ static int oplus_get_temp_volt(struct ntc_temp *ntc_param)
 	if (ntc_temp_volt < 0) {
 		ntc_temp_volt = ntc_param->i_25c_volt;
 	}
-	chg_err("e_ntc_type = %d,ntc_temp_volt = %d\n",ntc_param->e_ntc_type,ntc_temp_volt);
+	chg_debug("e_ntc_type = %d,ntc_temp_volt = %d\n",ntc_param->e_ntc_type,ntc_temp_volt);
 //	ntc_temp_volt = ntc_temp_volt * 1500 / 4096;
 	return ntc_temp_volt;
 }
@@ -6191,7 +6191,7 @@ int oplus_force_get_subboard_temp(void)
 	} else {
 		pinfo->i_sub_board_temp = subboard_temp / 10;
 	}
-	chg_err("subboard_temp:%d,volt:%d\n", pinfo->i_sub_board_temp, ntc_param.ui_dwvolt);
+	chg_debug("subboard_temp:%d,volt:%d\n", pinfo->i_sub_board_temp, ntc_param.ui_dwvolt);
 	if (get_eng_version() == HIGH_TEMP_AGING) {
 		chg_err("CONFIG_HIGH_TEMP_VERSION enable here, force batt_temp < 690 \n");
 		if (pinfo->i_sub_board_temp > 690) {
@@ -6238,7 +6238,7 @@ int oplus_get_chargeric_temp(void)
 	} else {
 		pinfo->chargeric_temp = chargeric_temp / 10;
 	}
-	chg_err("chargeric_temp:%d,volt:%d\n", pinfo->chargeric_temp, ntc_param.ui_dwvolt);
+	chg_debug("chargeric_temp:%d,volt:%d\n", pinfo->chargeric_temp, ntc_param.ui_dwvolt);
 
 	return pinfo->chargeric_temp;
 }
@@ -6384,7 +6384,7 @@ bool oplus_ccdetect_support_check(void)
 	if (oplus_ccdetect_check_is_gpio(chip) == true)
 		return true;
 
-	chg_err("not support, return false\n");
+	chg_debug("not support, return false\n");
 
 	return false;
 }
@@ -6782,7 +6782,7 @@ static bool oplus_usbtemp_check_is_support(void)
 	if (oplus_usbtemp_check_is_platpmic(chip) == true)
 		return true;
 
-	chg_err("not support, return false\n");
+	chg_debug("not support, return false\n");
 
 	return false;
 }
@@ -8012,7 +8012,7 @@ int oplus_chg_get_charger_subtype(void)
 	}
 #endif
 
-	chg_err("charg_subtype = %d, pd_type = %d, fast_chg_type = %d\n", charg_subtype, pinfo->pd_type, fast_chg_type);
+	chg_debug("charg_subtype = %d, pd_type = %d, fast_chg_type = %d\n", charg_subtype, pinfo->pd_type, fast_chg_type);
 	return charg_subtype;
 }
 EXPORT_SYMBOL(oplus_chg_get_charger_subtype);
@@ -8525,7 +8525,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	pinfo->chargeric_temp_chan = devm_iio_channel_get(oplus_chip->dev, "auxadc5-chargeric_temp");
 	if (IS_ERR(pinfo->chargeric_temp_chan)) {
-		chg_err("Couldn't get chargeric_temp_chan...\n");
+		chg_debug("Couldn't get chargeric_temp_chan...\n");
 		pinfo->chargeric_temp_chan = NULL;
 	}
 

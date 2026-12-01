@@ -335,7 +335,7 @@ int disable_shutdown_cond(struct mtk_battery *gm, int shutdown_cond)
 	int vbat = 0;
 
 	if (gm->bm == NULL) {
-		pr_err("[%s]battery manager is not rdy\n",
+		pr_debug("[%s]battery manager is not rdy\n",
 				__func__);
 		return 0;
 	}
@@ -394,7 +394,7 @@ int get_shutdown_cond(struct mtk_battery *gm)
 	vbat = gauge_get_int_property(gm, GAUGE_PROP_BATTERY_VOLTAGE);
 
 	if (gm->bm == NULL) {
-		pr_err("[%s]battery manager is not rdy\n",
+		pr_debug("[%s]battery manager is not rdy\n",
 				__func__);
 		return 1;
 	}
@@ -574,7 +574,7 @@ int set_shutdown_cond(struct mtk_battery *gm, int shutdown_cond)
 	ktime_t now;
 
 	if (gm->bm == NULL) {
-		pr_err("[%s]battery manager is not rdy\n",
+		pr_debug("[%s]battery manager is not rdy\n",
 				__func__);
 		return 0;
 	}
@@ -742,7 +742,7 @@ void battery_update(struct mtk_battery_manager *bm)
 	int vbat1 = 0, vbat2 = 0, real_uisoc = 0, real_quse = 0;
 
 	if (bm == NULL) {
-		pr_err("[%s]battery manager is not rdy\n",
+		pr_debug("[%s]battery manager is not rdy\n",
 				__func__);
 		return;
 	}

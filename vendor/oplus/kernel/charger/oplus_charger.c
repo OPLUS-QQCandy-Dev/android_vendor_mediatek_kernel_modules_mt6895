@@ -5413,12 +5413,12 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 		chip->subboard_ntc_abnormal_current = 0;
 		chip->subboard_ntc_abnormal_cool_down = 0;
 	}
-	chg_err("subboard_ntc_abnormal_cool_down:%d\n", chip->subboard_ntc_abnormal_current);
+	chg_debug("subboard_ntc_abnormal_cool_down:%d\n", chip->subboard_ntc_abnormal_current);
 	rc = of_property_read_u32(node, "oplus,subboard_ntc_abnormal_high_temp", &chip->subboard_ntc_abnormal_high_temp);
 	if (rc) {
 		chip->subboard_ntc_abnormal_high_temp = DEFAULT_SUBBOARD_HIGH_ABNORMAL_TEMP;
 	}
-	chg_err("subboard_ntc_abnormal_cool_down:%d\n", chip->subboard_ntc_abnormal_current);
+	chg_debug("subboard_ntc_abnormal_cool_down:%d\n", chip->subboard_ntc_abnormal_current);
 	chip->subboard_abnormal_method_support = of_property_read_bool(node, "oplus,subboard_abnormal_method_support");
 	chg_err("oplus,subboard_abnormal_method_support is %d\n", chip->subboard_abnormal_method_support);
 	rc = of_property_read_u32(node, "qcom,recharge-mv", &chip->limits.recharge_mv);
@@ -10308,7 +10308,7 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 				chg_err("use pmic_vbat as chip vbat!\n");
 			} else {
 				chip->batt_volt = cp_vbat;
-				chg_err("use cp_vbat as chip vbat!\n");
+				chg_debug("use cp_vbat as chip vbat!\n");
 			}
 		} else {
 			if (chip->charger_exist) {
@@ -10327,7 +10327,7 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 					chg_err("use pmic_vbat as chip vbat!\n");
 				} else {
 					chip->batt_volt = cp_vbat;
-					chg_err("use cp_vbat as chip vbat!\n");
+					chg_debug("use cp_vbat as chip vbat!\n");
 				}
 			} else {
 				chip->batt_volt = oplus_gauge_get_batt_mvolts();
