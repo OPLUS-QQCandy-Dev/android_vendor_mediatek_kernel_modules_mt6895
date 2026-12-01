@@ -2872,7 +2872,7 @@ void mml_update_array(u32 comp_id, struct mml_task_reuse *reuse,
 #ifdef CONFIG_TRACING
 static noinline int tracing_mark_write(char *buf)
 {
-	trace_puts(buf);
+	pr_debug("%s", buf);
 	return 0;
 }
 #endif

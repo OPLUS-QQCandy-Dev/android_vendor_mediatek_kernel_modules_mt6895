@@ -206,7 +206,7 @@ int fqm_dump(struct seq_file *s, void *v)
 
 static noinline int tracing_mark_write(const char *buf)
 {
-	trace_printk("%s", buf);
+	pr_debug("%s", buf);
 	return 0;
 }
 
@@ -429,7 +429,7 @@ void freq_qos_add_request_handler(void *unused, struct freq_constraints *qos,
 	schedule_delayed_work(&new_moni->delay_work, FQM_PERIOD * HZ);
 
 	if (unlikely(g_fqm_debug_enable)) {
-		trace_printk("%s: comm=%s type=%d value=%d ret=%d\n", __func__, task->comm, type, value, ret);
+		pr_debug("%s: comm=%s type=%d value=%d ret=%d\n", __func__, task->comm, type, value, ret);
 		pr_info("new_moni add! cpu=%d request_from pid=%d comm=%s last_update_time=%llu callstack:(%ps<-%ps<-%ps<-%ps)\n",
 		new_moni->cpu, task->pid, task->comm, new_moni->last_update_time, (void *)new_moni->callstack[0],
 		(void *)new_moni->callstack[1], (void *)new_moni->callstack[2], (void *)new_moni->callstack[3]);

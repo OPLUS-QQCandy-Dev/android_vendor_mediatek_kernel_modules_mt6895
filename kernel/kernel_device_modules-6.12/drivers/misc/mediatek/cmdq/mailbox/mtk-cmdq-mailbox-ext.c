@@ -354,11 +354,11 @@ static noinline int tracing_mark_write(const char *buf)
 {
 #if IS_ENABLED(CONFIG_MTK_CMDQ_DEBUG)
 #if IS_ENABLED(CONFIG_TRACING)
-	trace_puts(buf);
+	pr_debug("%s", buf);
 #endif
 #else
 	if(cmdq_ftrace_ena)
-		trace_puts(buf);
+		pr_debug("%s", buf);
 #endif
 	return 0;
 }

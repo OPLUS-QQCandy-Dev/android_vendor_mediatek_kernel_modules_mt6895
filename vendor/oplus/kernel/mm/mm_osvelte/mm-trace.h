@@ -18,7 +18,7 @@
 
 static noinline void tracing_mark_write(const char *buf)
 {
-	trace_puts(buf);
+	pr_debug("%s\n", buf);
 }
 
 #define WRITE_MSG(format_begin, format_end, track_name, name, value) { \

@@ -26,11 +26,11 @@ static noinline int tracing_mark_write(const char *buf)
 {
 #if IS_ENABLED(CONFIG_MTK_DISP_LOGGER)
 #ifdef CONFIG_TRACING
-	trace_puts(buf);
+	pr_debug("%s", buf);
 #endif
 #else
 	if(g_trace_log)
-		trace_puts(buf);
+		pr_debug("%s", buf);
 #endif
 
 	return 0;
