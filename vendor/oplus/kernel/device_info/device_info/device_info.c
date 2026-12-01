@@ -1407,7 +1407,7 @@ static int __attribute__((__unused__)) init_ddr_vendor_size(struct device_info *
 			shift = path_configs[i].shift;
 			break;
 		}
-		pr_err("%s node not found\n", path_configs[i].path);
+		pr_debug("%s node not found\n", path_configs[i].path);
 	}
 
 	if (!mem_node) {

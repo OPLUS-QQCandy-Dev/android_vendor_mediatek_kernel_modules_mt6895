@@ -9304,11 +9304,31 @@ static void mtk_crtc_update_ddp_state(struct drm_crtc *crtc,
 		if (mtk_drm->no_hwc_overlap)
 			pan_disp_frame_weight = pan_disp_frame_weight * mtk_drm->no_hwc_overlap;
 
-		if (mtk_drm_helper_get_opt(mtk_drm->helper_opt, MTK_DRM_OPT_HRT))
-			DDPMSG("%s frame:%u correct invalid hrt to:%u, mode:%llu->%llu\n",
-				__func__, prop_lye_idx, pan_disp_frame_weight,
-				old_mtk_state->prop_val[CRTC_PROP_DISP_MODE_IDX],
-				crtc_state->prop_val[CRTC_PROP_DISP_MODE_IDX]);
+		if (mtk_drm_helper_get_opt(mtk_drm->helper_opt, MTK_DRM_OPT_HRT)) {
+			static bool no_hwc_hrt_logged;
+			static u32 last_pan_weight;
+			static u64 last_old_mode;
+			static u64 last_new_mode;
+			u64 old_mode = old_mtk_state->prop_val[CRTC_PROP_DISP_MODE_IDX];
+			u64 new_mode = crtc_state->prop_val[CRTC_PROP_DISP_MODE_IDX];
+
+			if (!no_hwc_hrt_logged ||
+			    last_pan_weight != pan_disp_frame_weight ||
+			    last_old_mode != old_mode ||
+			    last_new_mode != new_mode) {
+				DDPMSG("%s frame:%u correct invalid hrt to:%u, mode:%llu->%llu\n",
+					__func__, prop_lye_idx, pan_disp_frame_weight,
+					old_mode, new_mode);
+				no_hwc_hrt_logged = true;
+				last_pan_weight = pan_disp_frame_weight;
+				last_old_mode = old_mode;
+				last_new_mode = new_mode;
+			} else {
+				DDPINFO("%s frame:%u correct invalid hrt to:%u, mode:%llu->%llu\n",
+					__func__, prop_lye_idx, pan_disp_frame_weight,
+					old_mode, new_mode);
+			}
+		}
 		/*
 		 * prop_lye_idx is 0 when suspend. Update display mode to avoid
 		 * the dsi params not sync with the mode of new crtc state.
