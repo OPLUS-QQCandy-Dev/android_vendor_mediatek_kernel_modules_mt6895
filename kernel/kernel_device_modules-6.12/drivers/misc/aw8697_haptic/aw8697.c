@@ -4507,14 +4507,27 @@ static int aw8697_haptic_softreset(struct aw8697 *aw8697)
     return 0;
 }
 
-static int aw8697_haptic_active(struct aw8697 *aw8697)
+static int aw8697_haptic_active_uvlo_masked(struct aw8697 *aw8697)
 {
     aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
             AW8697_BIT_SYSCTRL_WORK_MODE_MASK, AW8697_BIT_SYSCTRL_ACTIVE);
     aw8697_interrupt_clear(aw8697);
+    return 0;
+}
+
+static int aw8697_haptic_active(struct aw8697 *aw8697)
+{
+    aw8697_haptic_active_uvlo_masked(aw8697);
     aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSINTM,
             AW8697_BIT_SYSINTM_UVLO_MASK, AW8697_BIT_SYSINTM_UVLO_EN);
     return 0;
+}
+
+static void aw8697_haptic_enable_uvlo_irq(struct aw8697 *aw8697)
+{
+    aw8697_interrupt_clear(aw8697);
+    aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSINTM,
+            AW8697_BIT_SYSINTM_UVLO_MASK, AW8697_BIT_SYSINTM_UVLO_EN);
 }
 
 static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mode)
@@ -4538,19 +4551,20 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_DISABLE);
             }
-            aw8697_haptic_active(aw8697);
+            aw8697_haptic_active_uvlo_masked(aw8697);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_ENABLE);
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK&AW8697_BIT_SYSCTRL_WORK_MODE_MASK,
                         AW8697_BIT_SYSCTRL_BST_MODE_BOOST|AW8697_BIT_SYSCTRL_STANDBY);
-                aw8697_haptic_active(aw8697);
+                aw8697_haptic_active_uvlo_masked(aw8697);
             } else {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK, AW8697_BIT_SYSCTRL_BST_MODE_BOOST);
             }
             mdelay(2);
+            aw8697_haptic_enable_uvlo_irq(aw8697);
             break;
         case AW8697_HAPTIC_RAM_LOOP_MODE:
             aw8697->play_mode = AW8697_HAPTIC_RAM_LOOP_MODE;
@@ -4563,19 +4577,20 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_DISABLE);
             }
 
-           aw8697_haptic_active(aw8697);
+            aw8697_haptic_active_uvlo_masked(aw8697);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_ENABLE);
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK&AW8697_BIT_SYSCTRL_WORK_MODE_MASK,
                         AW8697_BIT_SYSCTRL_BST_MODE_BOOST|AW8697_BIT_SYSCTRL_STANDBY);
-                aw8697_haptic_active(aw8697);
+                aw8697_haptic_active_uvlo_masked(aw8697);
             } else {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK, AW8697_BIT_SYSCTRL_BST_MODE_BOOST);
             }
             mdelay(2);
+            aw8697_haptic_enable_uvlo_irq(aw8697);
             break;
         case AW8697_HAPTIC_RTP_MODE:
             aw8697->play_mode = AW8697_HAPTIC_RTP_MODE;
@@ -4587,19 +4602,20 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RTP_DISABLE);
             }
-            aw8697_haptic_active(aw8697);
+            aw8697_haptic_active_uvlo_masked(aw8697);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RTP_ENABLE);
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK&AW8697_BIT_SYSCTRL_WORK_MODE_MASK,
                         AW8697_BIT_SYSCTRL_BST_MODE_BOOST|AW8697_BIT_SYSCTRL_STANDBY);
-                aw8697_haptic_active(aw8697);
+                aw8697_haptic_active_uvlo_masked(aw8697);
             } else {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK, AW8697_BIT_SYSCTRL_BST_MODE_BOOST);
             }
             mdelay(2);
+            aw8697_haptic_enable_uvlo_irq(aw8697);
             break;
         case AW8697_HAPTIC_TRIG_MODE:
             aw8697->play_mode = AW8697_HAPTIC_TRIG_MODE;
@@ -4611,19 +4627,20 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_DISABLE);
             }
-            aw8697_haptic_active(aw8697);
+            aw8697_haptic_active_uvlo_masked(aw8697);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
                         AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RAM_ENABLE);
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK&AW8697_BIT_SYSCTRL_WORK_MODE_MASK,
                         AW8697_BIT_SYSCTRL_BST_MODE_BOOST|AW8697_BIT_SYSCTRL_STANDBY);
-                aw8697_haptic_active(aw8697);
+                aw8697_haptic_active_uvlo_masked(aw8697);
             } else {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK, AW8697_BIT_SYSCTRL_BST_MODE_BOOST);
             }
             mdelay(2);
+            aw8697_haptic_enable_uvlo_irq(aw8697);
             break;
         case AW8697_HAPTIC_CONT_MODE:
             aw8697->play_mode = AW8697_HAPTIC_CONT_MODE;
