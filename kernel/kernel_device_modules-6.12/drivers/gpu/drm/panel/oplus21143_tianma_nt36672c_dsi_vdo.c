@@ -942,6 +942,32 @@ static int qqcandy_restore_backlight(void *dsi, dcs_write_gce cb, void *handle)
 }
 
 /* The board uses identical link and DSC parameters across all modes. */
+static int qqcandy_ext_param_set(struct drm_panel *panel, struct drm_connector *connector,
+				unsigned int mode)
+{
+	struct mtk_panel_ctx *ctx;
+	struct drm_display_mode *m;
+	unsigned int i = 0;
+
+	if (!panel || !connector)
+		return -EINVAL;
+
+	ctx = find_panel_ctx(panel);
+	if (!ctx || !ctx->ext)
+		return -EINVAL;
+
+	/* Mode IDs follow the connector list after DRM has sorted it. */
+	list_for_each_entry(m, &connector->modes, head) {
+		if (i++ != mode)
+			continue;
+
+		ctx->ext->params = &qqcandy_params;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static int qqcandy_ext_param_get(struct drm_panel *panel, struct drm_connector *connector,
 				struct mtk_panel_params **params, unsigned int mode)
 {
@@ -952,6 +978,7 @@ static int qqcandy_ext_param_get(struct drm_panel *panel, struct drm_connector *
 static struct mtk_panel_funcs qqcandy_ext_funcs = {
 	.reset = qqcandy_reset,
 	.set_backlight_cmdq = qqcandy_set_backlight,
+	.ext_param_set = qqcandy_ext_param_set,
 	.ext_param_get = qqcandy_ext_param_get,
 	.panel_poweron = qqcandy_power_on,
 	.panel_poweroff = qqcandy_power_off,
