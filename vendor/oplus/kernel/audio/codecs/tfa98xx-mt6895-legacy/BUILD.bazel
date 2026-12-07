@@ -1,0 +1,35 @@
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(default_visibility = ["//visibility:public"])
+
+# MT6895 PGZ HAL uses the Oplus v6.5.3 fixed mixer-control contract.
+# This target is intentionally separate from the platform v6.14.2 default.
+define_mgk_ddk_ko(
+    name = "snd-soc-tfa98xx-mt6895-legacy",
+    out = "snd-soc-tfa98xx.ko",
+    srcs = glob(["*.h", "inc/*.h"]) + [
+        "tfa98xx.c",
+        "tfa_container.c",
+        "tfa_dsp.c",
+        "tfa_init.c",
+        "oplus_tfa98xx_feedback.c",
+    ],
+    includes = [".", "inc"],
+    local_defines = [
+        "DEBUG",
+        "TFA_NON_DSP_SOLUTION",
+        "OPLUS_ARCH_EXTENDS",
+        "CONFIG_OPLUS_FEATURE_MM_FEEDBACK",
+    ],
+    copts = ["-Werror", "-Wno-date-time"],
+    ko_deps = [
+        # Direct export is required by mtk-dsp-common_define.h.
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/audio_ipi:audio_ipi",
+        "//kernel_device_modules-6.12/sound/soc/mediatek/common:mtk-sp-spk-amp",
+        "//kernel_device_modules-6.12/sound/soc/mediatek/audio_dsp:snd-soc-audiodsp-common",
+        "//kernel_device_modules-6.12/sound/soc/codecs/multimedia/feedback/bazel:oplus_mm_kevent_fb",
+    ],
+    header_deps = [
+        "//kernel_device_modules-6.12/sound/soc/mediatek/common:ddk_public_headers",
+    ],
+)
