@@ -3,7 +3,9 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#include <linux/bitops.h>
 #include <linux/delay.h>
+#include <linux/io.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -22,10 +24,12 @@
 #endif /* CONFIG_MTK_TINYSYS_SCMI */
 
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+#define SLBC_LEGACY_WAY_SIZE	0x80000UL
 static int slbc_sspm_ready;
 static int scmi_slbc_id;
 static struct scmi_tinysys_info_st *_tinfo;
 static unsigned int scmi_id;
+static bool slbc_legacy_scmi;
 #endif /* CONFIG_MTK_TINYSYS_SCMI */
 static struct slbc_ipi_ops *ipi_ops;
 
@@ -35,6 +39,58 @@ EXPORT_SYMBOL(ipi_ops_ref);
 #endif
 
 static DEFINE_MUTEX(slbc_scmi_lock);
+
+#if IS_ENABLED(CONFIG_MTK_TINYSYS_SCMI)
+static int slbc_legacy_scmi_set_locked(unsigned int cmd, unsigned int arg)
+{
+	int ret;
+	unsigned int local_id, sram_scmi_id;
+
+	if (slbc_sspm_ready != 1)
+		return -ENODEV;
+
+	local_id = ++scmi_id;
+	slbc_sram_write(SLBC_SCMI_AP, local_id);
+
+	ret = scmi_tinysys_common_set(_tinfo->ph, scmi_slbc_id,
+			cmd, arg, 0, 0, 0);
+	if (ret == -ETIMEDOUT) {
+		mdelay(3);
+		sram_scmi_id = slbc_sram_read(SLBC_SCMI_SSPM);
+		if (local_id == sram_scmi_id)
+			ret = 0;
+	}
+
+	return ret;
+}
+
+static int slbc_legacy_scmi_get_locked(unsigned int cmd,
+		struct scmi_tinysys_status *rvalue)
+{
+	int ret;
+	unsigned int local_id, sram_scmi_id;
+
+	if (slbc_sspm_ready != 1)
+		return -ENODEV;
+
+	local_id = ++scmi_id;
+	slbc_sram_write(SLBC_SCMI_AP, local_id);
+
+	ret = scmi_tinysys_common_get(_tinfo->ph, scmi_slbc_id, cmd, rvalue);
+	if (ret == -ETIMEDOUT) {
+		mdelay(3);
+		sram_scmi_id = slbc_sram_read(SLBC_SCMI_SSPM);
+		if (local_id == sram_scmi_id) {
+			ret = 0;
+			rvalue->r1 = slbc_sram_read(SLBC_SCMI_RET1);
+			rvalue->r2 = slbc_sram_read(SLBC_SCMI_RET2);
+			rvalue->r3 = slbc_sram_read(SLBC_SCMI_RET3);
+		}
+	}
+
+	return ret;
+}
+#endif /* CONFIG_MTK_TINYSYS_SCMI */
 
 int slbc_sspm_slb_disable(int disable)
 {
@@ -543,27 +599,48 @@ int _slbc_request_cache_scmi(void *ptr)
 	struct slbc_ipi_data slbc_ipi_d;
 	struct slbc_data *d = (struct slbc_data *)ptr;
 	struct scmi_tinysys_slbc_ctrl_status rvalue = {0};
+	struct scmi_tinysys_status legacy_rval = {0};
 	int ret = 0;
+
+	if (d->type != TP_CACHE) {
+		pr_info("#@# %s(%d) wrong type(0x%x)\n",
+				__func__, __LINE__, d->type);
+		return -1;
+	}
 
 	memset(&slbc_ipi_d, 0, sizeof(slbc_ipi_d));
 	slbc_ipi_d.cmd = IPI_SLBC_CACHE_REQUEST_FROM_AP;
 	slbc_ipi_d.arg1 = d->uid;
 	slbc_ipi_d.arg2 = d->type;
 	slbc_ipi_d.arg3 = d->flag;
-	if (d->type == TP_CACHE) {
+
+	if (!READ_ONCE(slbc_legacy_scmi)) {
 		ret = slbc_scmi_ctrl(&slbc_ipi_d, &rvalue);
 		if (!ret) {
-			d->paddr = (void __iomem *)(long long)rvalue.slbc_resv1;
+			d->paddr = (void __iomem *)(unsigned long)rvalue.slbc_resv1;
 			d->size = rvalue.slbc_resv2;
-			ret = d->ret = rvalue.slbc_resv3;
-		} else {
+			return d->ret = rvalue.slbc_resv3;
+		}
+		if (!READ_ONCE(slbc_legacy_scmi)) {
 			pr_info("#@# %s(%d) return fail(%d)\n",
 					__func__, __LINE__, ret);
-			ret = -1;
+			return -1;
 		}
+	}
+
+	mutex_lock(&slbc_scmi_lock);
+	ret = slbc_legacy_scmi_get_locked(
+			SLBC_IPI(IPI_SLBC_CACHE_REQUEST_FROM_AP, d->uid),
+			&legacy_rval);
+	mutex_unlock(&slbc_scmi_lock);
+	if (!ret) {
+		d->paddr = (void __iomem *)(unsigned long)legacy_rval.r1;
+		d->slot_used = legacy_rval.r2;
+		d->size = SLBC_LEGACY_WAY_SIZE * hweight32(legacy_rval.r2);
+		ret = d->ret = legacy_rval.r3;
 	} else {
-		pr_info("#@# %s(%d) wrong type(0x%x)\n",
-				__func__, __LINE__, d->type);
+		pr_info("#@# %s(%d) return fail(%d)\n",
+				__func__, __LINE__, ret);
 		ret = -1;
 	}
 
@@ -580,27 +657,48 @@ int _slbc_release_cache_scmi(void *ptr)
 	struct slbc_ipi_data slbc_ipi_d;
 	struct slbc_data *d = (struct slbc_data *)ptr;
 	struct scmi_tinysys_slbc_ctrl_status rvalue = {0};
+	struct scmi_tinysys_status legacy_rval = {0};
 	int ret = 0;
+
+	if (d->type != TP_CACHE) {
+		pr_info("#@# %s(%d) wrong type(0x%x)\n",
+				__func__, __LINE__, d->type);
+		return -1;
+	}
 
 	memset(&slbc_ipi_d, 0, sizeof(slbc_ipi_d));
 	slbc_ipi_d.cmd = IPI_SLBC_CACHE_RELEASE_FROM_AP;
 	slbc_ipi_d.arg1 = d->uid;
 	slbc_ipi_d.arg2 = d->type;
 	slbc_ipi_d.arg3 = d->flag;
-	if (d->type == TP_CACHE) {
+
+	if (!READ_ONCE(slbc_legacy_scmi)) {
 		ret = slbc_scmi_ctrl(&slbc_ipi_d, &rvalue);
 		if (!ret) {
-			d->paddr = (void __iomem *)(long long)rvalue.slbc_resv1;
+			d->paddr = (void __iomem *)(unsigned long)rvalue.slbc_resv1;
 			d->size = rvalue.slbc_resv2;
-			ret = d->ret = rvalue.slbc_resv3;
-		} else {
+			return d->ret = rvalue.slbc_resv3;
+		}
+		if (!READ_ONCE(slbc_legacy_scmi)) {
 			pr_info("#@# %s(%d) return fail(%d)\n",
 					__func__, __LINE__, ret);
-			ret = -1;
+			return -1;
 		}
+	}
+
+	mutex_lock(&slbc_scmi_lock);
+	ret = slbc_legacy_scmi_get_locked(
+			SLBC_IPI(IPI_SLBC_CACHE_RELEASE_FROM_AP, d->uid),
+			&legacy_rval);
+	mutex_unlock(&slbc_scmi_lock);
+	if (!ret) {
+		d->paddr = (void __iomem *)(unsigned long)legacy_rval.r1;
+		d->slot_used = legacy_rval.r2;
+		d->size = SLBC_LEGACY_WAY_SIZE * hweight32(legacy_rval.r2);
+		ret = d->ret = legacy_rval.r3;
 	} else {
-		pr_info("#@# %s(%d) wrong type(0x%x)\n",
-				__func__, __LINE__, d->type);
+		pr_info("#@# %s(%d) return fail(%d)\n",
+				__func__, __LINE__, ret);
 		ret = -1;
 	}
 
@@ -652,28 +750,52 @@ int _slbc_request_buffer_scmi(void *ptr)
 	struct slbc_ipi_data slbc_ipi_d;
 	struct slbc_data *d = (struct slbc_data *)ptr;
 	struct scmi_tinysys_slbc_ctrl_status rvalue = {0};
+	struct scmi_tinysys_status legacy_rval = {0};
+	unsigned int legacy_cmd;
 	int ret = 0;
+
+	if (d->type != TP_BUFFER) {
+		pr_info("#@# %s(%d) wrong type(0x%x)\n",
+				__func__, __LINE__, d->type);
+		return -1;
+	}
 
 	memset(&slbc_ipi_d, 0, sizeof(slbc_ipi_d));
 	slbc_ipi_d.cmd = IPI_SLBC_BUFFER_REQUEST_FROM_AP;
 	slbc_ipi_d.arg1 = d->uid;
-	if (d->type == TP_BUFFER) {
+
+	if (!READ_ONCE(slbc_legacy_scmi)) {
 		ret = slbc_scmi_ctrl(&slbc_ipi_d, &rvalue);
 		if (!ret) {
 			//pr_info("slbc request: paddr: %x, size: %d, ref: %d, empty: %d, ret: %d\n",
 			//rvalue.slbc_resv1, rvalue.slbc_resv2, rvalue.slbc_resv3, rvalue.slbc_resv4, rvalue.ret);
-			d->paddr = (void __iomem *)(long long)rvalue.slbc_resv1;
+			d->paddr = (void __iomem *)(unsigned long)rvalue.slbc_resv1;
 			d->size = rvalue.slbc_resv2;
 			d->ref = rvalue.slbc_resv3;
-			ret = d->ret = rvalue.ret;
-		} else {
+			return d->ret = rvalue.ret;
+		}
+		if (!READ_ONCE(slbc_legacy_scmi)) {
 			pr_info("#@# %s(%d) return fail(%d)\n",
 					__func__, __LINE__, ret);
-			ret = -1;
+			return -1;
 		}
+	}
+
+	legacy_cmd = SLBC_IPI(IPI_SLBC_BUFFER_REQUEST_FROM_AP, d->uid);
+	mutex_lock(&slbc_scmi_lock);
+	ret = slbc_legacy_scmi_set_locked(legacy_cmd, slbc_data_to_ui(d));
+	if (!ret)
+		ret = slbc_legacy_scmi_get_locked(legacy_cmd, &legacy_rval);
+	mutex_unlock(&slbc_scmi_lock);
+
+	if (!ret) {
+		d->paddr = (void __iomem *)(unsigned long)legacy_rval.r1;
+		d->slot_used = legacy_rval.r2;
+		d->size = SLBC_LEGACY_WAY_SIZE * hweight32(legacy_rval.r2);
+		ret = d->ret = legacy_rval.r3;
 	} else {
-		pr_info("#@# %s(%d) wrong type(0x%x)\n",
-				__func__, __LINE__, d->type);
+		pr_info("#@# %s(%d) return fail(%d)\n",
+				__func__, __LINE__, ret);
 		ret = -1;
 	}
 
@@ -690,28 +812,52 @@ int _slbc_release_buffer_scmi(void *ptr)
 	struct slbc_ipi_data slbc_ipi_d;
 	struct slbc_data *d = (struct slbc_data *)ptr;
 	struct scmi_tinysys_slbc_ctrl_status rvalue = {0};
+	struct scmi_tinysys_status legacy_rval = {0};
+	unsigned int legacy_cmd;
 	int ret = 0;
+
+	if (d->type != TP_BUFFER) {
+		pr_info("#@# %s(%d) wrong type(0x%x)\n",
+				__func__, __LINE__, d->type);
+		return -1;
+	}
 
 	memset(&slbc_ipi_d, 0, sizeof(slbc_ipi_d));
 	slbc_ipi_d.cmd = IPI_SLBC_BUFFER_RELEASE_FROM_AP;
 	slbc_ipi_d.arg1 = d->uid;
-	if (d->type == TP_BUFFER) {
+
+	if (!READ_ONCE(slbc_legacy_scmi)) {
 		ret = slbc_scmi_ctrl(&slbc_ipi_d, &rvalue);
 		if (!ret) {
 			//pr_info("slbc release: paddr: %x, size: %d, ref: %d, empty: %d, ret: %d\n",
 			//rvalue.slbc_resv1, rvalue.slbc_resv2, rvalue.slbc_resv3, rvalue.slbc_resv4, rvalue.ret);
-			d->paddr = (void __iomem *)(long long)rvalue.slbc_resv1;
+			d->paddr = (void __iomem *)(unsigned long)rvalue.slbc_resv1;
 			d->size = rvalue.slbc_resv2;
 			d->ref = rvalue.slbc_resv3;
-			ret = d->ret = rvalue.ret;
-		} else {
+			return d->ret = rvalue.ret;
+		}
+		if (!READ_ONCE(slbc_legacy_scmi)) {
 			pr_info("#@# %s(%d) return fail(%d)\n",
 					__func__, __LINE__, ret);
-			ret = -1;
+			return -1;
 		}
+	}
+
+	legacy_cmd = SLBC_IPI(IPI_SLBC_BUFFER_RELEASE_FROM_AP, d->uid);
+	mutex_lock(&slbc_scmi_lock);
+	ret = slbc_legacy_scmi_set_locked(legacy_cmd, slbc_data_to_ui(d));
+	if (!ret)
+		ret = slbc_legacy_scmi_get_locked(legacy_cmd, &legacy_rval);
+	mutex_unlock(&slbc_scmi_lock);
+
+	if (!ret) {
+		d->paddr = (void __iomem *)(unsigned long)legacy_rval.r1;
+		d->slot_used = legacy_rval.r2;
+		d->size = SLBC_LEGACY_WAY_SIZE * hweight32(legacy_rval.r2);
+		ret = d->ret = legacy_rval.r3;
 	} else {
-		pr_info("#@# %s(%d) wrong type(0x%x)\n",
-				__func__, __LINE__, d->type);
+		pr_info("#@# %s(%d) return fail(%d)\n",
+				__func__, __LINE__, ret);
 		ret = -1;
 	}
 
@@ -882,44 +1028,74 @@ int slbc_scmi_ctrl(void *buffer, void *ptr)
 
 	mutex_lock(&slbc_scmi_lock);
 
-	local_id = ++scmi_id;
-	slbc_sram_write(SLBC_SCMI_AP, local_id);
+	if (!READ_ONCE(slbc_legacy_scmi)) {
+		local_id = ++scmi_id;
+		slbc_sram_write(SLBC_SCMI_AP, local_id);
 
-	ret = scmi_tinysys_slbc_ctrl(_tinfo->ph, slbc_ipi_d->cmd, slbc_ipi_d->arg1,
-		slbc_ipi_d->arg2, slbc_ipi_d->arg3, slbc_ipi_d->arg4, rvalue);
+		ret = scmi_tinysys_slbc_ctrl(_tinfo->ph, slbc_ipi_d->cmd, slbc_ipi_d->arg1,
+			slbc_ipi_d->arg2, slbc_ipi_d->arg3, slbc_ipi_d->arg4, rvalue);
 
-	/* scmi timeout WA */
-	if (ret == -ETIMEDOUT) {
-		mdelay(3);
-		sram_scmi_id = slbc_sram_read(SLBC_SCMI_SSPM);
-		if (local_id == sram_scmi_id) {
-			ret = 0;
-			rvalue->slbc_resv1 = slbc_sram_read(SLBC_SCMI_RET1);
-			rvalue->slbc_resv2 = slbc_sram_read(SLBC_SCMI_RET2);
-			rvalue->slbc_resv3 = slbc_sram_read(SLBC_SCMI_RET3);
-			rvalue->slbc_resv4 = slbc_sram_read(SLBC_SCMI_RET4);
-			rvalue->ret = slbc_sram_read(SLBC_SCMI_RET_VAL);
-			pr_info("slbc scmi timed out!(id=%u) return 0x%x 0x%x 0x%x 0x%x ret=%u",
-					local_id,
-					rvalue->slbc_resv1,
-					rvalue->slbc_resv2,
-					rvalue->slbc_resv3,
-					rvalue->slbc_resv4,
-					rvalue->ret);
-			SLBC_TRACE_REC(LVL_ERR, TYPE_N, 0, ret,
-					"slbc scmi timed out!(id=%u) return 0x%x 0x%x 0x%x 0x%x ret=%u",
-					local_id,
-					rvalue->slbc_resv1,
-					rvalue->slbc_resv2,
-					rvalue->slbc_resv3,
-					rvalue->slbc_resv4,
-					rvalue->ret);
-		} else {
-			pr_info("slbc scmi timed out and scmi id mismatched(%u,%u)\n", local_id, sram_scmi_id);
-			SLBC_TRACE_REC(LVL_ERR, TYPE_N, 0, ret,
-					"slbc scmi timed out and scmi id mismatched(%u,%u)",
-					local_id,
-					sram_scmi_id);
+		/* scmi timeout WA */
+		if (ret == -ETIMEDOUT) {
+			mdelay(3);
+			sram_scmi_id = slbc_sram_read(SLBC_SCMI_SSPM);
+			if (local_id == sram_scmi_id) {
+				ret = 0;
+				rvalue->slbc_resv1 = slbc_sram_read(SLBC_SCMI_RET1);
+				rvalue->slbc_resv2 = slbc_sram_read(SLBC_SCMI_RET2);
+				rvalue->slbc_resv3 = slbc_sram_read(SLBC_SCMI_RET3);
+				rvalue->slbc_resv4 = slbc_sram_read(SLBC_SCMI_RET4);
+				rvalue->ret = slbc_sram_read(SLBC_SCMI_RET_VAL);
+				pr_info("slbc scmi timed out!(id=%u) return 0x%x 0x%x 0x%x 0x%x ret=%u",
+						local_id,
+						rvalue->slbc_resv1,
+						rvalue->slbc_resv2,
+						rvalue->slbc_resv3,
+						rvalue->slbc_resv4,
+						rvalue->ret);
+				SLBC_TRACE_REC(LVL_ERR, TYPE_N, 0, ret,
+						"slbc scmi timed out!(id=%u) return 0x%x 0x%x 0x%x 0x%x ret=%u",
+						local_id,
+						rvalue->slbc_resv1,
+						rvalue->slbc_resv2,
+						rvalue->slbc_resv3,
+						rvalue->slbc_resv4,
+						rvalue->ret);
+			} else {
+				pr_info("slbc scmi timed out and scmi id mismatched(%u,%u)\n", local_id, sram_scmi_id);
+				SLBC_TRACE_REC(LVL_ERR, TYPE_N, 0, ret,
+						"slbc scmi timed out and scmi id mismatched(%u,%u)",
+						local_id,
+						sram_scmi_id);
+			}
+		}
+
+		if (ret == -ENOENT || ret == -EOPNOTSUPP) {
+			WRITE_ONCE(slbc_legacy_scmi, true);
+			pr_notice("slbc: TINYSYS_SLBC_CTRL unsupported (ret=%d, cmd=%u), switching to legacy common_set/get SCMI\n",
+					ret, slbc_ipi_d->cmd);
+		}
+	}
+
+	if (READ_ONCE(slbc_legacy_scmi)) {
+		switch (slbc_ipi_d->cmd) {
+		case IPI_SLBC_ENABLE:
+		case IPI_SLBC_SUSPEND_RESUME_NOTIFY:
+		case IPI_SLBC_FORCE:
+		case IPI_SLBC_MIC_NUM:
+		case IPI_SLBC_INNER:
+		case IPI_SLBC_OUTER:
+		case IPI_SLB_DISABLE:
+		case IPI_SLC_DISABLE:
+			ret = slbc_legacy_scmi_set_locked(slbc_ipi_d->cmd, slbc_ipi_d->arg1);
+			if (!ret && rvalue)
+				memset(rvalue, 0, sizeof(*rvalue));
+			break;
+		default:
+			if (rvalue)
+				memset(rvalue, 0, sizeof(*rvalue));
+			ret = -EOPNOTSUPP;
+			break;
 		}
 	}
 

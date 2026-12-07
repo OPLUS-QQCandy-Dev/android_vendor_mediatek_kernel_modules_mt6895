@@ -39,22 +39,22 @@ void wait_vcp_ready_to_reboot(void)
 	for (retry = VCP_AWAKE_TIMEOUT; retry > 0; retry--) {
 		if (!infra_vcp_support) {
 			C0_H0 = readl(VCP_GPR_C0_H0_REBOOT);
-			if (vcpreg.twohart)
+			if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 				C0_H1 = readl(VCP_GPR_C0_H1_REBOOT);
 
 			if (vcpreg.core_nums == 2) {
 				C1_H0 = readl(VCP_GPR_C1_H0_REBOOT);
-				if (vcpreg.twohart)
+				if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 					C1_H1 = readl(VCP_GPR_C1_H1_REBOOT);
 			}
 		} else {
 			C0_H0 = readl(VCP_INFRA_GPR_C0_H0_REBOOT);
-			if (vcpreg.twohart)
+			if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 				C0_H1 = readl(VCP_INFRA_GPR_C0_H1_REBOOT);
 
 			if (vcpreg.core_nums == 2) {
 				C1_H0 = readl(VCP_INFRA_GPR_C1_H0_REBOOT);
-				if (vcpreg.twohart)
+				if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 					C1_H1 = readl(VCP_INFRA_GPR_C1_H1_REBOOT);
 			}
 		}

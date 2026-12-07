@@ -296,6 +296,7 @@ extern int mmup_enable_count(void);
 extern bool is_mmup_enable(void);
 extern unsigned int is_vcp_suspending(void);
 extern unsigned int is_vcp_ao(void);
+extern bool vcp_uses_legacy_firmware(void);
 extern int vcp_register_mminfra_cb(mminfra_pwr_ptr fpt_on, mminfra_pwr_ptr fpt_off,
 	mminfra_dump_ptr mminfra_dump_func);
 

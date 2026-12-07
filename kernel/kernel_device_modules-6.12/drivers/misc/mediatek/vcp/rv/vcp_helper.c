@@ -259,6 +259,7 @@ mminfra_dump_ptr mminfra_debug_dump;
 int pwclkcnt;
 bool is_suspending;
 bool vcp_ao;
+static bool vcp_legacy_firmware;
 
 struct vcp_status_fp vcp_helper_fp = {
 	.vcp_get_reserve_mem_phys   = vcp_get_reserve_mem_phys,
@@ -979,9 +980,11 @@ void trigger_vcp_halt(enum vcp_core_id id, char *user, bool vote_mminfra)
 		/* trigger halt isr, force vcp enter wfi */
 		pr_notice("[VCP] %s %s trigger VCP EE coredump...\n", __func__, user);
 		if (!infra_vcp_support)
-			writel(B_GIPC3_SETCLR_0, R_GIPC_IN_SET);
+			writel(vcp_uses_legacy_firmware() ? B_GIPC4_SETCLR_0 : B_GIPC3_SETCLR_0,
+			       R_GIPC_IN_SET);
 		else
-			writel(B_GIPC3_SETCLR_0, VCP_INFRA_GIPC_IN_SET);
+			writel(vcp_uses_legacy_firmware() ? B_GIPC4_SETCLR_0 : B_GIPC3_SETCLR_0,
+			       VCP_INFRA_GIPC_IN_SET);
 
 		for (j = 0; j < NUM_FEATURE_ID; j++)
 			if (feature_table[j].enable)
@@ -1018,6 +1021,11 @@ unsigned int is_vcp_ready(enum feature_id id)
 unsigned int is_vcp_suspending(void)
 {
 	return is_suspending;
+}
+
+bool vcp_uses_legacy_firmware(void)
+{
+	return vcp_legacy_firmware;
 }
 
 unsigned int is_vcp_ao(void)
@@ -1074,12 +1082,12 @@ uint32_t vcp_wait_ready_sync(enum feature_id id)
 	}
 
 	C0_H0 = readl(VCP_GPR_C0_H0_REBOOT);
-	if (vcpreg.twohart)
+	if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 		C0_H1 = readl(VCP_GPR_C0_H1_REBOOT);
 
 	if (vcpreg.core_nums == 2) {
 		C1_H0 = readl(VCP_GPR_C1_H0_REBOOT);
-		if (vcpreg.twohart)
+		if (vcpreg.twohart && !vcp_uses_legacy_firmware())
 			C1_H1 = readl(VCP_GPR_C1_H1_REBOOT);
 	}
 
@@ -1221,7 +1229,8 @@ int vcp_disable_pm_clk(enum feature_id id)
 		vcp_ready[VCP_A_ID] = 0;
 
 		/* trigger halt isr, force vcp enter wfi */
-		writel(B_GIPC3_SETCLR_1, R_GIPC_IN_SET);
+		writel(vcp_uses_legacy_firmware() ? B_GIPC4_SETCLR_1 : B_GIPC3_SETCLR_1,
+		       R_GIPC_IN_SET);
 		wait_vcp_ready_to_reboot();
 
 #if VCP_BOOT_TIME_OUT_MONITOR
@@ -1290,7 +1299,8 @@ static int vcp_pm_event(struct notifier_block *notifier
 				vcp_ready[VCP_A_ID] = 0;
 
 				/* trigger halt isr, force vcp enter wfi */
-				writel(B_GIPC3_SETCLR_1, R_GIPC_IN_SET);
+				writel(vcp_uses_legacy_firmware() ? B_GIPC4_SETCLR_1 : B_GIPC3_SETCLR_1,
+				       R_GIPC_IN_SET);
 				wait_vcp_ready_to_reboot();
 
 #if VCP_LOGGER_ENABLE
@@ -1782,12 +1792,33 @@ enum ipi_debug_opt {
 	IPI_DEBUG_MAX = 300,
 };
 
+static bool vcp_ipi_test_pin_supported(unsigned int id)
+{
+	const struct mtk_mbox_pin_send *pin;
+	unsigned int i;
+
+	if (!vcp_mboxdev.pin_send_table)
+		return false;
+
+	for (i = 0; i < vcp_mboxdev.send_count; i++) {
+		pin = &vcp_mboxdev.pin_send_table[i];
+		if (pin->chan_id == id)
+			return pin->msg_size >=
+				sizeof(struct vcp_ipi_profile) / MBOX_SLOT_SIZE;
+	}
+
+	return false;
+}
+
 static inline ssize_t vcp_ipi_test_show(struct device *kobj
 			, struct device_attribute *attr, char *buf)
 {
 	u64 timetick;
 	struct vcp_ipi_profile cmd;
 	int ret;
+
+	if (!vcp_ipi_test_pin_supported(IPI_OUT_TEST_0))
+		return -EOPNOTSUPP;
 
 	if (vcp_ready[VCP_A_ID]) {
 		timetick = arch_timer_read_counter();
@@ -1796,7 +1827,7 @@ static inline ssize_t vcp_ipi_test_show(struct device *kobj
 		cmd.ipi_time_l = timetick & 0xFFFFFFFF;
 
 		ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_TEST_0, 0, &cmd,
-			PIN_OUT_SIZE_TEST_0, 0);
+			sizeof(cmd) / MBOX_SLOT_SIZE, 0);
 
 		pr_notice("[VCP] tick: %llu\n", timetick);
 
@@ -1812,7 +1843,7 @@ static inline ssize_t vcp_ipi_test_store(struct device *kobj
 	unsigned int opt, i;
 	u64 timetick;
 	int ret = IPI_ACTION_DONE;
-	struct vcp_ipi_profile cmd;
+	struct vcp_ipi_profile cmd = {0};
 
 	if (kstrtouint(buf, 10, &opt) != 0)
 		return -EINVAL;
@@ -1826,6 +1857,8 @@ static inline ssize_t vcp_ipi_test_store(struct device *kobj
 		ipi_monitor_dump(&vcp_ipidev);
 		break;
 	case IPI_PROFILING:
+		if (!vcp_ipi_test_pin_supported(IPI_OUT_TEST_0))
+			return -EOPNOTSUPP;
 		for (i = 0; i < 100; i++) {
 			timetick = arch_timer_read_counter();
 			cmd.type = IPI_PROFILING;
@@ -1833,7 +1866,7 @@ static inline ssize_t vcp_ipi_test_store(struct device *kobj
 			cmd.ipi_time_l = timetick & 0xFFFFFFFF;
 
 			ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_TEST_0, 0, &cmd,
-				PIN_OUT_SIZE_TEST_0, 0);
+				sizeof(cmd) / MBOX_SLOT_SIZE, 0);
 
 			pr_notice("[VCP] times: %d tick: %llu\n", i, timetick);
 
@@ -1841,17 +1874,22 @@ static inline ssize_t vcp_ipi_test_store(struct device *kobj
 		}
 		break;
 	case IPI_PBFR:
+		if (!vcp_ipi_test_pin_supported(IPI_OUT_TEST_0) ||
+		    !vcp_ipi_test_pin_supported(IPI_OUT_TEST_1))
+			return -EOPNOTSUPP;
 		cmd.type = IPI_PBFR;
 		ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_TEST_0, 0, &cmd,
-			PIN_OUT_SIZE_TEST_0, 0);
+			sizeof(cmd) / MBOX_SLOT_SIZE, 0);
 
 		ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_TEST_1, 0, &cmd,
-			PIN_OUT_SIZE_TEST_1, 0);
+			sizeof(cmd) / MBOX_SLOT_SIZE, 0);
 		break;
 	case IPI_VCP_TEST ... IPI_VCP_TEST_END:
+		if (!vcp_ipi_test_pin_supported(IPI_OUT_TEST_0))
+			return -EOPNOTSUPP;
 		cmd.type = opt;
 		ret = mtk_ipi_send(&vcp_ipidev, IPI_OUT_TEST_0, 0, &cmd,
-			PIN_OUT_SIZE_TEST_0, 0);
+			sizeof(cmd) / MBOX_SLOT_SIZE, 0);
 		break;
 	default:
 		pr_info("cmd '%d' is not supported.\n", opt);
@@ -2250,6 +2288,64 @@ static int vcp_alloc_iova(struct device *dev, __u32 size, __u64 *start_phys, __u
 
 }
 
+static int vcp_secure_dump_ioremap(struct platform_device *pdev,
+		unsigned int *dump_size)
+{
+	struct device_node *rmem_node;
+	struct reserved_mem *rmem;
+	const char *mem_key;
+	u32 offset, size;
+	void __iomem *base;
+	int ret;
+
+	*dump_size = 0;
+	if (!vcpreg.secure_dump)
+		return 0;
+
+	ret = of_property_read_string(pdev->dev.of_node,
+			"vcp-sec-dump-key", &mem_key);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				"missing secure dump memory key\n");
+
+	rmem_node = of_find_compatible_node(NULL, NULL, mem_key);
+	if (!rmem_node)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				"missing secure dump reserved memory\n");
+
+	rmem = of_reserved_mem_lookup(rmem_node);
+	of_node_put(rmem_node);
+	if (!rmem)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				"invalid secure dump reserved memory\n");
+
+	ret = of_property_read_u32(pdev->dev.of_node,
+			"vcp-secure-dump-offset", &offset);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				"missing secure dump offset\n");
+
+	ret = of_property_read_u32(pdev->dev.of_node,
+			"vcp-secure-dump-size", &size);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				"missing secure dump size\n");
+
+	/* Subtraction also avoids overflowing the u32 DT values. */
+	if (!size || offset > rmem->size || size > rmem->size - offset)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				"secure dump exceeds reserved memory\n");
+
+	base = ioremap_wc(rmem->base + offset, size);
+	if (!base)
+		return -ENOMEM;
+
+	vcp_sec_dump_base_phys = rmem->base + offset;
+	vcp_sec_dump_base_virt = (phys_addr_t)(uintptr_t)base;
+	*dump_size = size;
+	return 0;
+}
+
 static int vcp_reserve_memory_ioremap(struct platform_device *pdev, struct device *dma_dev)
 {
 #define MEMORY_TBL_ELEM_NUM (2)
@@ -2262,10 +2358,7 @@ static int vcp_reserve_memory_ioremap(struct platform_device *pdev, struct devic
 	int ret;
 	uint64_t iova_upper = 0;
 	uint64_t iova_lower = 0xFFFFFFFFFFFFFFFF;
-	struct device_node *rmem_node;
-	struct reserved_mem *rmem;
-	const char *mem_key;
-	unsigned int vcp_sec_dump_offset, vcp_sec_dump_size;
+	unsigned int vcp_sec_dump_size;
 
 	if (num != NUMS_MEM_ID) {
 		pr_notice("[VCP] number of entries of reserved memory %u / %u\n",
@@ -2274,60 +2367,10 @@ static int vcp_reserve_memory_ioremap(struct platform_device *pdev, struct devic
 		return -1;
 	}
 
-// Secure dump
-	/* Get reserved memory for secure dump*/
-	ret = of_property_read_string(pdev->dev.of_node, "vcp-sec-dump-key",
-			&mem_key);
-	if (ret) {
-		pr_info("[VCP] cannot find property\n");
-		return -EINVAL;
-	}
-
-	rmem_node = of_find_compatible_node(NULL, NULL, mem_key);
-
-	if (!rmem_node) {
-		pr_info("[VCP] no node for reserved memory\n");
-		return -EINVAL;
-	}
-
-	rmem = of_reserved_mem_lookup(rmem_node);
-	if (!rmem) {
-		pr_info("[VCP] cannot lookup reserved memory\n");
-		return -EINVAL;
-	}
-
-	ret = of_property_read_u32(pdev->dev.of_node,
-		"vcp-secure-dump-offset",
-		&vcp_sec_dump_offset);
-
-	if (ret) {
-		pr_info("[VCP] cannot find vcp sec dump offset property\n");
-		vcpreg.secure_dump = 0;
-	}
-
-	ret = of_property_read_u32(pdev->dev.of_node,
-		"vcp-secure-dump-size",
-		&vcp_sec_dump_size);
-
-	if (ret) {
-		pr_info("[VCP] cannot find vcp sec dump size property\n");
-		vcpreg.secure_dump = 0;
-	}
-
-	vcp_sec_dump_base_phys = (phys_addr_t) rmem->base + vcp_sec_dump_offset;
-
-	if (vcp_sec_dump_offset + vcp_sec_dump_size > rmem->size) {
-		pr_info("[VCP] reserved size is not enough for sec dump");
-		vcpreg.secure_dump = 0;
-	}
-	vcp_sec_dump_base_virt =
-		(phys_addr_t)(size_t)ioremap_wc(vcp_sec_dump_base_phys,
-		vcp_sec_dump_size);
-	pr_notice("[VCP] secure dump, 0x%llx (0x%llx), (0x%x + 0x%x) <= 0x%x",
-		vcp_sec_dump_base_phys, vcp_sec_dump_base_virt,
-		vcp_sec_dump_offset, vcp_sec_dump_size,
-		(unsigned int)rmem->size);
-
+	/* Old MT6895 firmware has no secure dump reserved-memory node. */
+	ret = vcp_secure_dump_ioremap(pdev, &vcp_sec_dump_size);
+	if (ret)
+		return ret;
 
 	/* Set reserved memory table */
 	vcp_mem_num = of_property_count_u32_elems(
@@ -2350,8 +2393,8 @@ static int vcp_reserve_memory_ioremap(struct platform_device *pdev, struct devic
 			return -1;
 		}
 
-		if (m_idx == VCP_SECURE_DUMP_ID && vcpreg.secure_dump) {
-			/* secure_dump */
+		if (m_idx == VCP_SECURE_DUMP_ID) {
+			/* No mapping or allocation when secure dumps are disabled. */
 			m_size = vcp_sec_dump_size;
 		} else {
 			ret = of_property_read_u32_index(pdev->dev.of_node,
@@ -3184,6 +3227,9 @@ static int vcp_device_probe(struct platform_device *pdev)
 
 	if (vcp_support > 1)
 		return 0;
+
+	vcp_legacy_firmware = of_property_read_bool(pdev->dev.of_node,
+			"mediatek,legacy-vcp-firmware");
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "vcp_sram_base");
 	if (res == NULL) {

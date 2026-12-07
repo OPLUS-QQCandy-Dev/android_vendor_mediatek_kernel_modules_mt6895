@@ -799,12 +799,15 @@ static int vcp_logger_init_handler(struct VCP_LOG_INFO *log_info)
 			last_log_info.vcp_log_buf_addr + last_log_info.vcp_log_buf_maxlen,
 				vcpreg.total_tcmsize);
 
-	arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL,
-			MTK_TINYSYS_VCP_KERNEL_OP_SET_SRAMLOGBUF_INFO,
-			last_log_info.vcp_log_buf_addr,
-			last_log_info.vcp_log_end_addr,
-			last_log_info.vcp_log_buf_maxlen,
-			0, 0, 0, &res);
+	/* Original firmware/TFA has no advertised SRAM log-info operation. */
+	if (!vcp_uses_legacy_firmware()) {
+		arm_smccc_smc(MTK_SIP_TINYSYS_VCP_CONTROL,
+				MTK_TINYSYS_VCP_KERNEL_OP_SET_SRAMLOGBUF_INFO,
+				last_log_info.vcp_log_buf_addr,
+				last_log_info.vcp_log_end_addr,
+				last_log_info.vcp_log_buf_maxlen,
+				0, 0, 0, &res);
+	}
 
 	/* setting dram ctrl config to vcp*/
 	/* vcp side get wakelock, AP to write info to vcp sram*/
