@@ -5,6 +5,7 @@
 
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/build_bug.h>
 
 #include "mdw_ioctl.h"
 #include "mdw_cmn.h"
@@ -16,6 +17,13 @@ long mdw_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	unsigned int usize = 0, nr = _IOC_NR(cmd);
 	void *kdata = NULL;
 	struct mdw_fpriv *mpriv = filp->private_data;
+
+	BUILD_BUG_ON(APU_MDW_IOCTL_HANDSHAKE != 0xc0284120U);
+	BUILD_BUG_ON(APU_MDW_IOCTL_MEM != 0xc0284121U);
+	BUILD_BUG_ON(APU_MDW_IOCTL_CMD != 0xc0604122U);
+	BUILD_BUG_ON(APU_MDW_IOCTL_UTIL != 0xc0204123U);
+	BUILD_BUG_ON(sizeof(struct mdw_subcmd_exec_info) != 32);
+	BUILD_BUG_ON(sizeof(struct mdw_cmd_exec_info) != 32);
 
 	/* check nr before any actions */
 	if (nr < APU_MDW_IOCTL_START || nr > APU_MDW_IOCTL_END) {

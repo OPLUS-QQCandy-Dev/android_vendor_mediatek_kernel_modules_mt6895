@@ -63,8 +63,6 @@ struct mdw_mem;
 
 extern const struct mdw_plat_func ap_plat_drv_v1;
 extern const struct mdw_plat_func rv_plat_drv_v2;
-extern const struct mdw_plat_func rv_plat_drv_v3;
-extern const struct mdw_plat_func rv_plat_drv_v4;
 
 enum mdw_perf_cmd_state {
 	MDW_PERF_CMD_INIT,

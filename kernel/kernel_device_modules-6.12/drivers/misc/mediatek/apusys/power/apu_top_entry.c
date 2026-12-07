@@ -53,3 +53,4 @@ EXPORT_SYMBOL(apu_power_drv_exit);
 module_init(apu_top_entry_init);
 module_exit(apu_top_entry_exit);
 MODULE_LICENSE("GPL");
+MODULE_SOFTDEP("pre: mtk-dvfsrc-helper aee_aed");

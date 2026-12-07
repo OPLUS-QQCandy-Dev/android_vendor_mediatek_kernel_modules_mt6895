@@ -32,8 +32,6 @@
 
 /* cmd ioctl */
 int mdw_cmd_ioctl_v2(struct mdw_fpriv *mpriv, void *data);
-int mdw_cmd_ioctl_v3(struct mdw_fpriv *mpriv, void *data);
-int mdw_cmd_ioctl_v4(struct mdw_fpriv *mpriv, void *data);
 
 /* cmd release */
 void mdw_cmd_mpriv_release(struct mdw_fpriv *mpriv);

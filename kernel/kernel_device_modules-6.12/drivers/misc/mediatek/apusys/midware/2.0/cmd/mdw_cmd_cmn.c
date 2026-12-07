@@ -706,22 +706,6 @@ int mdw_cmd_adj_check(struct mdw_cmd *c)
 
 int mdw_cmd_link_check(struct mdw_cmd *c)
 {
-	uint32_t i = 0;
-
-	for (i = 0; i < c->num_links; i++) {
-		if (c->links[i].producer_idx > c->num_subcmds ||
-			c->links[i].consumer_idx > c->num_subcmds ||
-			!c->links[i].x || !c->links[i].y ||
-			!c->links[i].va) {
-			mdw_drv_err("link(%u) invalid(%u/%u)(%llu/%llu)(0x%llx)\n", i,
-				c->links[i].producer_idx,
-				c->links[i].consumer_idx,
-				c->links[i].x,
-				c->links[i].y,
-				c->links[i].va);
-			return -EINVAL;
-		}
-	}
 	return 0;
 }
 
@@ -789,28 +773,11 @@ void mdw_cmd_check_rets(struct mdw_cmd *c, int ret)
 	}
 }
 
-int mdw_cmd_ioctl_del(struct mdw_fpriv *mpriv, union mdw_cmd_args *args)
+void mdw_cmd_history_init(struct mdw_device *mdev)
 {
-	struct mdw_cmd_in *in = (struct mdw_cmd_in *)args;
-	struct mdw_cmd *c = NULL;
-	int ret = 0;
+}
 
-	mdw_trace_begin("apumdw:user_delete");
-
-	mutex_lock(&mpriv->mtx);
-	c = (struct mdw_cmd *)idr_find(&mpriv->cmds, in->id);
-	if (!c) {
-		ret = -EINVAL;
-		mdw_drv_warn("can't find id(%lld)\n", in->id);
-	} else {
-		if (c != idr_remove(&mpriv->cmds, c->id))
-			mdw_drv_warn("remove cmd idr conflict(0x%llx/%d)\n", c->kid, c->id);
-		mdw_cmd_delete(c);
-	}
-	mutex_unlock(&mpriv->mtx);
-
-	mdw_trace_end();
-
-	return ret;
+void mdw_cmd_history_deinit(struct mdw_device *mdev)
+{
 }
 

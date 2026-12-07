@@ -85,3 +85,4 @@ module_exit(apusys_exit);
 MODULE_DESCRIPTION("MTK APUSys Driver");
 MODULE_AUTHOR("SPT1");
 MODULE_LICENSE("GPL");
+MODULE_SOFTDEP("pre: apu_top mtk_qos mtk_pbm mtk_slbc mtk_iommu");

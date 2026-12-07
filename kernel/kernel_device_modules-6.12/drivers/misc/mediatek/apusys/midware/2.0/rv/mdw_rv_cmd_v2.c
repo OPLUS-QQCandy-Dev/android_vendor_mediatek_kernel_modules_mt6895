@@ -32,8 +32,6 @@ struct mdw_rv_msg_cmd {
 	uint32_t cmdbuf_infos_offset;
 	uint32_t adj_matrix_offset;
 	uint32_t exec_infos_offset;
-	uint32_t num_links;
-	uint32_t link_offset;
 } __packed;
 
 struct mdw_rv_msg_sc {
@@ -52,7 +50,6 @@ struct mdw_rv_msg_sc {
 	uint32_t ip_time;
 	uint32_t bw;
 	uint32_t pack_id;
-	uint32_t affinity;
 	/* cmdbufs info */
 	uint32_t cmdbuf_start_idx;
 	uint32_t num_cmdbufs;
@@ -153,6 +150,8 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 	struct mdw_rv_msg_cb *rmcb = NULL;
 
 	mdw_trace_begin("apumdw:rv_cmd_create");
+	BUILD_BUG_ON(sizeof(struct mdw_rv_msg_cmd) != 76);
+	BUILD_BUG_ON(sizeof(struct mdw_rv_msg_sc) != 64);
 
 	/* reuse internal cmd if exist */
 	if (c->internal_cmd) {

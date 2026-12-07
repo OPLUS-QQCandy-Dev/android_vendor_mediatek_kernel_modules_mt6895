@@ -727,7 +727,7 @@ static int mdw_mem_ioctl_alloc(struct mdw_fpriv *mpriv,
 	int ret = 0;
 
 	if (!in->alloc.size) {
-		mdw_drv_err("invalid size(%llu)\n", in->alloc.size);
+		mdw_drv_err("invalid size(%u)\n", in->alloc.size);
 		return -EINVAL;
 	}
 
@@ -750,33 +750,6 @@ out:
 	return ret;
 }
 
-static int mdw_mem_ioctl_alloc_fb(struct mdw_fpriv *mpriv,
-	union mdw_mem_args *args)
-{
-	struct mdw_mem_in *in = (struct mdw_mem_in *)args;
-	int ret = 0;
-
-	if (!in->alloc_fb.total_vlm_size) {
-		mdw_drv_warn("invalid size(%u)\n", in->alloc_fb.total_vlm_size);
-		return -EINVAL;
-	}
-
-	mdw_mem_debug("size(%u) num_subcmds(%u)\n",
-		in->alloc_fb.total_vlm_size, in->alloc_fb.num_subcmds);
-	mdw_trace_begin("apummu:alloc dram fb|size:%u",
-		in->alloc_fb.total_vlm_size);
-	ret = apummu_DRAM_FB_alloc((uint64_t)mpriv, in->alloc_fb.total_vlm_size,
-		in->alloc_fb.num_subcmds);
-	mdw_trace_end();
-
-	if (ret)
-		mdw_drv_err("apummu: alloc fb size(%u) fail(%d) num_subcmds(%u)\n",
-			in->alloc_fb.total_vlm_size, ret,
-			in->alloc_fb.num_subcmds);
-
-	return ret;
-}
-
 static int mdw_mem_ioctl_map(struct mdw_fpriv *mpriv,
 	union mdw_mem_args *args)
 {
@@ -785,7 +758,7 @@ static int mdw_mem_ioctl_map(struct mdw_fpriv *mpriv,
 	struct dma_buf *dbuf = NULL;
 	int ret = -ENOMEM, handle = (int)in->map.handle;
 	uint64_t size = in->map.size;
-	uint64_t flags = in->map.flags;
+	uint64_t flags = 0;
 	bool in_highaddr = (flags & F_MDW_MEM_HIGHADDR) ? true : false;
 	bool m_highaddr = false;
 
@@ -901,10 +874,6 @@ int mdw_mem_ioctl(struct mdw_fpriv *mpriv, void *data)
 		ret = mdw_mem_ioctl_unmap(mpriv, args);
 		break;
 
-	case MDW_MEM_IOCTL_ALLOC_FB:
-		ret = mdw_mem_ioctl_alloc_fb(mpriv, args);
-		break;
-
 	case MDW_MEM_IOCTL_FREE:
 	case MDW_MEM_IOCTL_FLUSH:
 	case MDW_MEM_IOCTL_INVALIDATE:
@@ -963,10 +932,14 @@ int apusys_mem_validate_by_cmd(void *session, void *cmd, uint64_t eva, uint32_t 
 	uint64_t iova;
 	int ret = 0;
 
-	ret = mdw_ammu_eva2iova(eva, &iova);
-	if (ret) {
-		mdw_drv_err("Apummu ev2iova fail\n");
-		return ret;
+	if (mdev->mdw_ver < 4) {
+		iova = eva;
+	} else {
+		ret = mdw_ammu_eva2iova(eva, &iova);
+		if (ret) {
+			mdw_drv_err("Apummu ev2iova fail\n");
+			return ret;
+		}
 	}
 
 	mdw_vld_debug("target: s(0x%llx) c(0x%llx) iova(0x%llx/%u)\n",
@@ -1029,7 +1002,9 @@ void *apusys_mem_query_kva_by_sess(void *session, uint64_t eva)
 	struct mdw_mem *m = NULL;
 	uint64_t iova;
 
-	if (mdw_ammu_eva2iova(eva, &iova)) {
+	if (mpriv->mdev->mdw_ver < 4) {
+		iova = eva;
+	} else if (mdw_ammu_eva2iova(eva, &iova)) {
 		mdw_drv_err("Apummu ev2iova fail\n");
 		return NULL;
 	}

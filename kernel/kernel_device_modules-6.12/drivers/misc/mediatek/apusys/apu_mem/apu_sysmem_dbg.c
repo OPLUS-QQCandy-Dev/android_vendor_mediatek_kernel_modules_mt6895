@@ -14,7 +14,6 @@
 #include <linux/list.h>
 #include <linux/hashtable.h>
 #include <mtk_heap.h>
-#include <mtk-smmu-v3.h>
 
 #include "apusys_core.h"
 #include "apu_sysmem.h"

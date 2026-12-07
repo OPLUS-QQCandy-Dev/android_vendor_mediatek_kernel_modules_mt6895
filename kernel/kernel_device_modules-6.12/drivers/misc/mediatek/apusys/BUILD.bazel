@@ -45,7 +45,7 @@ ddk_headers(
 #######################################
 # MDW
 #######################################
-APUSYS_VERSION_MIDWARE = "3.0"
+APUSYS_VERSION_MIDWARE = "2.0"
 
 # mdw header
 ddk_headers(
@@ -53,32 +53,43 @@ ddk_headers(
 	# include header files
 	hdrs = glob([
 		"midware/{}/*.h".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/*.h".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/*/*.h".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/ap/sample/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap/dummy/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap/sample/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/cmd/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ext/*.h".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/rv/*.h".format(APUSYS_VERSION_MIDWARE),
 	]),
 	# include directory for relative path
 	includes = [
 		"midware/{}".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/ap".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/ap/sample".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/cmd_history".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/dvfs_policy".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/ext".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/power_budget".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/rv".format(APUSYS_VERSION_MIDWARE),
-		"midware/{}/plat/sanity".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap/dummy".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ap/sample".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/cmd".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/ext".format(APUSYS_VERSION_MIDWARE),
+		"midware/{}/rv".format(APUSYS_VERSION_MIDWARE),
 	]
 )
 
-# mdw src
+# mdw src (5.10 userspace ABI + RV <= v2)
 apu_mdw_srcs_list = glob([
 	"midware/{}/*.c".format(APUSYS_VERSION_MIDWARE),
-	"midware/{}/plat/*.c".format(APUSYS_VERSION_MIDWARE),
-	"midware/{}/plat/*/*.c".format(APUSYS_VERSION_MIDWARE),
-	"midware/{}/plat/ap/sample/*.c".format(APUSYS_VERSION_MIDWARE),
-])
+	"midware/{}/ap/*.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/ap/dummy/*.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/ap/sample/*.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/ext/*.c".format(APUSYS_VERSION_MIDWARE),
+], exclude = [
+	"midware/{}/mdw_mem_drv.c".format(APUSYS_VERSION_MIDWARE),
+]) + [
+	"midware/{}/cmd/mdw_cmd_cmn.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/cmd/mdw_cmd_v2.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/rv/mdw_rv.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/rv/mdw_rv_cmd_v2.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/rv/mdw_rv_dev.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/rv/mdw_rv_pb.c".format(APUSYS_VERSION_MIDWARE),
+	"midware/{}/rv/mdw_rv_tag.c".format(APUSYS_VERSION_MIDWARE),
+]
 
 #######################################
 # APU memory (sysmem, apummu, reviser)
@@ -617,25 +628,20 @@ define_mgk_ddk_ko(
 			"core/apusys_core.c",
 			"util/apusys_trace.c",
 			"util/apu_bmap.c",
-			"secure_mem/smmu_device.c",
 		] +
 		apu_mdw_srcs_list +
 		apu_mem_srcs_list +
 		edma_srcs_list +
 		noc_srcs_list +
 		power_tag_srcs_list +
-		pbm_srcs_list +
 		mdla_srcs_list +
 		dapc_srcs_list +
-		aiste_srcs_list +
 		apusys_rv_common_srcs_list +
 		apusys_rv_plat_srcs_list +
 		apusys_ce_srcs_list +
 		apusys_ipi_srcs_list +
 		apu_logger_srcs_list +
-		mvpu_srcs_list +
-		aps_srcs_list +
-		hds_srcs_list
+		mvpu_srcs_list
 	,
 	header_deps = [
 		":apusys_public_hdrs",
@@ -645,21 +651,15 @@ define_mgk_ddk_ko(
 		":apu_noc_hdrs",
 		":apu_debug_hdrs",
 		":apu_power_tag_hdrs",
-		":apu_pbm_hdrs",
 		":apu_mdla_hdrs",
 		":apu_dapc_hdrs",
-		":apu_aiste_hdrs",
 		":apu_vpu_hdrs",
 		":apusys_rv_hdrs",
 		":apusys_ce_hdrs",
 		":apusys_ipi_hdrs",
 		":apu_logger_hdrs",
 		":apu_mvpu_hdrs",
-		":apu_aps_hdrs",
-		":apu_hds_hdrs",
-		"//kernel_device_modules-{}/drivers/iommu/arm/arm-smmu-v3:smmu_public_headers".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/scp/include:scp_public_headers".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/misc/mediatek/pbm:pbm_headers".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/tinysys_scmi:ddk_public_headers".format(kernel_version),
 	],
 	# header export to other DDK
@@ -728,13 +728,11 @@ define_mgk_ddk_ko(
 		"//kernel_device_modules-{}/drivers/misc/mediatek/apusys/power:apu_top".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/slbc:mtk_slbc".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/pbm:mtk_pbm".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/misc/mediatek/pbm:mtk_peak_power_budget".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/qos:mtk_qos".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/dma-buf/heaps:system_heap".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/iommu:iommu_debug".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/iommu:mtk_iommu_util".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/iommu:mtk_iommu".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/iommu/arm/arm-smmu-v3:arm_smmu_v3".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/tinysys_scmi:tinysys-scmi".format(kernel_version),
 		"//kernel_device_modules-{}/drivers/misc/mediatek/sda:irq-dbg".format(kernel_version),
 	],

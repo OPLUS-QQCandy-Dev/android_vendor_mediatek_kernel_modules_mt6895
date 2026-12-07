@@ -7,6 +7,8 @@
 #include <linux/slab.h>
 #include <linux/cdev.h>
 #include <linux/of_device.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/types.h>
 #include <linux/dma-direct.h>
 #include <linux/dma-buf.h>
@@ -14,9 +16,9 @@
 #include <linux/list.h>
 #include <linux/hashtable.h>
 #include <mtk_heap.h>
-#include <mtk-smmu-v3.h>
 
 #include "apusys_core.h"
+#include "mdw_mem_rsc.h"
 #include "apu_sysmem.h"
 #include "apu_sysmem_drv.h"
 #include "apu_sysmem_dbg.h"
@@ -550,39 +552,11 @@ exit:
 
 static int apu_sysmem_enable_ssid(struct device *dev, uint32_t min, uint32_t max)
 {
-	uint32_t i;
-	int ret;
-
-	if (!min)
-		goto exit;
-
-	for (i = min; i <= max; i++) {
-		ret = mtk_smmu_enable_ssid(dev, i);
-		if (ret) {
-			apu_sysmem_err("Failed to enable ssid (%u): %d\n", i, ret);
-			goto err;
-		}
-	}
-exit:
 	return 0;
-
-err:
-	for (i = i - 1; i >= min; i--)
-		mtk_smmu_disable_ssid(dev, i);
-	return ret;
 }
 
 static void apu_sysmem_disable_ssid(struct device *dev, uint32_t min, uint32_t max)
 {
-	uint32_t i;
-
-	if (!min)
-		goto exit;
-
-	for (i = min; i <= max; i++)
-		mtk_smmu_disable_ssid(dev, i);
-exit:
-	return;
 }
 
 //---------------------------------------------------------
@@ -636,6 +610,8 @@ static int apu_sysmem_probe(struct platform_device *pdev)
 	g_apu_sysmem_mgr.domain_num++;
 	g_apu_sysmem_mgr.dev[type] = &pdev->dev;
 	g_apu_sysmem_mgr.ssid_en[type] = ssid_range[0] ? true : false;
+	if (type == APU_SYSMEM_DOMAIN_CODE || type == APU_SYSMEM_DOMAIN_DATA)
+		mdw_mem_rsc_register(&pdev->dev, type);
 
 	goto out;
 
@@ -665,6 +641,8 @@ static void apu_sysmem_remove(struct platform_device *pdev)
 
 	/* clear domain infos */
 	of_property_read_u32(pdev->dev.of_node, "type", &type);
+	if (type == APU_SYSMEM_DOMAIN_CODE || type == APU_SYSMEM_DOMAIN_DATA)
+		mdw_mem_rsc_unregister(type);
 	g_apu_sysmem_mgr.ssid_en[type] = false;
 	g_apu_sysmem_mgr.dev[type] = NULL;
 	g_apu_sysmem_mgr.domain_num--;
@@ -700,6 +678,7 @@ int apu_sysmem_init(struct apusys_core_info *info)
 
 	g_apusys_core = info;
 	memset(&g_apu_sysmem_mgr, 0, sizeof(g_apu_sysmem_mgr));
+	mdw_mem_rsc_init();
 
 	ret =  platform_driver_register(&apu_sysmem_driver);
 	if (ret) {
@@ -722,6 +701,7 @@ void apu_sysmem_exit(void)
 {
 	apu_sysmem_info("+\n");
 	platform_driver_unregister(&apu_sysmem_driver);
+	mdw_mem_rsc_deinit();
 
 	g_apusys_core = NULL;
 	apu_sysmem_info("-\n");

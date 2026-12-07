@@ -78,7 +78,5 @@ void mdw_rv_pb_init(struct mdw_device *mdev);
 
 /* rv cmd functions */
 extern const struct mdw_rv_cmd_func mdw_rv_cmd_func_v2;
-extern const struct mdw_rv_cmd_func mdw_rv_cmd_func_v3;
-extern const struct mdw_rv_cmd_func mdw_rv_cmd_func_v4;
 
 #endif

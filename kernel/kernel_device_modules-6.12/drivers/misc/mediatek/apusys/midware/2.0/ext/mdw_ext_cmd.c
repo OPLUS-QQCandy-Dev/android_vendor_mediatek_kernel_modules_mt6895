@@ -72,66 +72,7 @@ void mdw_ext_cmd_put_id(struct mdw_cmd *c)
 
 static int mdw_ext_cmd_ioctl_run(union mdw_ext_cmd_args *args)
 {
-	struct mdw_cmd *c = NULL;
-	union mdw_cmd_args c_args;
-	int ret = -EINVAL;
-
-	mdw_ext_lock();
-	/* find cmd */
-	c = (struct mdw_cmd *)idr_find(&mdw_ext_dev->ext_ids, MDWEXT_EXTID2ID(args->in.ext_id));
-	if (!c) {
-		mdwext_drv_err("invalid extid(0x%llx)\n", args->in.ext_id);
-		goto unlock_extlock;
-	}
-
-	/* check support */
-	if (c->mpriv->mdev->mdw_ver < 4) {
-		mdwext_drv_warn("no support mdw ext\n");
-		goto unlock_extlock;
-	}
-	/* check cmd */
-	if (c->ext_id != args->in.ext_id) {
-		mdwext_drv_err("c(0x%llx) extid not available(0x%llx/0x%llx)\n",
-			c->kid, args->in.ext_id, c->ext_id);
-		goto unlock_extlock;
-	}
-	if (c->u_pid != task_tgid_nr(current) || !c->u_pid) {
-		mdwext_drv_err("c(0x%llx) pid not match(0x%x/0x%x)\n",
-			c->kid, c->u_pid, task_tgid_nr(current));
-		goto unlock_extlock;
-	}
-	if (mdw_ext_cmd_sanity_check(c)) {
-		mdwext_drv_err("c(0x%llx) extid(0x%llx) not available, cmd tgid(%d)\n",
-			c->kid, c->ext_id, c->tgid);
-		goto unlock_extlock;
-	}
-
-	/* get cmd refcnt to avoid racing */
-	mdw_cmd_get(c);
-	mdw_ext_unlock();
-
-	/* trigger cmd */
-	memset(&c_args, 0, sizeof(c_args));
-	c_args.in.op = MDW_CMD_IOCTL_RUN_STALE;
-	c_args.in.id = c->id;
-	ret = mdw_cmd_ioctl(c->mpriv, &c_args);
-	if (ret) {
-		mdwext_drv_err("c(0x%llx) extid(0x%llx) trigger fail(%d)\n", c->kid, c->ext_id, ret);
-		mdw_cmd_put(c);
-		goto out;
-	}
-
-	memset(args, 0, sizeof(*args));
-	args->out.fence = c_args.out.exec.fence;
-	args->out.u_done = c_args.out.exec.cmd_done_usr;
-
-	mdw_cmd_put(c);
-	goto out;
-
-unlock_extlock:
-	mdw_ext_unlock();
-out:
-	return ret;
+	return -EOPNOTSUPP;
 }
 
 int mdw_ext_cmd_ioctl(void *data)

@@ -22,7 +22,6 @@
 #include "aputop_rpmsg.h"
 #include "aputop_cdev.h"
 #include <apu_top_entry.h>
-#include <mtk_apu_power_throttling.h>
 #include <mt-plat/dvfsrc-exp.h>
 
 const struct apupwr_plat_data *pwr_data;
@@ -169,21 +168,7 @@ void aputop_parse_dts(struct platform_device *pdev)
 
 int register_pt_callbacks(void)
 {
-	int ret;
-
-	ret = register_pt_low_battery_apu_cb(apu_sw_throttle);
-	if (ret)
-		pr_info("%s Failed to register low battery callback: %d\n", __func__ , ret);
-
-	ret = register_pt_over_current_apu_cb(apu_sw_throttle);
-	if (ret)
-		pr_info("%s Failed to register over current callback: %d\n", __func__ , ret);
-
-	ret = register_pt_battery_percent_apu_cb(apu_sw_throttle);
-	if (ret)
-		pr_info("%s Failed to register battery percent callback: %d\n", __func__ , ret);
-
-	return ret;
+	return 0;
 }
 
 static int apu_top_probe(struct platform_device *pdev)

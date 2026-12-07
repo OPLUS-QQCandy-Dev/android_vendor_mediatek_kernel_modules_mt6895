@@ -11,6 +11,7 @@
 #include <linux/rpmsg.h>
 
 #include "apusys_core.h"
+#include "apusys_device.h"
 #include "mdw_cmd.h"
 #include "mdw_mem.h"
 #include "mdw_mem_pool.h"
@@ -161,6 +162,7 @@ static int mdw_platform_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	/* get parameter from dts */
+	mdev->mdw_ver = 2;
 	of_property_read_u32(pdev->dev.of_node, "version", &mdev->mdw_ver);
 	of_property_read_u32(pdev->dev.of_node, "dsp_mask", &mdev->dsp_mask);
 	of_property_read_u32(pdev->dev.of_node, "dla_mask", &mdev->dla_mask);
@@ -254,6 +256,7 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 		return -ENOMEM;
 
 	/* get parameter from dts */
+	mdev->mdw_ver = 2;
 	of_property_read_u32(rpdev->dev.of_node, "version", &mdev->mdw_ver);
 	of_property_read_u32(rpdev->dev.of_node, "dsp_mask", &mdev->dsp_mask);
 	of_property_read_u32(rpdev->dev.of_node, "dla_mask", &mdev->dla_mask);
@@ -316,10 +319,8 @@ static void mdw_rpmsg_remove(struct rpmsg_device *rpdev)
 }
 
 static const struct of_device_id mdw_rpmsg_of_match[] = {
+	{ .compatible = "mediatek,apu-mdw-rpmsg", .data = &rv_plat_drv_v2},
 	{ .compatible = "mediatek,apu-mdw-rpmsg-v2", .data = &rv_plat_drv_v2},
-	{ .compatible = "mediatek,apu-mdw-rpmsg-v3", .data = &rv_plat_drv_v3},
-	{ .compatible = "mediatek,apu-mdw-rpmsg-v4", .data = &rv_plat_drv_v4},
-	{ .compatible = "mediatek,apu-mdw-rpmsg-v5", .data = &rv_plat_drv_v4},
 	{ },
 };
 
@@ -393,4 +394,11 @@ void mdw_exit(void)
 	platform_driver_unregister(&mdw_platform_driver);
 	misc_deregister(&mdw_misc_dev);
 	g_info = NULL;
+}
+
+int apusys_request_cmdbuf_appendix(enum apu_appendix_cb_owner owner,
+	cb_apu_appendix_cmdbuf_size cb_size,
+	cb_apu_appendix_cmdbuf_process cb_process)
+{
+	return 0;
 }

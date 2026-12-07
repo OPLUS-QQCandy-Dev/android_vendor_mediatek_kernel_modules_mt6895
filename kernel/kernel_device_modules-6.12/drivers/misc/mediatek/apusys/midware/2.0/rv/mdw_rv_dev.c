@@ -607,8 +607,10 @@ static int mdw_rv_dev_handshake(struct mdw_rv_dev *mrdev)
 		}
 
 		/* only vlm need addr */
-		if (type == MDW_MEM_TYPE_VLM)
+		if (type == MDW_MEM_TYPE_VLM) {
 			mrdev->minfos[type].device_va = msg.h.mem.start;
+			mrdev->minfos[type].device_iova = msg.h.mem.start;
+		}
 		mrdev->minfos[type].dva_size = msg.h.mem.size;
 
 		mdw_drv_debug("mem(%d)(0x%llx/0x%x)\n",
@@ -632,16 +634,8 @@ static void mdw_rv_dev_init_func(struct work_struct *wk)
 		return;
 	}
 
-	if (mrdev->rv_version < 2) {
-		mrdev->cmd_funcs = &mdw_rv_cmd_func_v2;
-		mdw_drv_info("use cmd_v2\n");
-	} else if (mrdev->rv_version == 3) {
-		mrdev->cmd_funcs = &mdw_rv_cmd_func_v3;
-		mdw_drv_info("use cmd_v3\n");
-	} else {
-		mrdev->cmd_funcs = &mdw_rv_cmd_func_v4;
-		mdw_drv_info("use cmd_v4\n");
-	}
+	mrdev->cmd_funcs = &mdw_rv_cmd_func_v2;
+	mdw_drv_info("use cmd_v2 (rv_version=%u)\n", mrdev->rv_version);
 
 	memcpy(mdev->dev_mask, mrdev->dev_mask, sizeof(mrdev->dev_mask));
 	mdev->inited = true;
@@ -681,6 +675,11 @@ int mdw_rv_dev_init(struct mdw_device *mdev)
 	}
 
 	/* Allocate stat buffer */
+	if (!dev) {
+		mdw_drv_err("APUSYS_MEMORY_CODE dev is NULL\n");
+		ret = -ENODEV;
+		goto free_ept;
+	}
 	dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
 	mrdev->stat = dma_alloc_coherent(dev, sizeof(struct mdw_stat),
 			&mrdev->stat_iova, GFP_KERNEL);
@@ -719,7 +718,8 @@ void mdw_rv_dev_deinit(struct mdw_device *mdev)
 	if (mrdev == NULL)
 		return;
 
-	dma_free_coherent(dev, sizeof(struct mdw_stat), mrdev->stat, mrdev->stat_iova);
+	if (dev && mrdev->stat)
+		dma_free_coherent(dev, sizeof(struct mdw_stat), mrdev->stat, mrdev->stat_iova);
 	rpmsg_destroy_ept(mrdev->ept);
 	if (timer_pending(&mrdev->power_off_timer))
 		del_timer(&mrdev->power_off_timer);
