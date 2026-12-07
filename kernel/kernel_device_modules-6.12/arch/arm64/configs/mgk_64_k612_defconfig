@@ -1079,3 +1079,6 @@ CONFIG_HORAE_THERMAL_SHELL=m
 
 
 CONFIG_OPLUS_DDK_MTK=y
+
+# MT6895 stock audio firmware ABI; shared by every consumer.
+CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895=y

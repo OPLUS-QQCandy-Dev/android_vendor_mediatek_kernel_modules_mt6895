@@ -1541,6 +1541,10 @@ int mtk_adsp_init_gen_pool(struct mtk_base_dsp *dsp)
 
 	/* init for dsp-audio task share memory address */
 	for (task_id = 0; task_id < AUDIO_TASK_DAI_NUM; task_id++) {
+		if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) &&
+		    get_dspscene_by_dspdaiid(task_id) < 0)
+			continue;
+
 		dsp->dsp_mem[task_id].gen_pool_buffer = pool;
 
 		sharemem = mtk_get_adsp_sharemem_block(task_id);
@@ -1641,6 +1645,8 @@ int adsp_task_init(int task_id, struct mtk_base_dsp *dsp)
 		return -EINVAL;
 
 	task_scene = get_dspscene_by_dspdaiid(task_id);
+	if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) && task_scene < 0)
+		return -EOPNOTSUPP;
 
 	/* send share message to adsp side */
 	ret = audio_send_ipi_msg(&ipi_msg, task_scene,
@@ -1683,8 +1689,12 @@ int mtk_init_adsp_audio_share_mem(struct mtk_base_dsp *dsp)
 	adsp_register_feature(AUDIO_CONTROLLER_FEATURE_ID);
 
 	/* init for dsp-audio task share memory address */
-	for (task_id = 0; task_id < AUDIO_TASK_DAI_NUM; task_id++)
+	for (task_id = 0; task_id < AUDIO_TASK_DAI_NUM; task_id++) {
+		if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) &&
+		    get_dspscene_by_dspdaiid(task_id) < 0)
+			continue;
 		adsp_task_init(task_id, dsp);
+	}
 
 	/* here to init ap/adsp share memory */
 	adsp_core_mem_init(dsp);
@@ -1791,6 +1801,10 @@ int mtk_init_adsp_latency(struct mtk_base_dsp *dsp)
 		pr_info("%s dsp == NULL\n", __func__);
 		return -1;
 	}
+
+	/* Legacy firmware has no 0x400/0x401 dynamic latency protocol. */
+	if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895))
+		return 0;
 
 	adsp_register_feature(AUDIO_CONTROLLER_FEATURE_ID);
 

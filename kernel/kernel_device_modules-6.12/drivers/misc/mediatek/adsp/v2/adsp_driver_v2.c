@@ -228,6 +228,22 @@ static int adspsys_drv_probe(struct platform_device *pdev)
 	adspsys->desc = (struct adspsys_description *)match->data;
 	adspsys->dev = dev;
 
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6895-adspsys")) {
+		const char *prop = of_find_property(dev->of_node, "core-num", NULL) ?
+				   "core-num" : "core_num";
+
+		if (of_property_count_elems_of_size(dev->of_node, prop, sizeof(u32)) != 1)
+			return dev_err_probe(dev, -EINVAL, "invalid ADSP core count property\n");
+		ret = of_property_read_u32(dev->of_node, prop, &adspsys->num_cores);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to read ADSP core count\n");
+		if (!adspsys->num_cores || adspsys->num_cores > ADSP_CORE_TOTAL)
+			return dev_err_probe(dev, -EINVAL, "unsupported ADSP core count %u\n",
+					     adspsys->num_cores);
+	} else {
+		of_property_read_u32(dev->of_node, "core-num", &adspsys->num_cores);
+	}
+
 	/* get resource from platform_device */
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	adspsys->cfg = devm_ioremap_resource(dev, res);
@@ -280,7 +296,7 @@ static int adspsys_drv_probe(struct platform_device *pdev)
 		adspsys->sram_sleep_mode_ctrl = 0;
 	}
 
-	of_property_read_u32(dev->of_node, "core-num", &adspsys->num_cores);
+
 
 	ret = of_property_read_u32(dev->of_node, "system-l2sram",
 				   &adspsys->system_l2sram);
@@ -372,6 +388,34 @@ static int adsp_core_drv_probe(struct platform_device *pdev)
 	pdata->dev = dev;
 	init_completion(&pdata->done);
 
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6895-adsp_core_0") ||
+	    of_device_is_compatible(dev->of_node, "mediatek,mt6895-adsp_core_1")) {
+		u32 legacy_features;
+
+		if (of_find_property(dev->of_node, "feature-control-bits", NULL)) {
+			if (of_property_count_elems_of_size(dev->of_node,
+					"feature-control-bits", sizeof(u64)) != 1)
+				return dev_err_probe(dev, -EINVAL,
+						     "invalid ADSP feature bits property\n");
+			ret = of_property_read_u64(dev->of_node, "feature-control-bits",
+						   &pdata->feature_set);
+		} else {
+			if (of_property_count_elems_of_size(dev->of_node,
+					"feature_control_bits", sizeof(u32)) != 1)
+				return dev_err_probe(dev, -EINVAL,
+						     "invalid legacy ADSP feature bits property\n");
+			ret = of_property_read_u32(dev->of_node, "feature_control_bits",
+						   &legacy_features);
+			if (!ret)
+				pdata->feature_set = legacy_features;
+		}
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to read ADSP feature bits\n");
+	} else {
+		of_property_read_u64(dev->of_node, "feature-control-bits",
+				     &pdata->feature_set);
+	}
+
 	/* get resource from platform_device */
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	pdata->itcm = devm_ioremap_resource(dev, res);
@@ -404,8 +448,7 @@ static int adsp_core_drv_probe(struct platform_device *pdev)
 		return -ENODEV;
 	pdata->sysram = ioremap_wc(pdata->sysram_phys, pdata->sysram_size);
 
-	of_property_read_u64(dev->of_node, "feature-control-bits",
-			     &pdata->feature_set);
+
 
 	/* mailbox channel parsing */
 	if (of_parse_phandle_with_args(dev->of_node, "mboxes",

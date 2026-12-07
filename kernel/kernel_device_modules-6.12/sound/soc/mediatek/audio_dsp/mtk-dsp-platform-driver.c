@@ -382,6 +382,9 @@ static int audio_dsp_latency_support_set(struct snd_kcontrol *kcontrol,
 	unsigned int val = ucontrol->value.integer.value[0];
 	struct ipi_msg_t ipi_msg;
 
+	if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895))
+		return -EOPNOTSUPP;
+
 	adsp_register_feature(AUDIO_CONTROLLER_FEATURE_ID);
 	ret = audio_send_ipi_msg(&ipi_msg, TASK_SCENE_AUDPLAYBACK,
 				  AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_MSG_ONLY,

@@ -324,6 +324,33 @@ int get_dspscene_by_dspdaiid(int id)
 		return -1;
 	}
 
+#if IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895)
+	/* Preserve modern internal IDs, but expose only the stock 16 DSP tasks. */
+	switch (id) {
+	case AUDIO_TASK_VOIP_ID:
+	case AUDIO_TASK_PRIMARY_ID:
+	case AUDIO_TASK_OFFLOAD_ID:
+	case AUDIO_TASK_DEEPBUFFER_ID:
+	case AUDIO_TASK_PLAYBACK_ID:
+	case AUDIO_TASK_MUSIC_ID:
+	case AUDIO_TASK_CAPTURE_RAW_ID:
+	case AUDIO_TASK_CAPTURE_UL1_ID:
+	case AUDIO_TASK_A2DP_ID:
+	case AUDIO_TASK_BLEDL_ID:
+	case AUDIO_TASK_BLEUL_ID:
+	case AUDIO_TASK_DATAPROVIDER_ID:
+	case AUDIO_TASK_CALL_FINAL_ID:
+	case AUDIO_TASK_FAST_ID:
+	case AUDIO_TASK_KTV_ID:
+	case AUDIO_TASK_FM_ADSP_ID:
+		break;
+	default:
+		return -EINVAL;
+	}
+	if (dsp_task_scence[id] < 0 || dsp_task_scence[id] >= TASK_SCENE_SIZE)
+		return -EINVAL;
+#endif
+
 	return dsp_task_scence[id];
 }
 EXPORT_SYMBOL(get_dspscene_by_dspdaiid);
@@ -333,13 +360,16 @@ int get_dspdaiid_by_dspscene(int dspscene)
 	int id;
 	int ret = -1;
 
-	if (dspscene < 0) {
+	if (dspscene < 0 ||
+	    (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) && dspscene >= TASK_SCENE_SIZE)) {
 		pr_info("%s() dspscene err: %d\n", __func__, dspscene);
 		return -1;
 	}
 
 	for (id = 0; id < AUDIO_TASK_DAI_NUM; id++) {
-		if (dsp_task_scence[id] == dspscene) {
+		if (dsp_task_scence[id] == dspscene &&
+		    (!IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) ||
+		     get_dspscene_by_dspdaiid(id) >= 0)) {
 			ret = id;
 			break;
 		}

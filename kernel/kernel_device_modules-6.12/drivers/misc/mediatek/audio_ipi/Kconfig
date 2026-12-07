@@ -8,6 +8,18 @@ config MTK_AUDIO_IPI
 	  This option depends on MediaTek in-house audio DSP support
 	  or audio feature support on MediaTek in-house DSP.
 
+config MTK_AUDIO_IPI_LEGACY_MT6895
+	bool "Use the MT6895 legacy audio firmware and HAL scene ABI"
+	depends on MTK_AUDIO_IPI && MTK_AUDIODSP_SUPPORT
+	depends on !SND_SOC_MTK_AUTO_AUDIO_DSP
+	default n
+	help
+	  Select only when building all audio IPI and audio DSP consumers
+	  for MT6895 firmware and userspace with the 33-scene legacy ABI.
+	  Internal modern DAI IDs remain unchanged; unsupported tasks cannot
+	  register callbacks, allocate shared memory or send initialization IPIs.
+	  Leave this disabled for modern firmware.
+
 config DEVICE_MODULES_VHOST_ADSP
 	tristate "Host kernel accelerator for virtio blk (EXPERIMENTAL)"
 	depends on BLOCK

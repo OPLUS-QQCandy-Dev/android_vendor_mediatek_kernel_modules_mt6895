@@ -34,6 +34,9 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 {
 	uint32_t dsp_id = AUDIO_OPENDSP_ID_INVALID;
 
+	if (IS_ENABLED(CONFIG_MTK_AUDIO_IPI_LEGACY_MT6895) && task >= TASK_SCENE_SIZE)
+		return AUDIO_OPENDSP_ID_INVALID;
+
 	switch (task) {
 	case TASK_SCENE_VOICE_ULTRASOUND:
 	case TASK_SCENE_SPEAKER_PROTECTION:
