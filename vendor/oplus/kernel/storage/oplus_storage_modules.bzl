@@ -53,6 +53,7 @@ def define_oplus_storage_modules():
         hdrs = ["common/io_metrics/ufs_trace.h",]
     else:
         copts = ["-I$(srctree)/drivers/ufs/core/",
+                 "-I$(srctree)/kernel-6.12/drivers/ufs/core/",
                  "-I$(srctree)/include/"]
         configs = []
         ko_deps = []
@@ -71,6 +72,7 @@ def define_oplus_storage_modules():
             "common/io_metrics/procfs.h",
             "common/io_metrics/ufs_metrics.c",
             "common/io_metrics/ufs_metrics.h",
+            "common/io_metrics/ufs_trace.h",
         ]),
         hdrs = hdrs,
         includes = ["."],
