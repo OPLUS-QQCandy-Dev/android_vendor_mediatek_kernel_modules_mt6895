@@ -214,7 +214,6 @@ define_mgk_ddk_ko(
 	module_type = "main",
 	ko_deps = [
 		":tmem",
-		":tmem_ffa",
 	],
 )
 
@@ -266,11 +265,12 @@ define_mgk_ddk_ko(
 	],
 	header_deps = [
 		":tmem_local_hdrs",
+		"{}:qqcandy_mobicore_510_public_hdrs".format(tee_package),
 	],
 	ko_deps = [
 		"{}:gz_tz_system".format(gz_package),
 		"{}:iommu_gz".format(iommu_package),
-		"{}:mcDrvModule".format(tee_package),
+		"{}:qqcandy-mcDrvModule-510".format(tee_package),
 	],
 	local_defines = tmem_config["local_defines"],
 	copts = tmem_config["copts"],

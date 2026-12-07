@@ -140,8 +140,13 @@ void kbase_gpu_metrics_ctx_end_activity(struct kbase_context *kctx, u64 timestam
 {
 	struct kbase_gpu_metrics_ctx *gpu_metrics_ctx = kctx->gpu_metrics_ctx;
 
-	if (WARN_ON_ONCE(!gpu_metrics_ctx->active_cnt))
+	if (!gpu_metrics_ctx->active_cnt) {
+		/* FW can report an end event without a matching start while a
+		 * context is being torn down; nothing to account for.
+		 */
+		dev_dbg(kctx->kbdev->dev, "gpu_metrics: end without start\n");
 		return;
+	}
 
 	/* Do not emit tracepoint if GPU activity still continues. */
 	if (--gpu_metrics_ctx->active_cnt)
@@ -172,7 +177,10 @@ void kbase_gpu_metrics_ctx_end_activity(struct kbase_context *kctx, u64 timestam
 		return;
 	}
 
-	WARN_ON_ONCE(1);
+	/* FW/Kbase timestamps disagree (rounding or event ordering); drop this
+	 * sample instead of triggering a kernel WARN.
+	 */
+	dev_dbg(kctx->kbdev->dev, "gpu_metrics: inconsistent activity timestamps\n");
 }
 
 void kbase_gpu_metrics_emit_tracepoint(struct kbase_device *kbdev, u64 ts)

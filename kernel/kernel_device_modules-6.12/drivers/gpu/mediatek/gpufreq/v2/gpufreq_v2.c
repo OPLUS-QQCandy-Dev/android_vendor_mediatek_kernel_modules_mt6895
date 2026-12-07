@@ -26,6 +26,7 @@
 
 #include <gpufreq_v2.h>
 #include <gpufreq_ipi.h>
+#include <gpufreq_eb_v510.h>
 #include <gpufreq_mssv.h>
 #include <gpufreq_debug.h>
 #include <gpueb_ipi.h>
@@ -95,6 +96,12 @@ static unsigned long g_ipi_irq_flags;
 static unsigned long g_pwr_irq_flags;
 static raw_spinlock_t gpufreq_ipi_lock;
 static raw_spinlock_t gpufreq_power_lock;
+
+static inline void gpufreq_sync_shared_status(void)
+{
+	if (gpufreq_eb510_is_active())
+		gpufreq_eb510_sync_fast(g_shared_status);
+}
 
 /**
  * ===============================================
@@ -180,6 +187,7 @@ unsigned int gpufreq_power_ctrl_enable(void)
 {
 	unsigned int power_control = false;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		power_control = g_shared_status->power_control;
 	else
@@ -201,6 +209,7 @@ unsigned int gpufreq_active_sleep_ctrl_enable(void)
 {
 	unsigned int active_sleep_control = false;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		active_sleep_control = g_shared_status->active_sleep_control;
 	else
@@ -222,6 +231,7 @@ unsigned int gpufreq_get_power_state(void)
 	enum gpufreq_power_state power_state = GPU_PWR_OFF;
 	int power_count = 0, active_count = 0;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status) {
 		power_count = g_shared_status->power_count;
 		power_state = power_count > 0 ? GPU_PWR_ON : GPU_PWR_OFF;
@@ -244,6 +254,7 @@ unsigned int gpufreq_get_dvfs_state(void)
 {
 	enum gpufreq_dvfs_state dvfs_state = DVFS_DISABLE;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		dvfs_state = g_shared_status->dvfs_state;
 	else
@@ -265,6 +276,7 @@ unsigned int gpufreq_get_shader_present(void)
 {
 	unsigned int shader_present = 0;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		shader_present = g_shared_status->shader_present;
 	else
@@ -285,6 +297,7 @@ unsigned int gpufreq_get_segment_id(void)
 {
 	unsigned int segment_id = 0;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		segment_id = g_shared_status->segment_id;
 	else
@@ -302,6 +315,7 @@ unsigned int gpufreq_get_checker_result(void)
 {
 	unsigned int result = 0;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		result = g_shared_status->checker_result;
 	else
@@ -357,6 +371,7 @@ unsigned int gpufreq_get_cur_freq(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		freq = g_shared_status->cur_fstack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -383,6 +398,7 @@ unsigned int gpufreq_get_cur_out_freq(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		freq = g_shared_status->cur_out_fstack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -409,6 +425,7 @@ unsigned int gpufreq_get_cur_avg_freq(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		freq = g_shared_status->prbc_info.avg_freq;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -435,6 +452,7 @@ unsigned int gpufreq_get_cur_volt(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		volt = g_shared_status->cur_vstack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -461,6 +479,7 @@ unsigned int gpufreq_get_cur_vsram(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		vsram = g_shared_status->cur_vsram_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -487,6 +506,7 @@ unsigned int gpufreq_get_cur_power(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		power = g_shared_status->cur_power_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -513,6 +533,7 @@ unsigned int gpufreq_get_max_power(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		power = g_shared_status->max_power_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -539,6 +560,7 @@ unsigned int gpufreq_get_min_power(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		power = g_shared_status->min_power_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -565,6 +587,7 @@ int gpufreq_get_cur_oppidx(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		oppidx = g_shared_status->cur_oppidx_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -591,6 +614,7 @@ int gpufreq_get_opp_num(enum gpufreq_target target)
 	if (gpufreq_validate_target(&target))
 		goto done;
 
+	gpufreq_sync_shared_status();
 	if (target == TARGET_STACK && g_shared_status)
 		opp_num = g_shared_status->opp_num_stack;
 	else if (target == TARGET_GPU && g_shared_status)
@@ -621,6 +645,10 @@ unsigned int gpufreq_get_freq_by_idx(enum gpufreq_target target, int oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			freq = gpufreq_eb510_get_freq_by_idx(target, oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_FREQ_BY_IDX;
 		send_msg.target = target;
@@ -663,6 +691,10 @@ unsigned int gpufreq_get_power_by_idx(enum gpufreq_target target, int oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			power = gpufreq_eb510_get_power_by_idx(target, oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_POWER_BY_IDX;
 		send_msg.target = target;
@@ -705,6 +737,10 @@ int gpufreq_get_oppidx_by_freq(enum gpufreq_target target, unsigned int freq)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			oppidx = gpufreq_eb510_get_oppidx_by_freq(target, freq);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_OPPIDX_BY_FREQ;
 		send_msg.target = target;
@@ -747,6 +783,10 @@ unsigned int gpufreq_get_leakage_power(enum gpufreq_target target, unsigned int 
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			p_leakage = gpufreq_eb510_get_leakage_power(target, volt);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_GET_LEAKAGE_POWER;
 		send_msg.target = target;
@@ -813,6 +853,7 @@ int gpufreq_get_cur_temperature(void)
 {
 	int temper = -274;
 
+	gpufreq_sync_shared_status();
 	if (g_shared_status)
 		temper = g_shared_status->temperature;
 	else
@@ -848,6 +889,10 @@ int gpufreq_power_control(enum gpufreq_power_state power)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_power_control(power);
+			goto done_unlock;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_POWER_CONTROL;
 		send_msg.u.power_state = power;
@@ -961,6 +1006,10 @@ int gpufreq_commit(enum gpufreq_target target, int oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_commit(target, oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_COMMIT;
 		send_msg.target = target;
@@ -1013,6 +1062,10 @@ int gpufreq_dual_commit(int gpu_oppidx, int stack_oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_dual_commit(gpu_oppidx, stack_oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_DUAL_COMMIT;
 		send_msg.u.dual_commit.gpu_oppidx = gpu_oppidx;
@@ -1075,6 +1128,10 @@ int gpufreq_set_limit(enum gpufreq_target target,
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_set_limit(target, limiter, ceiling_info, floor_info);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_SET_LIMIT;
 		send_msg.target = target;
@@ -1130,6 +1187,11 @@ int gpufreq_get_cur_limit_idx(enum gpufreq_target target, enum gpuppm_limit_type
 		goto done;
 	}
 
+	if (gpufreq_eb510_is_active()) {
+		limit_idx = gpufreq_eb510_get_limit_idx(target, limit);
+		goto done;
+	}
+
 	if (g_shared_status) {
 		if (limit == GPUPPM_CEILING)
 			limit_idx = g_shared_status->cur_ceiling;
@@ -1160,6 +1222,11 @@ unsigned int gpufreq_get_cur_limiter(enum gpufreq_target target, enum gpuppm_lim
 
 	if (limit >= GPUPPM_INVALID || limit < 0) {
 		GPUFREQ_LOGE("invalid limit target: %d (EINVAL)", limit);
+		goto done;
+	}
+
+	if (gpufreq_eb510_is_active()) {
+		limiter = gpufreq_eb510_get_limiter(target, limit);
 		goto done;
 	}
 
@@ -1232,8 +1299,8 @@ void gpufreq_pdca_config(enum gpufreq_power_state power)
 	struct gpufreq_ipi_data send_msg = {};
 	int ret = GPUFREQ_SUCCESS;
 
-	/* implement on EB */
-	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+	/* implement on EB (6.12 GPUEB only; 5.10 handles PDCA on AP) */
+	if (g_gpueb_support && g_gpufreq_wrapper_ready && !gpufreq_eb510_is_active()) {
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_PDCA_CONFIG;
 		send_msg.u.power = power;
@@ -1277,6 +1344,8 @@ int gpufreq_update_debug_opp_info(void)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active())
+			return gpufreq_eb510_update_debug_opp_info();
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_UPDATE_DEBUG_OPP_INFO;
 
@@ -1334,6 +1403,10 @@ int gpufreq_switch_limit(enum gpufreq_target target,
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_switch_limit(target, limiter, c_enable, f_enable);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_SWITCH_LIMIT;
 		send_msg.target = target;
@@ -1385,6 +1458,10 @@ int gpufreq_fix_target_oppidx(enum gpufreq_target target, int oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_fix_target_oppidx(target, oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_TARGET_OPPIDX;
 		send_msg.target = target;
@@ -1435,6 +1512,10 @@ int gpufreq_fix_dual_target_oppidx(int gpu_oppidx, int stack_oppidx)
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_fix_dual_target_oppidx(gpu_oppidx, stack_oppidx);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_DUAL_TARGET_OPPIDX;
 		send_msg.u.dual_commit.gpu_oppidx = gpu_oppidx;
@@ -1488,6 +1569,10 @@ int gpufreq_fix_custom_freq_volt(enum gpufreq_target target,
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_fix_custom_freq_volt(target, freq, volt);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_CUSTOM_FREQ_VOLT;
 		send_msg.target = target;
@@ -1540,6 +1625,10 @@ int gpufreq_fix_dual_custom_freq_volt(unsigned int fgpu, unsigned int vgpu,
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready) {
+		if (gpufreq_eb510_is_active()) {
+			ret = gpufreq_eb510_fix_dual_custom_freq_volt(fgpu, vgpu, fstack, vstack);
+			goto done;
+		}
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_FIX_DUAL_CUSTOM_FREQ_VOLT;
 		send_msg.u.dual_custom.fgpu = fgpu;
@@ -1588,6 +1677,8 @@ int gpufreq_set_mfgsys_config(enum gpufreq_config_target target, enum gpufreq_co
 
 	/* implement on EB */
 	if (g_gpueb_support && g_gpufreq_wrapper_ready && target < CONFIG_AP_IMPL_BOUNDARY) {
+		if (gpufreq_eb510_is_active())
+			return gpufreq_eb510_set_mfgsys_config(target, val);
 		raw_spin_lock_irqsave(&gpufreq_ipi_lock, g_ipi_irq_flags);
 		send_msg.cmd_id = CMD_SET_MFGSYS_CONFIG;
 		send_msg.u.mfg_cfg.target = target;
@@ -1825,6 +1916,10 @@ void gpufreq_register_gpufreq_fp(struct gpufreq_platform_fp *platform_fp)
 		GPUFREQ_LOGE("null gpufreq platform function pointer (EINVAL)");
 		return;
 	}
+	if (!g_shared_status) {
+		GPUFREQ_LOGE("gpufreq wrapper not ready (null shared_status), skip platform registration");
+		return;
+	}
 
 	gpufreq_fp = platform_fp;
 
@@ -1838,6 +1933,10 @@ void gpufreq_register_gpuppm_fp(struct gpuppm_platform_fp *platform_fp)
 {
 	if (!platform_fp) {
 		GPUFREQ_LOGE("null gpuppm platform function pointer (EINVAL)");
+		return;
+	}
+	if (!g_shared_status) {
+		GPUFREQ_LOGE("gpufreq wrapper not ready (null shared_status), skip gpuppm/debug registration");
 		return;
 	}
 
@@ -1913,7 +2012,7 @@ static int gpufreq_shared_memory_init(void)
 	g_shared_mem_size = gpufreq_mem_size;
 
 	/* init to 0 */
-	memset((void *)gpufreq_mem_va, 0, gpufreq_mem_size);
+	memset_io((void __iomem *)gpufreq_mem_va, 0, gpufreq_mem_size);
 
 	GPUFREQ_LOGI("shared status memory: 0x%llx (phy_addr: 0x%llx, size: %u, used: %lu)",
 		(unsigned long long)g_shared_status, g_shared_mem_pa,
@@ -1933,7 +2032,6 @@ static int gpufreq_gpueb_init(void)
 	ret = gpueb_ctrl(GHPM_ON, MFG1_OFF, SUSPEND_POWER_ON);
 	if (unlikely(ret)) {
 		GPUFREQ_LOGE("fail to power on GPUEB (%d)", ret);
-		gpufreq_abort();
 		goto done;
 	}
 
@@ -1942,19 +2040,25 @@ static int gpufreq_gpueb_init(void)
 	if (unlikely(g_ipi_channel < 0)) {
 		GPUFREQ_LOGE("fail to get gpufreq ipi channel id");
 		ret = GPUFREQ_ENOENT;
-		goto done;
+		goto done_pwroff;
 	}
-	mtk_ipi_register(get_gpueb_ipidev(), g_ipi_channel, NULL, NULL, (void *)&g_recv_msg);
 
-	/* init ipi magic number */
+	/*
+	 * Probe 6.12 GPUEB magic BEFORE registering the IPI receive buffer:
+	 * 5.10 GPUEB firmware leaves GPR13 == 0 and uses an 8-slot IPI packet.
+	 */
 	gpueb_gpr_addr = gpueb_get_gpr_addr(GPUEB_SRAM_GPR13);
-	g_ipi_magic = readl(gpueb_gpr_addr);
-	if (unlikely(!g_ipi_magic)) {
-		GPUFREQ_LOGE("fail to init ipi magic number");
-		gpufreq_abort();
-		ret = GPUFREQ_EINVAL;
-		goto done;
+	g_ipi_magic = gpueb_gpr_addr ? readl(gpueb_gpr_addr) : 0;
+	if (!g_ipi_magic) {
+		GPUFREQ_LOGI("GPUEB GPR13 magic is 0; activating 5.10 GPUEB wire-ABI adapter");
+		ret = gpufreq_eb510_init(g_ipi_channel, g_shared_mem_pa,
+					 (void __iomem *)g_shared_status,
+					 g_shared_mem_size, g_dual_buck,
+					 &gpufreq_ipi_lock, &g_shared_status);
+		goto done_pwroff;
 	}
+
+	mtk_ipi_register(get_gpueb_ipidev(), g_ipi_channel, NULL, NULL, (void *)&g_recv_msg);
 	writel(0x0, gpueb_gpr_addr);
 
 	/* init shared status on EB side */
@@ -1968,12 +2072,16 @@ static int gpufreq_gpueb_init(void)
 		GPUFREQ_LOGE("fail to init gpufreq shared memory");
 	raw_spin_unlock_irqrestore(&gpufreq_ipi_lock, g_ipi_irq_flags);
 
+done_pwroff:
 	/* power off GPUEB */
-	ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
-	if (unlikely(ret)) {
-		GPUFREQ_LOGE("fail to power off GPUEB (%d)", ret);
-		gpufreq_abort();
-		goto done;
+	{
+		int pwroff_ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
+
+		if (unlikely(pwroff_ret)) {
+			GPUFREQ_LOGE("fail to power off GPUEB (%d)", pwroff_ret);
+			if (!ret)
+				ret = pwroff_ret;
+		}
 	}
 
 done:
@@ -2062,6 +2170,7 @@ done:
 static void __exit gpufreq_wrapper_exit(void)
 {
 	platform_driver_unregister(&g_gpufreq_wrapper_pdrv);
+	gpufreq_eb510_exit();
 }
 
 module_init(gpufreq_wrapper_init);

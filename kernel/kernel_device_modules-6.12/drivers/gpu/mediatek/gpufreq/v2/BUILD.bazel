@@ -44,6 +44,7 @@ define_mgk_ddk_ko(
     out = "mtk_gpufreq_wrapper.ko",
     srcs = [
         "gpufreq_v2.c",
+        "gpufreq_eb_v510.c",
         "gpufreq_history.c",
         "gpufreq_debug.c",
     ]+glob(["**/include/*.h"]),
