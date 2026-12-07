@@ -28,17 +28,15 @@
  */
 struct venc_vcu_inst {
 	wait_queue_head_t wq_hd;
-	bool in_ipi;
 	int signaled;
 	int failure;
 	int bs_size;
 	int is_key_frm;
-	__u64 inst_addr;
+	unsigned int inst_addr;
 	void *vsi;
 	enum ipi_id id;
 	struct mtk_vcodec_ctx *ctx;
 	struct platform_device *dev;
-	bool init_done;
 	bool abort;
 	int daemon_pid;
 	ipi_handler_t handler;
