@@ -24,6 +24,8 @@ int mc_admin_init(struct cdev *cdev, int (*tee_start_cb)(void),
 		  void (*tee_stop_cb)(void));
 void mc_admin_exit(void);
 int mc_admin_wait_for_daemon(void);
+bool mc_admin_is_daemon_caller(void);
+int mc_admin_wait_for_tee_ready(void);
 
 struct tee_object *tee_object_select(const struct mc_uuid_t *uuid);
 struct tee_object *tee_object_get(const struct mc_uuid_t *uuid, bool is_gp);

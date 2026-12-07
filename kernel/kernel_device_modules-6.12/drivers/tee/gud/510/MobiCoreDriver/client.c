@@ -31,6 +31,7 @@
 
 #include "main.h"
 #include "mmu.h"
+#include "admin.h"
 #include "session.h"
 #include "client.h"
 
@@ -516,6 +517,12 @@ int client_mc_open_trustlet(struct tee_client *client,
 		.user = !client_is_kernel(client),
 	};
 	int ret;
+
+	if (!client_is_kernel(client) && !mc_admin_is_daemon_caller()) {
+		ret = mc_admin_wait_for_tee_ready();
+		if (ret)
+			return ret;
+	}
 
 	ret = client_mc_open_common(client, &info, session_id);
 	mc_dev_devel("session %x, exit with %d", *session_id, ret);

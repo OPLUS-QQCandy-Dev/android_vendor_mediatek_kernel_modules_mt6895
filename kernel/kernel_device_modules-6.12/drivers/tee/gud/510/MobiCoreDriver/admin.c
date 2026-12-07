@@ -26,6 +26,8 @@
 #include <linux/module.h>
 #include <linux/random.h>
 #include <linux/delay.h>
+#include <linux/jiffies.h>
+#include <linux/atomic.h>
 #include <linux/version.h>
 #if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 #include <linux/sched/signal.h>	/* signal_pending */
@@ -51,6 +53,8 @@ static struct {
 	void (*tee_stop_cb)(void);
 	int last_tee_ret;
 	struct notifier_block tee_stop_notifier;
+	atomic_t load_driver_cnt;
+	unsigned long last_load_jiffies;
 	/* Interface not initialised means no local registry, front-end case */
 	bool is_initialised;
 } l_ctx;
@@ -219,6 +223,43 @@ static inline bool server_state_is(enum server_state state)
 }
 
 static void request_cancel(void);
+
+bool mc_admin_is_daemon_caller(void)
+{
+	pid_t tgid = READ_ONCE(l_ctx.admin_tgid);
+
+	return tgid != 0 && current->tgid == tgid;
+}
+
+int mc_admin_wait_for_tee_ready(void)
+{
+	static bool logged;
+	int ret;
+	int waited_ms = 0;
+
+	ret = mc_admin_wait_for_daemon();
+	if (ret)
+		return ret;
+
+	while (waited_ms < 2500) {
+		int cnt = atomic_read(&l_ctx.load_driver_cnt);
+		unsigned long last_j = READ_ONCE(l_ctx.last_load_jiffies);
+
+		if (cnt > 0 && time_after_eq(jiffies, last_j + msecs_to_jiffies(60)))
+			break;
+		if (current && signal_pending(current))
+			return -ERESTARTSYS;
+		msleep(10);
+		waited_ms += 10;
+	}
+
+	if (!logged) {
+		logged = true;
+		mc_dev_info("tee_ready: drv_cnt=%d waited=%dms",
+			    atomic_read(&l_ctx.load_driver_cnt), waited_ms);
+	}
+	return 0;
+}
 
 int mc_admin_wait_for_daemon(void)
 {
@@ -797,6 +838,8 @@ static long admin_ioctl(struct file *file, unsigned int cmd,
 		}
 
 		ret = load_driver(client, &info);
+		WRITE_ONCE(l_ctx.last_load_jiffies, jiffies);
+		atomic_inc(&l_ctx.load_driver_cnt);
 		break;
 	}
 	case MC_ADMIN_IO_LOAD_TOKEN: {
