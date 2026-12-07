@@ -1529,7 +1529,7 @@ uint32_t nicUniCmdSetDomainV1(struct ADAPTER *ad,
 	struct WIFI_UNI_CMD_ENTRY *entry;
 	uint32_t max_cmd_len = sizeof(struct UNI_CMD_DOMAIN_SET_INFO) +
 	     	sizeof(struct UNI_CMD_DOMAIN_SET_INFO_DOMAIN_SUBBAND) +
-		sizeof(struct UNI_CMD_DOMAIN_SUBBAND_INFO) * MAX_SUBBAND_NUM;
+		sizeof(struct UNI_CMD_DOMAIN_SUBBAND_INFO) * CMD_DOMAIN_SUBBAND_NUM;
 	uint8_t i;
 
 	cmd = (struct CMD_SET_DOMAIN_INFO *) info->pucInfoBuffer;
@@ -1550,12 +1550,12 @@ uint32_t nicUniCmdSetDomainV1(struct ADAPTER *ad,
 		uni_cmd->aucTlvBuffer;
 	tag->u2Tag = UNI_CMD_DOMAIN_TAG_SUBBAND;
 	tag->u2Length = sizeof(*tag) +
-		sizeof(struct UNI_CMD_DOMAIN_SUBBAND_INFO) * MAX_SUBBAND_NUM;
+		sizeof(struct UNI_CMD_DOMAIN_SUBBAND_INFO) * CMD_DOMAIN_SUBBAND_NUM;
 
 	tag->u2IsSetPassiveScan = cmd->u2IsSetPassiveScan;
-	tag->ucSubBandNum = MAX_SUBBAND_NUM;
+	tag->ucSubBandNum = CMD_DOMAIN_SUBBAND_NUM;
 	sub = (struct UNI_CMD_DOMAIN_SUBBAND_INFO *)tag->aucSubBandInfoBuffer;
-	for (i = 0; i < MAX_SUBBAND_NUM; i++) {
+	for (i = 0; i < CMD_DOMAIN_SUBBAND_NUM; i++) {
 		sub->ucRegClass = cmd->rSubBand[i].ucRegClass;
 		sub->ucBand = cmd->rSubBand[i].ucBand;
 		sub->ucChannelSpan = cmd->rSubBand[i].ucChannelSpan;

@@ -123,6 +123,17 @@ struct _modem_info {
 	unsigned int reserved[2];
 };
 
+/* MT6895 LK predates the widened md_type field. Its tag is 24 bytes. */
+struct lk_modem_info_legacy {
+	unsigned long long base_addr;
+	unsigned int size;
+	char md_id;
+	char errno;
+	unsigned char md_type;
+	char ver;
+	unsigned int reserved[2];
+};
+
 static int lk_load_img_err_no;
 
 static void __iomem *s_g_lk_inf_base;
@@ -506,7 +517,9 @@ static void share_memory_info_parsing(void)
 static void md_mem_info_parsing(void)
 {
 	struct _modem_info md_inf;
+	struct lk_modem_info_legacy legacy;
 	int md_num = 0;
+	int info_size;
 
 	memset(&md_inf, 0, sizeof(md_inf));
 	if (mtk_ccci_find_args_val("hdr_count", (unsigned char *)&md_num,
@@ -515,9 +528,28 @@ static void md_mem_info_parsing(void)
 		s_g_lk_load_img_status |= LK_LOAD_MD_ERR_NO_MD_LOAD;
 		return;
 	}
-	if (mtk_ccci_find_args_val("hdr_tbl_inf", (unsigned char *)&md_inf,
-				sizeof(struct _modem_info)) < 0)
-		CCCI_UTIL_INF_MSG("[hdr_tbl_inf] get fail, will pasing invalid data\n");
+	info_size = mtk_ccci_find_args_val("hdr_tbl_inf", NULL, 0);
+	if (md_num == 1 && info_size == sizeof(legacy)) {
+		if (mtk_ccci_find_args_val("hdr_tbl_inf",
+			(unsigned char *)&legacy, sizeof(legacy)) != info_size)
+			goto invalid_info;
+		md_inf.base_addr = legacy.base_addr;
+		md_inf.size = legacy.size;
+		md_inf.md_id = legacy.md_id;
+		md_inf.errno = legacy.errno;
+		md_inf.md_type = legacy.md_type;
+		md_inf.ver = legacy.ver;
+	} else if (md_num == 1 && info_size == sizeof(md_inf)) {
+		if (mtk_ccci_find_args_val("hdr_tbl_inf",
+			(unsigned char *)&md_inf, sizeof(md_inf)) != info_size)
+			goto invalid_info;
+	} else {
+		goto invalid_info;
+	}
+	if (md_inf.md_id != MD_SYS1)
+		goto invalid_info;
+	pr_notice("ccci: LK modem info bytes=%d type=%u ver=%u errno=%d\n",
+		info_size, md_inf.md_type, (unsigned char)md_inf.ver, md_inf.errno);
 
 	/* MD ROM and RW part */
 #ifdef LK_LOAD_MD_INFO_DEBUG_EN
@@ -559,6 +591,12 @@ static void md_mem_info_parsing(void)
 		CCCI_UTIL_ERR_MSG("Invalid dt para\n");
 		s_g_lk_load_img_status |= LK_LOAD_MD_ERR_INVALID_MD_ID;
 	}
+	return;
+
+invalid_info:
+	CCCI_UTIL_ERR_MSG("Invalid LK modem info: count=%d bytes=%d\n",
+		md_num, info_size);
+	s_g_lk_load_img_status |= LK_LOAD_MD_ERR_NO_MD_LOAD;
 }
 
 /*---- Modem check header section --------------------- */

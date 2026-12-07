@@ -2966,7 +2966,7 @@ void rlmDomainSendDomainInfoCmd(struct ADAPTER *prAdapter)
 	prCmd->ucRegCat = (uint8_t)prDomainInfo->eRegCat;
 	prCmd->aucReserved[0] = 0;
 
-	for (i = 0; i < MAX_SUBBAND_NUM; i++) {
+	for (i = 0; i < CMD_DOMAIN_SUBBAND_NUM; i++) {
 		prSubBand = &prDomainInfo->rSubBand[i];
 #if (CFG_SUPPORT_WIFI_6G == 1)
 		/* If HW doesn't support 6G,
@@ -3082,7 +3082,7 @@ void rlmDomainSendPassiveScanInfoCmd(struct ADAPTER *prAdapter)
 
 	prCmd->ucRegCat = (uint8_t)prDomainInfo->eRegCat;
 
-	for (i = 0; i < MAX_SUBBAND_NUM; i++) {
+	for (i = 0; i < CMD_DOMAIN_SUBBAND_NUM; i++) {
 		prSubBand = &prDomainInfo->rSubBand[i];
 #if (CFG_SUPPORT_WIFI_6G == 1)
 		/* If HW doesn't support 6G,

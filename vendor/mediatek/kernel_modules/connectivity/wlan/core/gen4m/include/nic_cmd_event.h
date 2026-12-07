@@ -2153,11 +2153,18 @@ struct CMD_SUBBAND_INFO {
 	uint8_t aucReserved[2];
 };
 
+/* SOC7_0 firmware retains the seven-subband MT6895 command ABI. */
+#if defined(SOC7_0) && (CFG_SUPPORT_WIFI_6G == 1)
+#define CMD_DOMAIN_SUBBAND_NUM 7
+#else
+#define CMD_DOMAIN_SUBBAND_NUM MAX_SUBBAND_NUM
+#endif
+
 /* CMD_SET_DOMAIN_INFO */
 struct CMD_SET_DOMAIN_INFO {
 	uint16_t u2CountryCode;
 	uint16_t u2IsSetPassiveScan;
-	struct CMD_SUBBAND_INFO rSubBand[MAX_SUBBAND_NUM];
+	struct CMD_SUBBAND_INFO rSubBand[CMD_DOMAIN_SUBBAND_NUM];
 
 	uint8_t uc2G4Bandwidth;	/* CONFIG_BW_20_40M or CONFIG_BW_20M */
 	uint8_t uc5GBandwidth;	/* CONFIG_BW_20_40M or CONFIG_BW_20M */

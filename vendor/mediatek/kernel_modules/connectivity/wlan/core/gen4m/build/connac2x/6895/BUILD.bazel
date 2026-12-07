@@ -1,4 +1,6 @@
 load("//build/bazel_mgk_rules:mgk_ko.bzl", "define_mgk_ko")
+load("//build/kernel/kleaf:kernel.bzl", "kernel_module")
+load("@mgk_info//:kleaf_device_modules.bzl", "kleaf_device_modules_srcs")
 
 package(
     default_visibility = [
@@ -20,5 +22,32 @@ define_mgk_ko(
         "//vendor/mediatek/kernel_modules/connectivity/connfem:connfem",
         "//vendor/mediatek/kernel_modules/connectivity/wlan/adaptor/wlan_page_pool:wlan_page_pool",
         "//vendor/mediatek/kernel_modules/connectivity/wlan/adaptor/build/connac2x:wmt_chrdev_wifi_connac2",
+    ],
+)
+
+# Local build target: same sources/deps as the official wlan module, but without
+# pulling the entire platform Kleaf module set (x86 build-host workaround).
+kernel_module(
+    name = "wlan_drv_gen4m_6895_core.mgk_64_k612.6.12.user",
+    srcs = glob(["**"], exclude = [".*", ".*/**"]) + [
+        "//vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m:sources",
+        "//vendor/mediatek/kernel_modules/connectivity/conninfra:headers",
+        "//vendor/mediatek/kernel_modules/connectivity/connfem:headers",
+    ] + kleaf_device_modules_srcs,
+    outs = ["wlan_drv_gen4m_6895.ko"],
+    kernel_build = "//kernel_device_modules-6.12:mgk_64_k612.user",
+    deps = [
+        "//vendor/mediatek/kernel_modules/connectivity/conninfra:conninfra.mgk_64_k612.6.12.user",
+        "//vendor/mediatek/kernel_modules/connectivity/connfem:connfem.mgk_64_k612.6.12.user",
+        "//vendor/mediatek/kernel_modules/connectivity/wlan/adaptor/wlan_page_pool:wlan_page_pool.mgk_64_k612.6.12.user",
+        "//vendor/mediatek/kernel_modules/connectivity/wlan/adaptor/build/connac2x:wmt_chrdev_wifi_connac2.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/connectivity:connadp.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/gpu/drm/mediatek/mediatek_v2:mtk_disp_notify.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/power_throttling:mtk_low_battery_throttling.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/mddp:mddp.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/eccci:ccci_md_all.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/aee/aed:aee_aed.mgk_64_k612.6.12.user",
+        "//kernel_device_modules-6.12/drivers/misc/mediatek/power_throttling:pmic_lbat_service.mgk_64_k612.6.12.user",
+        "//vendor/oplus/kernel/boot:oplus_bsp_boot_projectinfo.mgk_64_k612.6.12.user",
     ],
 )
