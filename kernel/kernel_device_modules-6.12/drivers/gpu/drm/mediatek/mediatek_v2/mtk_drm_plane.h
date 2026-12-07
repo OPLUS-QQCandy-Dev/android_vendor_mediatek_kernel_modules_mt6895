@@ -229,6 +229,10 @@ struct mtk_plane_state {
 	uint64_t prop_val[PLANE_PROP_MAX];
 	enum mml_mode mml_mode;
 	struct mml_submit *mml_cfg;
+
+	/* MT6895's original composer uses the pre-standard plane alpha ABI. */
+	bool legacy_alpha;
+	u8 legacy_alpha_con;
 };
 
 #define to_mtk_plane_state(x) container_of(x, struct mtk_plane_state, base)

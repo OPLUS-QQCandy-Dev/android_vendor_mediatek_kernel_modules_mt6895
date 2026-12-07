@@ -23,6 +23,7 @@
 #include <linux/kthread.h>
 #include <linux/sched.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-resv.h>
 #include <linux/dma-mapping.h>
 #include <linux/kmemleak.h>
 #include <uapi/linux/sched/types.h>
@@ -66,6 +67,8 @@
 #include "platform/mtk_drm_platform.h"
 #include "mtk_drm_trace.h"
 #include "mtk_disp_pq_helper.h"
+#include "mtk_disp_pq_aux_legacy.h"
+#include "mtk_disp_color_legacy.h"
 #include "mtk_disp_vidle.h"
 #include "mtk_vdisp_common.h"
 #include "mtk_disp_dbi_count.h"
@@ -457,6 +460,69 @@ static void mtk_atomic_wait_for_fences(struct drm_atomic_state *state)
 
 	for_each_old_plane_in_state(state, plane, plane_state, i)
 		mtk_fb_wait(plane->state->fb);
+}
+
+/* The MT6895 commit path is synchronous, including nonblock requests. */
+static int mtk_atomic_wait_for_acquire_fences(struct drm_device *drm,
+					   struct drm_atomic_state *state)
+{
+	struct mtk_drm_private *private = drm->dev_private;
+	struct drm_plane *plane;
+	struct drm_plane_state *new_plane_state;
+	int i;
+
+	if (private->data->mmsys_id != MMSYS_MT6895)
+		return 0;
+
+	for_each_new_plane_in_state(state, plane, new_plane_state, i) {
+		struct drm_gem_object *gem;
+		struct dma_resv *resv;
+		enum dma_resv_usage usage;
+		long ret;
+
+		if (!new_plane_state->fb)
+			continue;
+		gem = mtk_fb_get_gem_obj(new_plane_state->fb);
+		if (!gem)
+			continue;
+
+		/* Secure imports also keep their fences in the dma-buf. */
+		resv = gem->dma_buf ? gem->dma_buf->resv : gem->resv;
+		if (!resv)
+			continue;
+
+		/* Explicit fences override implicit writers, not kernel work. */
+		usage = new_plane_state->fence ? DMA_RESV_USAGE_KERNEL :
+			DMA_RESV_USAGE_WRITE;
+		ret = dma_resv_wait_timeout(resv, usage, true,
+					    MAX_SCHEDULE_TIMEOUT);
+		if (ret <= 0)
+			return ret < 0 ? (int)ret : -ETIMEDOUT;
+	}
+
+	return drm_atomic_helper_wait_for_fences(drm, state, true);
+}
+
+/* Equivalent to core unprepare_planes, which is not exported by this GKI. */
+static void mtk_atomic_unprepare_planes(struct drm_device *drm,
+				       struct drm_atomic_state *state)
+{
+	struct drm_plane *plane;
+	struct drm_plane_state *new_plane_state;
+	int i;
+
+	for_each_new_plane_in_state(state, plane, new_plane_state, i) {
+		const struct drm_plane_helper_funcs *funcs = plane->helper_private;
+
+		if (funcs->end_fb_access)
+			funcs->end_fb_access(plane, new_plane_state);
+	}
+	for_each_new_plane_in_state(state, plane, new_plane_state, i) {
+		const struct drm_plane_helper_funcs *funcs = plane->helper_private;
+
+		if (funcs->cleanup_fb)
+			funcs->cleanup_fb(plane, new_plane_state);
+	}
 }
 
 #define UNIT 32768
@@ -2369,12 +2435,20 @@ static int mtk_atomic_commit(struct drm_device *drm,
 	unsigned int pf = 0;
 	struct drm_crtc_state *new_crtc_state = NULL;
 	struct mtk_crtc_state *mtk_crtc_state = NULL;
+	bool swap_failed = false;
 
 	DDP_PROFILE("[PROFILE] %s+\n", __func__);
 	cpu_hotplug_disable();
 
 	ret = drm_atomic_helper_prepare_planes(drm, state);
 	if (ret) {
+		cpu_hotplug_enable();
+		return ret;
+	}
+
+	ret = mtk_atomic_wait_for_acquire_fences(drm, state);
+	if (ret) {
+		mtk_atomic_unprepare_planes(drm, state);
 		cpu_hotplug_enable();
 		return ret;
 	}
@@ -2464,6 +2538,7 @@ static int mtk_atomic_commit(struct drm_device *drm,
 	if (ret) {
 		DDPPR_ERR("DRM swap state failed! state:%p, ret:%d\n",
 				state, ret);
+		swap_failed = private->data->mmsys_id == MMSYS_MT6895;
 		goto mutex_unlock;
 	}
 
@@ -2512,9 +2587,11 @@ cm_unlock:
 	DDP_COMMIT_UNLOCK(&private->commit.lock, __func__, pf);
 	DDP_PROFILE("[PROFILE] %s-\n", __func__);
 
+	if (swap_failed)
+		mtk_atomic_unprepare_planes(drm, state);
 	cpu_hotplug_enable();
 
-	return 0;
+	return swap_failed ? ret : 0;
 }
 
 static struct drm_atomic_state *
@@ -8520,7 +8597,7 @@ bool mtk_drm_top_clk_isr_get(struct mtk_ddp_comp *comp)
 		spin_lock_irqsave(&top_clk_lock, flags);
 		if (atomic_read(&top_clk_ref) <= 0) {
 			spin_unlock_irqrestore(&top_clk_lock, flags);
-			DDPPR_ERR("%s, top clk off at %s\n", __func__, mtk_dump_comp_str(comp));
+			DDPDBG("%s, top clk off at %s\n", __func__, mtk_dump_comp_str(comp));
 			return false;
 		}
 		atomic_inc(&top_isr_ref);
@@ -8559,7 +8636,7 @@ void mtk_drm_top_clk_isr_put(struct mtk_ddp_comp *comp)
 		/* when timeout of polling isr ref in unpreare top clk*/
 		if (atomic_read(&top_clk_ref) <= 0) {
 			spin_unlock_irqrestore(&top_clk_lock, flags);
-			DDPPR_ERR("%s, top clk off at %s\n", __func__, mtk_dump_comp_str(comp));
+			DDPDBG("%s, top clk off at %s\n", __func__, mtk_dump_comp_str(comp));
 			return;
 		}
 		atomic_dec(&top_isr_ref);
@@ -9885,25 +9962,27 @@ int mtk_drm_ioctl_get_all_connector_panel_info(struct drm_device *dev, void *dat
 		}
 
 		// copy possible_crtc
-		conv_to_crtc_obj_id(dev, &__panel_ctx);
-		crtc_uptr = vmalloc(sizeof(void __user *) * __panel_ctx.connector_cnt);
-		if (!crtc_uptr) {
-			DDPPR_ERR("%s alloc possible_crtc fail\n", __func__);
-			ret = -ENOMEM;
-			goto exit2;
-		}
-		if (copy_from_user(crtc_uptr, panel_ctx->possible_crtc,
-				sizeof(void __user *) * __panel_ctx.connector_cnt)) {
-			DDPPR_ERR("%s copy_from_user possible_crtc fail\n", __func__);
-			ret = -EINVAL;
-			goto exit2;
-		}
-		for (i = 0 ; i < __panel_ctx.connector_cnt; ++i) {
-			if (copy_to_user((void __user *)crtc_uptr[i], __panel_ctx.possible_crtc[i],
-					sizeof(unsigned int) * MAX_CRTC_CNT)) {
-				DDPPR_ERR("%s copy_to_user possible_crtc fail\n", __func__);
+		if (panel_ctx->possible_crtc != NULL) {
+			conv_to_crtc_obj_id(dev, &__panel_ctx);
+			crtc_uptr = vmalloc(sizeof(void __user *) * __panel_ctx.connector_cnt);
+			if (!crtc_uptr) {
+				DDPPR_ERR("%s alloc possible_crtc fail\n", __func__);
+				ret = -ENOMEM;
+				goto exit2;
+			}
+			if (copy_from_user(crtc_uptr, panel_ctx->possible_crtc,
+					sizeof(void __user *) * __panel_ctx.connector_cnt)) {
+				DDPPR_ERR("%s copy_from_user possible_crtc fail\n", __func__);
 				ret = -EINVAL;
 				goto exit2;
+			}
+			for (i = 0 ; i < __panel_ctx.connector_cnt; ++i) {
+				if (copy_to_user((void __user *)crtc_uptr[i], __panel_ctx.possible_crtc[i],
+						sizeof(unsigned int) * MAX_CRTC_CNT)) {
+					DDPPR_ERR("%s copy_to_user possible_crtc fail\n", __func__);
+					ret = -EINVAL;
+					goto exit2;
+				}
 			}
 		}
 		// copy panel name
@@ -10973,7 +11052,7 @@ static int mtk_drm_map_dma_buf(struct drm_device *dev, void *data,
 		goto fail_get;
 	}
 
-	map_list->sgt = dma_buf_map_attachment(map_list->attach, DMA_BIDIRECTIONAL);
+	map_list->sgt = dma_buf_map_attachment_unlocked(map_list->attach, DMA_BIDIRECTIONAL);
 	if (IS_ERR(map_list->sgt))
 		goto fail_detach;
 
@@ -11008,7 +11087,7 @@ static int mtk_drm_unmap_dma_buf(struct drm_device *dev, void *data,
 		if (*fd == map_list->fd) {
 			DDPINFO("dma fd is %d\n", *fd);
 			list_del_init(&map_list->list);
-			dma_buf_unmap_attachment(map_list->attach, map_list->sgt,
+			dma_buf_unmap_attachment_unlocked(map_list->attach, map_list->sgt,
 				DMA_BIDIRECTIONAL);
 			dma_buf_detach(map_list->dmabuf, map_list->attach);
 			dma_buf_put(map_list->dmabuf);
@@ -11592,6 +11671,17 @@ static const struct drm_ioctl_desc mtk_ioctls[] = {
 			  0 | DRM_AUTH | DRM_RENDER_ALLOW),
 };
 
+static bool mtk_drm_legacy_ioctl_enabled(struct file *filp)
+{
+    struct drm_file *file_priv = filp->private_data;
+    struct mtk_drm_private *priv;
+
+    if (!file_priv || !file_priv->minor || !file_priv->minor->dev)
+        return false;
+    priv = file_priv->minor->dev->dev_private;
+    return priv && priv->data && priv->data->mmsys_id == MMSYS_MT6895;
+}
+
 #if IS_ENABLED(CONFIG_COMPAT)
 struct drm_ioctl32_desc {
 	drm_ioctl_compat_t *fn;
@@ -11660,6 +11750,17 @@ long mtk_drm_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 	if (file_priv)
 		file_priv->authenticated = 1;
 #endif
+	if (mtk_drm_legacy_ioctl_enabled(filp)) {
+		if (mtk_drm_is_aal_legacy_ioctl(cmd))
+			return mtk_drm_aal_legacy_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+		if (mtk_drm_is_pq_persist_legacy_ioctl(cmd))
+			return mtk_drm_pq_persist_legacy_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+		if (mtk_drm_is_color_legacy_ioctl(cmd))
+			return mtk_drm_color_legacy_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+		if (mtk_drm_is_pq_aux_legacy_ioctl(cmd))
+			return mtk_drm_pq_aux_legacy_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+	}
+
 	if (nr < DRM_COMMAND_BASE ||
 	    nr >= DRM_COMMAND_BASE + ARRAY_SIZE(mtk_compat_ioctls))
 		return drm_compat_ioctl(filp, cmd, arg);
@@ -11686,11 +11787,79 @@ EXPORT_SYMBOL(mtk_drm_compat_ioctl);
 #define mtk_drm_compat_ioctl NULL
 #endif
 
+struct mtk_drm_panels_info_510 {
+	int connector_cnt;
+	int default_connector_id;
+	unsigned int __user *connector_obj_id;
+	char __user * __user *panel_name;
+	unsigned int __user *panel_id;
+};
+
+static int mtk_drm_get_panels_info_510(struct file *filp, unsigned int cmd,
+				       unsigned long arg)
+{
+	struct drm_file *file_priv = filp->private_data;
+	struct drm_device *dev = file_priv->minor->dev;
+	struct mtk_drm_panels_info_510 u510;
+	struct mtk_drm_panels_info k612;
+	int ret;
+
+	BUILD_BUG_ON(sizeof(struct mtk_drm_panels_info_510) != 32);
+
+	if (copy_from_user(&u510, (void __user *)arg, sizeof(u510)))
+		return -EFAULT;
+
+	memset(&k612, 0, sizeof(k612));
+	k612.connector_cnt = u510.connector_cnt;
+	k612.default_connector_id = u510.default_connector_id;
+	k612.connector_obj_id = u510.connector_obj_id;
+	k612.panel_name = u510.panel_name;
+	k612.panel_id = u510.panel_id;
+
+	ret = mtk_drm_ioctl_get_all_connector_panel_info(dev, &k612, file_priv);
+	if (ret)
+		return ret;
+
+	u510.connector_cnt = k612.connector_cnt;
+	u510.default_connector_id = k612.default_connector_id;
+	if (copy_to_user((void __user *)arg, &u510, sizeof(u510)))
+		return -EFAULT;
+
+	return 0;
+}
+
+static long mtk_drm_unlocked_ioctl(struct file *filp, unsigned int cmd,
+				  unsigned long arg)
+{
+	if (mtk_drm_legacy_ioctl_enabled(filp)) {
+		if (mtk_drm_is_aal_legacy_ioctl(cmd))
+			return mtk_drm_aal_legacy_ioctl(filp, cmd, arg);
+		if (mtk_drm_is_pq_persist_legacy_ioctl(cmd))
+			return mtk_drm_pq_persist_legacy_ioctl(filp, cmd, arg);
+		if (mtk_drm_is_color_legacy_ioctl(cmd))
+			return mtk_drm_color_legacy_ioctl(filp, cmd, arg);
+		if (mtk_drm_is_pq_aux_legacy_ioctl(cmd))
+			return mtk_drm_pq_aux_legacy_ioctl(filp, cmd, arg);
+	}
+
+	if (_IOC_TYPE(cmd) == DRM_IOCTL_BASE) {
+		unsigned int nr = _IOC_NR(cmd);
+
+		if (nr == DRM_COMMAND_BASE + DRM_MTK_LAYERING_RULE &&
+		    _IOC_SIZE(cmd) == 168)
+			return mtk_layering_rule_ioctl_510(filp, cmd, arg);
+		if (nr == DRM_COMMAND_BASE + DRM_MTK_GET_PANELS_INFO &&
+		    _IOC_SIZE(cmd) == 32)
+			return mtk_drm_get_panels_info_510(filp, cmd, arg);
+	}
+	return drm_ioctl(filp, cmd, arg);
+}
+
 static const struct file_operations mtk_drm_fops = {
 	.owner = THIS_MODULE,
 	.open = drm_open,
 	.release = drm_release,
-	.unlocked_ioctl = drm_ioctl,
+	.unlocked_ioctl = mtk_drm_unlocked_ioctl,
 	.mmap = mtk_drm_gem_mmap,
 	.poll = drm_poll,
 	.read = drm_read,

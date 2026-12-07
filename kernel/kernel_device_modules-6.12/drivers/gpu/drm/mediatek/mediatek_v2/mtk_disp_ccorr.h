@@ -93,5 +93,14 @@ int disp_ccorr_act_get_irq(struct mtk_ddp_comp *comp, void *data);
 // for displayPQ update to swpm tppa
 unsigned int disp_ccorr_bypass_info(struct mtk_drm_crtc *mtk_crtc);
 
+/* MT6895 5.10 vendor PQ adapter. */
+int disp_ccorr_legacy_set_coef(struct drm_crtc *crtc,
+	const struct DRM_DISP_CCORR_COEF_T *coef);
+int disp_ccorr_legacy_get_caps(struct drm_crtc *crtc,
+	struct drm_mtk_ccorr_caps *caps);
+int disp_ccorr_legacy_set_caps(struct drm_crtc *crtc,
+	struct cmdq_pkt *handle, void *data);
+int disp_ccorr_legacy_get_irq(struct drm_crtc *crtc, int *backlight);
+
 #endif
 

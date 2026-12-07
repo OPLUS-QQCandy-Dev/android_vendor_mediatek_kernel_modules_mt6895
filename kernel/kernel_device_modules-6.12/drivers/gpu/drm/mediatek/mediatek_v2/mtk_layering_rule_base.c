@@ -3952,6 +3952,10 @@ _copy_layer_info_by_disp(struct drm_mtk_layering_info *disp_info_user,
 	if (debug_mode) {
 		memcpy(disp_info_user->input_config[disp_idx],
 		       l_info->input_config[disp_idx], layer_size);
+		if (debug_mode == 2) {
+			vfree(l_info->input_config[disp_idx]);
+			vfree(l_info->mml_cfg[disp_idx]);
+		}
 	} else {
 		if (copy_to_user(disp_info_user->input_config[disp_idx],
 				 l_info->input_config[disp_idx], layer_size)) {
@@ -5789,3 +5793,194 @@ int mtk_layering_rule_ioctl_compat(struct file *file, unsigned int cmd,
 	return 0;
 }
 #endif
+struct drm_mtk_layer_config_510 {
+	__u32 ovl_id;
+	__u32 src_fmt;
+	int dataspace;
+	__u32 dst_offset_x, dst_offset_y;
+	__u32 dst_width, dst_height;
+	int ext_sel_layer;
+	__u32 src_offset_x, src_offset_y;
+	__u32 src_width, src_height;
+	__u32 layer_caps;
+	__u32 clip;
+	__u8 compress;
+	__u8 secure;
+};
+
+struct drm_mtk_layering_info_510 {
+	struct drm_mtk_layer_config_510 __user *input_config[LYE_CRTC];
+	int disp_mode[LYE_CRTC];
+	int disp_mode_idx[LYE_CRTC];
+	int layer_num[LYE_CRTC];
+	int gles_head[LYE_CRTC];
+	int gles_tail[LYE_CRTC];
+	int hrt_num;
+	__u32 disp_idx;
+	__u32 disp_list;
+	int res_idx;
+	__u32 hrt_weight;
+	__u32 hrt_idx;
+	void __user *mml_cfg[LYE_CRTC];
+};
+
+static inline void copy_lcfg_510_to_612(struct drm_mtk_layer_config *dst,
+					const struct drm_mtk_layer_config_510 *src)
+{
+	dst->ovl_id = src->ovl_id;
+	dst->src_fmt = src->src_fmt;
+	dst->dataspace = src->dataspace;
+	dst->dst_offset_x = src->dst_offset_x;
+	dst->dst_offset_y = src->dst_offset_y;
+	dst->dst_width = src->dst_width;
+	dst->dst_height = src->dst_height;
+	dst->ext_sel_layer = src->ext_sel_layer;
+	dst->src_offset_x = src->src_offset_x;
+	dst->src_offset_y = src->src_offset_y;
+	dst->src_width = src->src_width;
+	dst->src_height = src->src_height;
+	dst->layer_caps = src->layer_caps & ~(MTK_MML_DISP_DIRECT_LINK_LAYER |
+					      MTK_MML_DISP_DECOUPLE_LAYER |
+					      MTK_MML_DISP_MDP_LAYER);
+	dst->clip = src->clip;
+	dst->buffer_alloc_id = 0;
+	dst->compress = src->compress;
+	dst->secure = src->secure;
+}
+
+static inline void copy_lcfg_612_to_510(struct drm_mtk_layer_config_510 *dst,
+					const struct drm_mtk_layer_config *src)
+{
+	dst->ovl_id = src->ovl_id;
+	dst->src_fmt = src->src_fmt;
+	dst->dataspace = src->dataspace;
+	dst->dst_offset_x = src->dst_offset_x;
+	dst->dst_offset_y = src->dst_offset_y;
+	dst->dst_width = src->dst_width;
+	dst->dst_height = src->dst_height;
+	dst->ext_sel_layer = src->ext_sel_layer;
+	dst->src_offset_x = src->src_offset_x;
+	dst->src_offset_y = src->src_offset_y;
+	dst->src_width = src->src_width;
+	dst->src_height = src->src_height;
+	dst->layer_caps = src->layer_caps;
+	dst->clip = src->clip;
+	dst->compress = src->compress;
+	dst->secure = src->secure;
+}
+
+int mtk_layering_rule_ioctl_510(struct file *file, unsigned int cmd,
+				unsigned long arg)
+{
+	struct drm_file *file_priv = file->private_data;
+	struct drm_device *dev = file_priv->minor->dev;
+	struct drm_mtk_layering_info_510 u510;
+	struct drm_mtk_layering_info k612;
+	struct drm_mtk_layer_config *kcfg[LYE_CRTC] = {0};
+	struct drm_mtk_layer_config_510 *ucfg[LYE_CRTC] = {0};
+	int i, j, ret = 0;
+
+	BUILD_BUG_ON(sizeof(struct drm_mtk_layer_config_510) != 60);
+	BUILD_BUG_ON(sizeof(struct drm_mtk_layering_info_510) != 168);
+
+	pr_info_once("mediatek-drm: 5.10 DRM_IOCTL_MTK_LAYERING_RULE compat shim active\n");
+
+	if (copy_from_user(&u510, (void __user *)arg, sizeof(u510)))
+		return -EFAULT;
+
+	memset(&k612, 0, sizeof(k612));
+	for (i = 0; i < LYE_CRTC; i++) {
+		k612.disp_mode[i] = u510.disp_mode[i];
+		k612.disp_mode_idx[i] = u510.disp_mode_idx[i];
+		k612.layer_num[i] = u510.layer_num[i];
+		if (u510.layer_num[i] <= 0 &&
+		    u510.gles_head[i] == 0 && u510.gles_tail[i] == 0) {
+			k612.gles_head[i] = -1;
+			k612.gles_tail[i] = -1;
+		} else {
+			k612.gles_head[i] = u510.gles_head[i];
+			k612.gles_tail[i] = u510.gles_tail[i];
+		}
+		if (u510.layer_num[i] > 0 && u510.input_config[i]) {
+			int n = u510.layer_num[i];
+
+			if (n > 128) {
+				ret = -EINVAL;
+				goto out;
+			}
+			ucfg[i] = vmalloc(sizeof(*ucfg[i]) * n);
+			kcfg[i] = vzalloc(sizeof(*kcfg[i]) * n);
+			if (!ucfg[i] || !kcfg[i]) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			if (copy_from_user(ucfg[i], u510.input_config[i],
+					   sizeof(*ucfg[i]) * n)) {
+				ret = -EFAULT;
+				goto out;
+			}
+			for (j = 0; j < n; j++)
+				copy_lcfg_510_to_612(&kcfg[i][j], &ucfg[i][j]);
+			k612.input_config[i] = kcfg[i];
+		}
+	}
+	k612.hrt_num = u510.hrt_num;
+	k612.disp_idx = u510.disp_idx;
+	k612.disp_list = u510.disp_list;
+	k612.res_idx = u510.res_idx;
+	k612.hrt_weight = u510.hrt_weight;
+	k612.hrt_idx = u510.hrt_idx;
+
+	mutex_lock(&layering_rule_lock);
+	ret = layering_rule_start(&k612, 2, dev);
+	if (ret < 0)
+		DDPPR_ERR("layering_rule_start(510) error:%d\n", ret);
+	mutex_unlock(&layering_rule_lock);
+
+	if (ret >= 0)
+		pr_info_once("mediatek-drm: 5.10 layering_rule_start OK (hrt_num=%d disp0_layers=%d gles=%d..%d)\n",
+			     k612.hrt_num, k612.layer_num[0],
+			     k612.gles_head[0], k612.gles_tail[0]);
+
+	for (i = 0; i < LYE_CRTC; i++) {
+		u510.disp_mode[i] = k612.disp_mode[i];
+		u510.disp_mode_idx[i] = k612.disp_mode_idx[i];
+		u510.layer_num[i] = k612.layer_num[i];
+		if (u510.layer_num[i] > 0) {
+			u510.gles_head[i] = k612.gles_head[i];
+			u510.gles_tail[i] = k612.gles_tail[i];
+		}
+		if (kcfg[i] && ucfg[i] && u510.layer_num[i] > 0 && u510.input_config[i]) {
+			int n = u510.layer_num[i];
+
+			if (n > 128)
+				n = 128;
+			for (j = 0; j < n; j++)
+				copy_lcfg_612_to_510(&ucfg[i][j], &kcfg[i][j]);
+			if (copy_to_user(u510.input_config[i], ucfg[i],
+					 sizeof(*ucfg[i]) * n)) {
+				ret = -EFAULT;
+				goto out;
+			}
+		}
+	}
+	u510.hrt_num = k612.hrt_num;
+	u510.disp_idx = k612.disp_idx;
+	u510.disp_list = k612.disp_list;
+	u510.res_idx = k612.res_idx;
+	u510.hrt_weight = k612.hrt_weight;
+	u510.hrt_idx = k612.hrt_idx;
+
+	if (copy_to_user((void __user *)arg, &u510, sizeof(u510))) {
+		ret = -EFAULT;
+		goto out;
+	}
+	ret = 0;
+out:
+	for (i = 0; i < LYE_CRTC; i++) {
+		vfree(kcfg[i]);
+		vfree(ucfg[i]);
+	}
+	return ret;
+}
+

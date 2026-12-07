@@ -39,6 +39,10 @@
 #include "mtk_log.h"
 #include "mtk_dump.h"
 #include "mtk_disp_aal.h"
+#include "mtk_disp_aal_legacy.h"
+#include "mtk_disp_vidle.h"
+#include <drm/drm_ioctl.h>
+#include <drm/drm_file.h>
 #include "mtk_disp_color.h"
 #include "mtk_drm_mmp.h"
 #include "platform/mtk_drm_platform.h"
@@ -950,9 +954,10 @@ static void disp_aal_single_pipe_hist_update(struct mtk_ddp_comp *comp, unsigned
 	CRTC_MMP_MARK(0, aal_dre20_rh, comp->id, 2);
 	if (spin_trylock_irqsave(&aal_data->primary_data->hist_lock, flags)) {
 		read_success = disp_aal_read_ghist(comp);
+		if (read_success)
+			atomic_set(&aal_data->dre20_hist_is_ready, 1);
 		spin_unlock_irqrestore(&aal_data->primary_data->hist_lock, flags);
 		if (read_success == true) {
-			atomic_set(&aal_data->dre20_hist_is_ready, 1);
 			AALIRQ_LOG("%s read_success = %d\n",mtk_dump_comp_str(comp), read_success);
 
 			if (atomic_read(&aal_data->first_frame) == 1) {
@@ -1485,6 +1490,8 @@ static void disp_aal_on_start_of_frame(struct mtk_ddp_comp *comp)
 	struct mtk_disp_aal *aal_data = comp_to_aal(comp);
 	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
+	unsigned long flags;
+	bool hist_ready;
 
 	if (atomic_read(&aal_data->primary_data->event_en) == 0 ||
 			atomic_read(&aal_data->primary_data->should_stop)) {
@@ -1504,26 +1511,24 @@ static void disp_aal_on_start_of_frame(struct mtk_ddp_comp *comp)
 		mtk_crtc->enabled);
 
 	if (!aal_data->primary_data->aal_fo->mtk_dre30_support || !aal_data->primary_data->dre30_enabled) {
-		if (comp->mtk_crtc->is_dual_pipe) {
-			struct mtk_disp_aal *aal1_data = comp_to_aal(aal_data->companion);
+		struct mtk_disp_aal *right = comp->mtk_crtc->is_dual_pipe ?
+			comp_to_aal(aal_data->companion) : NULL;
 
-			if (atomic_read(&aal_data->dre20_hist_is_ready) &&
-				atomic_read(&aal1_data->dre20_hist_is_ready)) {
-				atomic_set(&aal_data->hist_available, 1);
-				atomic_set(&aal1_data->hist_available, 1);
-				atomic_set(&aal_data->hw_hist_ready, 0);
-				atomic_set(&aal1_data->hw_hist_ready, 0);
-				AALIRQ_LOG("wake up dre2\n");
-				wake_up_interruptible(&aal_data->primary_data->hist_wq);
-			}
-		} else {
-			if (atomic_read(&aal_data->dre20_hist_is_ready)) {
-				atomic_set(&aal_data->hist_available, 1);
-				atomic_set(&aal_data->hw_hist_ready, 0);
-				AALIRQ_LOG("wake up dre2\n");
-				wake_up_interruptible(&aal_data->primary_data->hist_wq);
+		/* DRE2 publication and legacy consumption share hist_lock. */
+		spin_lock_irqsave(&aal_data->primary_data->hist_lock, flags);
+		hist_ready = atomic_read(&aal_data->dre20_hist_is_ready) &&
+			(!right || atomic_read(&right->dre20_hist_is_ready));
+		if (hist_ready) {
+			atomic_set(&aal_data->hist_available, 1);
+			atomic_set(&aal_data->hw_hist_ready, 0);
+			if (right) {
+				atomic_set(&right->hist_available, 1);
+				atomic_set(&right->hw_hist_ready, 0);
 			}
 		}
+		spin_unlock_irqrestore(&aal_data->primary_data->hist_lock, flags);
+		if (hist_ready)
+			wake_up_interruptible(&aal_data->primary_data->hist_wq);
 		return;
 	}
 
@@ -2788,6 +2793,8 @@ static int disp_aal_ioctl_transact(struct mtk_ddp_comp *comp,
 	return ret;
 }
 
+#include "mtk_disp_aal_legacy_impl.h"
+
 static int disp_aal_set_partial_update(struct mtk_ddp_comp *comp,
 		struct cmdq_pkt *handle, struct mtk_rect partial_roi, unsigned int enable)
 {
@@ -2918,6 +2925,9 @@ static void disp_aal_primary_data_init(struct mtk_ddp_comp *comp)
 		aal_data->primary_data = companion_aal_data->primary_data;
 		return;
 	}
+
+	aal_data->primary_data->legacy_aal_active = false;
+	atomic_set(&aal_data->primary_data->legacy_need_config, 0);
 
 	init_waitqueue_head(&aal_data->primary_data->hist_wq);
 	init_waitqueue_head(&aal_data->primary_data->sof_irq_wq);
@@ -3280,6 +3290,11 @@ static void disp_aal_config(struct mtk_ddp_comp *comp,
 
 	atomic_set(&aal_data->is_clock_on, 1);
 	atomic_set(&aal_data->first_frame, 1);
+	if (aal_data->primary_data->legacy_aal_active &&
+		(aal_data->primary_data->init_regs.width != cfg->w ||
+		 aal_data->primary_data->init_regs.height != height))
+		atomic_set(&aal_data->primary_data->legacy_need_config, 1);
+
 	aal_data->primary_data->size.height = height;
 	aal_data->primary_data->size.width = cfg->w;
 	aal_data->primary_data->dual_size.height = height;

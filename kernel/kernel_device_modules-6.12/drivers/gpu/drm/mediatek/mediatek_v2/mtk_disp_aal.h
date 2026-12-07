@@ -9,6 +9,10 @@
 #include <linux/uaccess.h>
 #include <uapi/drm/mediatek_drm.h>
 
+struct file;
+bool mtk_drm_is_aal_legacy_ioctl(unsigned int cmd);
+long mtk_drm_aal_legacy_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
+
 #define AAL_DRE30_GAIN_REGISTER_NUM		(544)
 #define AAL_DRE30_HIST_REGISTER_NUM		(768)
 
@@ -97,6 +101,8 @@ struct mtk_disp_aal_primary {
 	struct mutex clk_lock;
 	spinlock_t hist_lock;
 	struct DISP_AAL_HIST hist;
+	bool legacy_aal_active;
+	atomic_t legacy_need_config;
 	atomic_t event_en;
 	atomic_t force_event_en;
 	atomic_t eof_irq_skip;

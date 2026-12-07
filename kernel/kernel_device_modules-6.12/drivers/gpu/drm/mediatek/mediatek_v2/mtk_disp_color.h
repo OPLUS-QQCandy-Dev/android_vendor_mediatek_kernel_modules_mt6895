@@ -138,4 +138,8 @@ void disp_color_write_pos_main_for_dual_pipe(struct mtk_ddp_comp *comp,
 unsigned long disp_color_get_reg_offset(const char *reg_name);
 // for displayPQ update to swpm tppa
 unsigned int disp_color_bypass_info(struct mtk_drm_crtc *mtk_crtc);
+/* MT6895 5.10 vendor PQ adapter. */
+int disp_color_legacy_set_window(struct drm_crtc *crtc,
+	struct cmdq_pkt *handle, void *data);
+
 #endif

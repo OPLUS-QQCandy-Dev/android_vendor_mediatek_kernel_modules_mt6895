@@ -562,7 +562,7 @@ void disp_dither_set_param(struct mtk_ddp_comp *comp,
 			bool relay, uint32_t mode)
 {
 	bool bypass = relay;
-	uint32_t dither_mode = 0x00003000 | (0x1 << mode);
+	uint32_t dither_mode = 0x00003000 | (1U << mode);
 
 	pr_notice("%s: bypass: %d, dither_mode: %x", __func__, bypass, dither_mode);
 
@@ -1103,3 +1103,5 @@ unsigned int disp_dither_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 
 	return dither_data->primary_data->relay_state != 0 ? 1 : 0;
 }
+
+#include "mtk_disp_dither_legacy_impl.h"

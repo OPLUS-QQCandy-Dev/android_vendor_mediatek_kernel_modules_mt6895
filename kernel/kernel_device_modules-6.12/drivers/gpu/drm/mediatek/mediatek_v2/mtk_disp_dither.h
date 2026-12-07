@@ -64,6 +64,13 @@ struct mtk_disp_dither {
 
 void disp_dither_set_bypass(struct drm_crtc *crtc, int bypass);
 void disp_dither_set_color_detect(struct drm_crtc *crtc, int enable);
+int mtk_disp_dither_legacy_color_detect(struct mtk_drm_crtc *crtc,
+        struct cmdq_pkt *handle, int enable);
+/* These cache helpers require the caller's CRTC lock. */
+int mtk_disp_dither_legacy_color_detect_read(struct mtk_drm_crtc *crtc,
+        unsigned int *value);
+int mtk_disp_dither_legacy_color_detect_restore(struct mtk_drm_crtc *crtc,
+        unsigned int value);
 void disp_dither_regdump(struct mtk_ddp_comp *comp);
 // for displayPQ update to swpm tppa
 unsigned int disp_dither_bypass_info(struct mtk_drm_crtc *mtk_crtc);

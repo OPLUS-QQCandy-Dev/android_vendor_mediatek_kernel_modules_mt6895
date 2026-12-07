@@ -963,6 +963,78 @@ static void disp_gamma_config_overhead_v(struct mtk_ddp_comp *comp,
 	gamma->tile_overhead_v.bot_overhead_v = tile_overhead_v->bot_overhead_v;
 }
 
+/* Caller holds data_lock. Restore both pipes before selecting their new bank. */
+static int disp_gamma_restore_manual_sram(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+	struct mtk_disp_gamma_primary *primary_data = gamma->primary_data;
+	struct cmdq_pkt *sram = primary_data->sram_pkt[GAMMA_RESUME];
+	int ret;
+
+	if (!sram || (comp->mtk_crtc->is_dual_pipe && !gamma->companion))
+		return -ENODEV;
+
+	/* SRAM loses its contents at power-off even when userspace did not update. */
+	ret = disp_gamma_write_sram(comp, 0, GAMMA_RESUME);
+	if (ret)
+		return ret < 0 ? ret : -EIO;
+	if (comp->mtk_crtc->is_dual_pipe) {
+		ret = disp_gamma_write_sram(gamma->companion, 0, GAMMA_RESUME);
+		if (ret)
+			return ret < 0 ? ret : -EIO;
+	}
+
+	cmdq_pkt_refinalize(sram);
+	ret = cmdq_pkt_flush(sram);
+	if (ret)
+		return ret < 0 ? ret : -EIO;
+
+	primary_data->table_out_sel = primary_data->table_config_sel;
+	disp_gamma_flip_sram(comp, handle);
+	if (comp->mtk_crtc->is_dual_pipe)
+		disp_gamma_flip_sram(gamma->companion, handle);
+	primary_data->need_refinalize = false;
+	return 0;
+}
+
+/* MT6895 manual-flip SRAM is shared by the two pipes; the left pipe owns it. */
+static void disp_gamma_config_mt6895_manual(struct mtk_ddp_comp *comp,
+	struct cmdq_pkt *handle)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+	struct mtk_disp_gamma_primary *primary_data = gamma->primary_data;
+	bool ready = true;
+	u32 value;
+	int ret;
+
+	if (primary_data->need_refinalize) {
+		if (comp->mtk_crtc->is_dual_pipe && gamma->is_right_pipe) {
+			/* The left config may follow this one; keep the request pending. */
+			ready = false;
+		} else {
+			ret = disp_gamma_restore_manual_sram(comp, handle);
+			if (ret) {
+				PQ_ERR("%s: SRAM restore failed: %d\n", __func__, ret);
+				ready = false;
+			}
+		}
+	} else {
+		disp_gamma_flip_sram(comp, handle);
+	}
+
+	/* A successful retry clears only the hardware relay forced by failure. */
+	value = ready ? GAMMA_LUT_EN : GAMMA_RELAY_MODE;
+	if (primary_data->relay_state)
+		value |= GAMMA_RELAY_MODE;
+	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_CFG,
+		value, GAMMA_LUT_EN | GAMMA_RELAY_MODE);
+	if (comp->mtk_crtc->is_dual_pipe && !gamma->is_right_pipe && gamma->companion)
+		cmdq_pkt_write(handle, gamma->companion->cmdq_base,
+			gamma->companion->regs_pa + DISP_GAMMA_CFG,
+			value, GAMMA_LUT_EN | GAMMA_RELAY_MODE);
+}
+
 static void disp_gamma_config(struct mtk_ddp_comp *comp,
 			     struct mtk_ddp_config *cfg,
 			     struct cmdq_pkt *handle)
@@ -971,6 +1043,7 @@ static void disp_gamma_config(struct mtk_ddp_comp *comp,
 	struct mtk_disp_gamma_primary *primary_data = gamma->primary_data;
 	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
+	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
 	unsigned int top_overhead_v, bot_overhead_v;
 	unsigned int width;
 
@@ -1024,6 +1097,11 @@ static void disp_gamma_config(struct mtk_ddp_comp *comp,
 			gamma->primary_data->data_mode != HW_12BIT_MODE_IN_10BIT) {
 			disp_gamma_set_lut(comp, handle, 0, &gamma->primary_data->gamma_lut_cur);
 		} else {
+			if (priv->data->mmsys_id == MMSYS_MT6895 && gamma->auto_flip == 0) {
+				disp_gamma_config_mt6895_manual(comp, handle);
+				mutex_unlock(&primary_data->data_lock);
+				return;
+			}
 			if (gamma->auto_flip == 0) {
 				if (primary_data->need_refinalize) {
 					if (gamma->lut_updated)
@@ -1685,3 +1763,5 @@ unsigned int disp_gamma_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 
 	return gamma_data->primary_data->relay_state != 0 ? 1 : 0;
 }
+
+#include "mtk_disp_gamma_legacy.h"

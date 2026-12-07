@@ -1242,6 +1242,10 @@ static void disp_c3d_init_primary_data(struct mtk_ddp_comp *comp)
 			sizeof(c3d_lut1d_init));
 	mutex_init(&primary_data->clk_lock);
 	mutex_init(&primary_data->data_lock);
+	spin_lock_init(&primary_data->legacy_irq_lock);
+	init_waitqueue_head(&primary_data->legacy_irq_wq);
+	primary_data->legacy_irq_available = false;
+	primary_data->legacy_event_enabled = false;
 	// destroy used pkt and create new one
 	disp_c3d_create_gce_pkt(comp, &primary_data->sram_pkt[C3D_USERSPACE]);
 	disp_c3d_create_gce_pkt(comp, &primary_data->sram_pkt[C3D_RESUME]);
@@ -1455,7 +1459,11 @@ static int disp_c3d_set_partial_update(struct mtk_ddp_comp *comp,
 	return 0;
 }
 
+#include "mtk_disp_c3d_legacy_impl.h"
+
 static const struct mtk_ddp_comp_funcs mtk_disp_c3d_funcs = {
+	.mutex_sof_irq = mtk_c3d_legacy_sof,
+	.mutex_eof_irq = mtk_c3d_legacy_eof,
 	.config = disp_c3d_config,
 	.first_cfg = disp_c3d_first_cfg,
 	.start = disp_c3d_start,

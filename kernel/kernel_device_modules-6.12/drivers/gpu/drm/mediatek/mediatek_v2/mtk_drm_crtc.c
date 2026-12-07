@@ -2929,6 +2929,10 @@ static int mtk_drm_crtc_set_property(struct drm_crtc *crtc,
 #endif /* OPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT */
 
 #ifdef OPLUS_FEATURE_DISPLAY_APOLLO
+			if (private->data->mmsys_id == MMSYS_MT6895 &&
+			    i == CRTC_PROP_HW_BRIGHTNESS)
+				pr_info_ratelimited("qqcandy-bl: HW_BRIGHTNESS crtc=%d value=%llu apollo_disabled=%d\n",
+						    index, val, oplus_apollo_unsupported());
 			if (!(oplus_apollo_unsupported())) {
 				oplus_display_backlight_property_update(crtc, i, val);
 			}
@@ -3365,6 +3369,15 @@ int mtk_drm_setbacklight(struct drm_crtc *crtc, unsigned int level,
 		return -EINVAL;
 	}
 	pq_data = mtk_crtc->pq_data;
+	if (priv->data->mmsys_id == MMSYS_MT6895) {
+		pr_info_ratelimited("qqcandy-bl: crtc entry level=%u flags=%u enabled=%d state=%d lock=%u\n",
+				    level, cfg_flag, mtk_crtc->enabled, !!crtc->state, lock);
+#ifdef OPLUS_FEATURE_DISPLAY_APOLLO
+		pr_info_ratelimited("qqcandy-bl: crtc pm=%d resume=%d apollo_disabled=%d\n",
+				    atomic_read(&priv->kernel_pm.status), KERNEL_PM_RESUME,
+				    oplus_apollo_unsupported());
+#endif
+	}
 
 	CRTC_MMP_EVENT_START(index, backlight, (unsigned long)crtc,
 			level);
@@ -14354,8 +14367,6 @@ void mtk_crtc_addon_connector_connect(struct drm_crtc *crtc,
 		struct mtk_ddp_config cfg;
 		bool flush = false;
 		struct cmdq_pkt *handle = NULL;
-		u32 trace_cookie = 0;
-		int trace_ret;
 
 		if (_handle) {
 			handle = _handle;
@@ -14492,18 +14503,12 @@ void mtk_crtc_addon_connector_connect(struct drm_crtc *crtc,
 		}
 
 		if (flush) {
-			trace_cookie = mtk_qqcandy_drm_trace_addon(crtc,
-				"connector_submit", 0, 0, 0);
 			if (mtk_drm_helper_get_opt(priv->helper_opt,
 					MTK_DRM_OPT_IDLEMGR_ASYNC)) {
-				mtk_qqcandy_drm_trace_addon(crtc,
-					"connector_async_submit", trace_cookie, 0, 1);
 				mtk_drm_idle_async_flush(crtc,
 						USER_ADDON_CONNECT_CONNECTOR, handle);
 			} else {
-				trace_ret = cmdq_pkt_flush(handle);
-				mtk_qqcandy_drm_trace_addon(crtc,
-					"connector_flush_done", trace_cookie, trace_ret, 0);
+				cmdq_pkt_flush(handle);
 				cmdq_pkt_destroy(handle);
 			}
 		}
@@ -14518,8 +14523,6 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 	struct cmdq_pkt *handle;
 	struct cmdq_client *client = mtk_crtc->gce_obj.client[CLIENT_CFG];
 	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
-	u32 trace_cookie;
-	int trace_ret;
 
 	mtk_crtc_pkt_create(&handle, crtc, client);
 
@@ -14528,7 +14531,6 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 		return;
 	}
 
-	trace_cookie = mtk_qqcandy_drm_trace_addon(crtc, "addon_begin", 0, 0, 0);
 	_mtk_crtc_atmoic_addon_module_connect(crtc, mtk_crtc->ddp_mode,
 					      &crtc_state->lye_state, handle, skip_cwb);
 
@@ -14539,12 +14541,9 @@ void mtk_crtc_connect_addon_module(struct drm_crtc *crtc, bool skip_cwb)
 
 	if (mtk_drm_helper_get_opt(priv->helper_opt,
 			MTK_DRM_OPT_IDLEMGR_ASYNC)) {
-		mtk_qqcandy_drm_trace_addon(crtc, "addon_async_submit", trace_cookie, 0, 1);
 		mtk_drm_idle_async_flush(crtc, USER_ADDON_CONNECT_MODULE, handle);
 	} else {
-		mtk_qqcandy_drm_trace_addon(crtc, "addon_submit", trace_cookie, 0, 0);
-		trace_ret = cmdq_pkt_flush(handle);
-		mtk_qqcandy_drm_trace_addon(crtc, "addon_flush_done", trace_cookie, trace_ret, 0);
+		cmdq_pkt_flush(handle);
 		cmdq_pkt_destroy(handle);
 	}
 }
@@ -21030,7 +21029,9 @@ static void mtk_crtc_dl_config_color_matrix(struct drm_crtc *crtc,
 {
 
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	int set = 0;
+	int mode;
 	int i;
 	bool linear;
 	struct mtk_ddp_comp *comp;
@@ -21040,11 +21041,18 @@ static void mtk_crtc_dl_config_color_matrix(struct drm_crtc *crtc,
 		return;
 
 	linear = state->prop_val[CRTC_PROP_AOSP_CCORR_LINEAR];
+	mode = ccorr_config->mode;
+	/* MT6895 legacy HWC packs the linear flag in the color hint. */
+	if (priv->data->mmsys_id == MMSYS_MT6895 &&
+	    ((u32)mode & 0xffff0000U) == BIT(16)) {
+		mode &= 0xffff;
+		linear = true;
+	}
 
 	for_each_comp_in_crtc_target_path(comp, mtk_crtc, i, DDP_FIRST_PATH) {
 		if (mtk_ddp_comp_get_type(comp->id) == MTK_DISP_CCORR) {
 			set = disp_ccorr_set_color_matrix(comp, cmdq_handle,
-					ccorr_config->color_matrix, ccorr_config->mode,
+					ccorr_config->color_matrix, mode,
 					ccorr_config->featureFlag, linear);
 			if (set != 0)
 				continue;

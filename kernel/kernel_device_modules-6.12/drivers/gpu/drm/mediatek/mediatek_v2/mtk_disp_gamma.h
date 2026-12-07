@@ -99,5 +99,9 @@ int disp_gamma_set_gain(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 // for displayPQ update to swpm tppa
 unsigned int disp_gamma_bypass_info(struct mtk_drm_crtc *mtk_crtc);
 
+/* MT6895 5.10 vendor PQ adapter. */
+int disp_gamma_legacy_set_12bit_lut(struct drm_crtc *crtc,
+	const struct DISP_GAMMA_12BIT_LUT_T *lut);
+
 #endif
 

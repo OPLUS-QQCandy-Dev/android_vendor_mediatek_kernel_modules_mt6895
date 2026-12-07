@@ -1783,3 +1783,5 @@ unsigned int disp_color_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 
 	return relay;
 }
+
+#include "mtk_disp_color_legacy_impl.h"

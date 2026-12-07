@@ -1577,3 +1577,5 @@ unsigned int disp_tdshp_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 
 	return tdshp_data->primary_data->relay_state != 0 ? 1 : 0;
 }
+
+#include "mtk_disp_tdshp_legacy_impl.h"

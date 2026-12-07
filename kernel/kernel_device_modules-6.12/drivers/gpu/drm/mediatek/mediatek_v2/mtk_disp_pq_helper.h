@@ -79,4 +79,19 @@ int disp_pq_proxy_virtual_hw_write(struct drm_crtc *crtc, void *data);
 int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data);
 void disp_pq_path_sel_set(struct mtk_drm_crtc *mtk_crtc, struct cmdq_pkt *handle);
 
+
+/* MT6895 legacy entry points consume validated kernel data. */
+int mtk_pq_legacy_run_complete(struct drm_crtc *crtc,
+        int (*config)(struct drm_crtc *, struct cmdq_pkt *, void *),
+        void (*complete)(struct drm_crtc *, void *, int), void *data);
+int mtk_pq_legacy_run(struct drm_crtc *crtc,
+        int (*config)(struct drm_crtc *, struct cmdq_pkt *, void *), void *data);
+int mtk_pq_legacy_config(struct drm_crtc *crtc, unsigned int pq_type,
+        unsigned int cmd, void *data, unsigned int size);
+int mtk_pq_legacy_bypass(struct drm_crtc *crtc, unsigned int pq_type,
+        int bypass, unsigned int caller);
+bool mtk_drm_is_pq_persist_legacy_ioctl(unsigned int cmd);
+long mtk_drm_pq_persist_legacy_ioctl(struct file *filp, unsigned int cmd,
+        unsigned long arg);
+
 #endif /* _MTK_DISP_PQ_HELPER_H_ */

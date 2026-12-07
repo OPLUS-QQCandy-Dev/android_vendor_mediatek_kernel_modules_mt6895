@@ -247,6 +247,8 @@ int mtk_layering_rule_ioctl(struct drm_device *drm, void *data,
 int mtk_layering_rule_ioctl_compat(struct file *file, unsigned int cmd,
 	unsigned long arg);
 #endif
+int mtk_layering_rule_ioctl_510(struct file *file, unsigned int cmd,
+	unsigned long arg);
 
 bool is_triple_disp(struct drm_mtk_layering_info *disp_info);
 

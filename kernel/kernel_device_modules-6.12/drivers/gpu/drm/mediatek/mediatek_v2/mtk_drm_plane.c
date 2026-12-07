@@ -26,6 +26,21 @@
 #define MTK_DRM_PLANE_SCALING_MIN 16
 #define MTK_DRM_PLANE_SCALING_MAX (1 << 16)
 
+/*
+ * The MT6895 5.10 composer encodes premultiplied blending in ADDFB2's
+ * modifier, rather than in the plane's pixel blend mode. This exact value
+ * does not change the buffer layout; do not accept other vendor modifiers
+ * (in particular the legacy secure-buffer bit) through this compatibility
+ * path.
+ */
+#define MT6895_LEGACY_PREMULTIPLIED_MODIFIER 0x0a00000000000001ULL
+
+static const u64 mt6895_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	MT6895_LEGACY_PREMULTIPLIED_MODIFIER,
+	DRM_FORMAT_MOD_INVALID,
+};
+
 static const u32 formats[] = {
 	DRM_FORMAT_C8,       DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888,
 	DRM_FORMAT_ARGB8888, DRM_FORMAT_ABGR8888, DRM_FORMAT_BGRX8888,
@@ -201,6 +216,7 @@ static void mtk_plane_reset(struct drm_plane *plane)
 
 	state->base.plane = plane;
 	state->pending.format = DRM_FORMAT_RGB565;
+	state->legacy_alpha_con = 1;
 }
 
 static struct drm_plane_state *
@@ -237,6 +253,8 @@ mtk_plane_duplicate_state(struct drm_plane *plane)
 	}
 
 	state->base.alpha = old_state->base.alpha;
+	state->legacy_alpha = old_state->legacy_alpha;
+	state->legacy_alpha_con = old_state->legacy_alpha_con;
 
 	if (mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_PROP_INHERITANCE) &&
 		!debug_drm_prop_force_reset) {
@@ -310,12 +328,31 @@ static int mtk_plane_atomic_set_property(struct drm_plane *plane,
 {
 	struct mtk_drm_plane *mtk_plane = to_mtk_plane(plane);
 	struct mtk_plane_state *plane_state = to_mtk_plane_state(state);
+	struct mtk_drm_private *priv = plane->dev->dev_private;
 	int ret = 0;
 	int i;
 
 	if (!mtk_plane) {
 		DDPPR_ERR("%s:%d mtk plane is null\n", __func__, __LINE__);
 		return -EINVAL;
+	}
+
+	/* Legacy alpha is an alias of the standard 16-bit alpha state. */
+	if (priv->data->mmsys_id == MMSYS_MT6895) {
+		if (!strcmp(property->name, "PLANE_PROP_PLANE_ALPHA")) {
+			if (val > 0xff)
+				return -EINVAL;
+			state->alpha = val * 0x101;
+			plane_state->legacy_alpha = true;
+			return 0;
+		}
+		if (!strcmp(property->name, "PLANE_PROP_ALPHA_CON")) {
+			if (val > 1)
+				return -EINVAL;
+			plane_state->legacy_alpha_con = val;
+			plane_state->legacy_alpha = true;
+			return 0;
+		}
 	}
 
 	for (i = 0; i < PLANE_PROP_MAX; i++) {
@@ -338,12 +375,24 @@ static int mtk_plane_atomic_get_property(struct drm_plane *plane,
 {
 	struct mtk_drm_plane *mtk_plane = to_mtk_plane(plane);
 	struct mtk_plane_state *plane_state = to_mtk_plane_state(state);
+	struct mtk_drm_private *priv = plane->dev->dev_private;
 	int ret = 0;
 	int i;
 
 	if (!mtk_plane) {
 		DDPPR_ERR("%s:%d mtk plane is null\n", __func__, __LINE__);
 		return -EINVAL;
+	}
+
+	if (priv->data->mmsys_id == MMSYS_MT6895) {
+		if (!strcmp(property->name, "PLANE_PROP_PLANE_ALPHA")) {
+			*val = state->alpha >> 8;
+			return 0;
+		}
+		if (!strcmp(property->name, "PLANE_PROP_ALPHA_CON")) {
+			*val = plane_state->legacy_alpha_con;
+			return 0;
+		}
 	}
 
 	for (i = 0; i < PLANE_PROP_MAX; i++) {
@@ -922,11 +971,16 @@ int mtk_plane_init(struct drm_device *dev, struct mtk_drm_plane *plane,
 		   unsigned int zpos, unsigned long possible_crtcs,
 		   enum drm_plane_type type)
 {
+	struct mtk_drm_private *private = dev->dev_private;
+	const u64 *modifiers = NULL;
 	int err;
+
+	if (private->data->mmsys_id == MMSYS_MT6895)
+		modifiers = mt6895_modifiers;
 
 	err = drm_universal_plane_init(dev, &plane->base, possible_crtcs,
 				       &mtk_plane_funcs, formats,
-				       ARRAY_SIZE(formats), NULL,
+				       ARRAY_SIZE(formats), modifiers,
 				       type, NULL);
 	if (err) {
 		DRM_ERROR("%s:%d failed to initialize plane\n", __func__,
@@ -954,6 +1008,22 @@ int mtk_plane_init(struct drm_device *dev, struct mtk_drm_plane *plane,
 	}
 
 	mtk_plane_attach_property(plane);
+
+	if (private->data->mmsys_id == MMSYS_MT6895) {
+		struct drm_property *prop;
+
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"PLANE_PROP_PLANE_ALPHA", 0, 0xff);
+		if (!prop)
+			return -ENOMEM;
+		drm_object_attach_property(&plane->base.base, prop, 0xff);
+
+		prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+				"PLANE_PROP_ALPHA_CON", 0, 1);
+		if (!prop)
+			return -ENOMEM;
+		drm_object_attach_property(&plane->base.base, prop, 1);
+	}
 
 	return 0;
 }

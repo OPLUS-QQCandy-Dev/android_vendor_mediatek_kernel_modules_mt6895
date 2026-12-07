@@ -1688,3 +1688,5 @@ unsigned int disp_ccorr_bypass_info(struct mtk_drm_crtc *mtk_crtc)
 
 	return ccorr_data->primary_data->relay_state != 0 ? 1 : 0;
 }
+
+#include "mtk_disp_ccorr_legacy.h"

@@ -88,6 +88,11 @@ struct mtk_disp_c3d_primary {
 	unsigned int c3d_sram_cfg_b[DISP_C3D_SRAM_SIZE_17BIN];
 	struct mtk_cmdq_cb_data *cb_data;
 	atomic_t pkt_async_flush;
+	/* 5.10 HAL frame events; shared by both display pipes. */
+	spinlock_t legacy_irq_lock;
+	wait_queue_head_t legacy_irq_wq;
+	bool legacy_irq_available;
+	bool legacy_event_enabled;
 };
 
 struct mtk_disp_c3d {
@@ -118,6 +123,9 @@ struct mtk_disp_c3d {
 
 inline struct mtk_disp_c3d *comp_to_c3d(struct mtk_ddp_comp *comp);
 void disp_c3d_debug(struct drm_crtc *crtc, const char *opt);
+bool mtk_drm_is_pq_aux_legacy_ioctl(unsigned int cmd);
+long mtk_drm_pq_aux_legacy_ioctl(struct file *filp,
+        unsigned int cmd, unsigned long arg);
 void disp_c3d_regdump(struct mtk_ddp_comp *comp);
 // for displayPQ update to swpm tppa
 unsigned int disp_c3d_bypass_info(struct mtk_drm_crtc *mtk_crtc, int num);

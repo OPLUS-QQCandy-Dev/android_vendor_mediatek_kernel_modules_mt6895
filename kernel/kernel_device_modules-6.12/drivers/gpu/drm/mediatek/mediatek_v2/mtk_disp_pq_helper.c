@@ -4,6 +4,8 @@
  */
 
 #include <linux/clk.h>
+#include <linux/uaccess.h>
+#include <drm/drm_ioctl.h>
 #include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -1650,3 +1652,5 @@ int disp_pq_proxy_virtual_get_pq_caps(struct drm_crtc *crtc,
 	}
 	return 0;
 }
+
+#include "mtk_disp_pq_legacy_core_impl.h"

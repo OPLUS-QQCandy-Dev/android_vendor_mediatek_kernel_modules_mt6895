@@ -66,6 +66,8 @@ int mtk_dprec_mmp_dump_ovl_layer(struct mtk_plane_state *plane_state);
 #define REG_FLD_VAL(field, val)                                                \
 	(((val) << REG_FLD_SHIFT(field)) & REG_FLD_MASK(field))
 
+#define MT6895_LEGACY_PREMULTIPLIED_MODIFIER 0x0a00000000000001ULL
+
 #define DISP_REG_OVL_STA (0x000UL)
 #define DISP_REG_OVL_INTEN 0x0004
 #define INTEN_FLD_REG_CMT_INTEN REG_FLD_MSB_LSB(0, 0)
@@ -2678,6 +2680,7 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 	unsigned int disp_reg_ovl_pitch = 0;
 	unsigned int pixel_blend_mode = DRM_MODE_BLEND_PIXEL_NONE;
 	unsigned int modifier = 0;
+	bool legacy_alpha = false;
 
 	/* OVL comp might not attach to CRTC in layer_config(), need to check */
 	if (unlikely(!comp->mtk_crtc)) {
@@ -2753,6 +2756,14 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 	mtk_ovl_color_manage(comp, idx, state, handle);
 
 	alpha = 0xFF & (state->base.alpha >> 8);
+	legacy_alpha = priv->data->mmsys_id == MMSYS_MT6895 && state->legacy_alpha;
+	if (legacy_alpha) {
+		alpha_con = state->legacy_alpha_con;
+		if (alpha == 0xff &&
+		    (fmt == DRM_FORMAT_RGBX8888 || fmt == DRM_FORMAT_BGRX8888 ||
+		     fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_XBGR8888))
+			alpha_con = 0;
+	}
 
 	DDPINFO("Blending: state->base.alpha =0x%x, alpha = 0x%x\n", state->base.alpha, alpha);
 	if (state->base.fb) {
@@ -2764,11 +2775,32 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 			state->base.fb->format->has_alpha, state->base.pixel_blend_mode);
 	}
 
-	if (pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
+	if (legacy_alpha) {
+		/* The old ABI controls global alpha and FB premultiplication separately. */
+		if (state->base.fb && state->base.fb->modifier ==
+		    MT6895_LEGACY_PREMULTIPLIED_MODIFIER)
+			modifier |= MTK_FMT_PREMULTIPLIED;
+	} else if (pixel_blend_mode == DRM_MODE_BLEND_PREMULTI) {
 		modifier |= MTK_FMT_PREMULTIPLIED;
+	}
 
 	con = ovl_fmt_convert(ovl, fmt, modifier,
 			pending->prop_val[PLANE_PROP_COMPRESS]);
+	/* Restore the MT6895 5.10 manual byte packing for legacy HWC planes. */
+	if (legacy_alpha && (modifier & MTK_FMT_PREMULTIPLIED)) {
+		switch (fmt) {
+		case DRM_FORMAT_RGBX8888:
+		case DRM_FORMAT_RGBA8888:
+			con &= ~(OVL_CON_BYTE_SWAP | OVL_CON_RGB_SWAP);
+			break;
+		case DRM_FORMAT_XRGB8888:
+		case DRM_FORMAT_ARGB8888:
+			con |= OVL_CON_BYTE_SWAP | OVL_CON_RGB_SWAP;
+			break;
+		default:
+			break;
+		}
+	}
 	con |= (alpha_con << 8) | alpha;
 
 	if (fmt == DRM_FORMAT_UYVY || fmt == DRM_FORMAT_YUYV) {
@@ -2904,7 +2936,8 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 		pixel_blend_mode,
 		disp_reg_ovl_pitch);
 
-	if (pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE)
+	/* The original MT6895 path never enabled constant pixel blending. */
+	if (!legacy_alpha && pixel_blend_mode == DRM_MODE_BLEND_PIXEL_NONE)
 		cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + disp_reg_ovl_pitch,
 			DISP_OVL_LAYER_CONST_BLD,
