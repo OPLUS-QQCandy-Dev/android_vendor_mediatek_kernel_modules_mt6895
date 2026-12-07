@@ -1523,16 +1523,16 @@ static long hf_manager_ioctl_request_register(struct file *filp,
 {
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
 	packet.status = test_bit(packet.sensor_type, sensor_list_bitmap);
-	if (copy_to_user(ubuf, &packet, sizeof(packet)))
+	if (copy_to_user(ubuf, &packet, size))
 		return -EFAULT;
 
 	return 0;
@@ -1544,11 +1544,11 @@ static long hf_manager_ioctl_request_bias(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
@@ -1563,11 +1563,11 @@ static long hf_manager_ioctl_request_cali(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
@@ -1582,11 +1582,11 @@ static long hf_manager_ioctl_request_temp(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
@@ -1601,11 +1601,11 @@ static long hf_manager_ioctl_request_test(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
@@ -1620,11 +1620,11 @@ static long hf_manager_ioctl_request_info(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct info_packet packet;
+	struct legacy_packet packet;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct info_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
 	if (unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
 		return -EINVAL;
@@ -1633,7 +1633,7 @@ static long hf_manager_ioctl_request_info(struct file *filp,
 	if (hf_manager_get_sensor_info(client, packet.sensor_type,
 			&packet.info))
 		return -EINVAL;
-	if (copy_to_user(ubuf, &packet, sizeof(packet)))
+	if (copy_to_user(ubuf, &packet, size))
 		return -EFAULT;
 
 	return 0;
@@ -1669,13 +1669,16 @@ static long hf_manager_ioctl_request_ready(struct file *filp,
 	struct hf_client *client = filp->private_data;
 	unsigned int size = _IOC_SIZE(cmd);
 	void __user *ubuf = (void __user *)arg;
-	struct common_packet packet;
+	struct legacy_packet packet;
 	struct hf_device *device = NULL;
 
-	if (size != sizeof(packet))
+	if (size != sizeof(struct common_packet) && size != sizeof(packet))
 		return -EINVAL;
-	if (copy_from_user(&packet, ubuf, sizeof(packet)))
+	if (copy_from_user(&packet, ubuf, size))
 		return -EFAULT;
+	if (size == sizeof(packet) &&
+		unlikely(packet.sensor_type >= SENSOR_TYPE_SENSOR_MAX))
+		return -EINVAL;
 	mutex_lock(&client->core->device_lock);
 	packet.status = true;
 	list_for_each_entry(device, &client->core->device_list, list) {
@@ -1687,7 +1690,7 @@ static long hf_manager_ioctl_request_ready(struct file *filp,
 		}
 	}
 	mutex_unlock(&client->core->device_lock);
-	if (copy_to_user(ubuf, &packet, sizeof(packet)))
+	if (copy_to_user(ubuf, &packet, size))
 		return -EFAULT;
 
 	return 0;
@@ -1801,20 +1804,27 @@ static long hf_manager_ioctl(struct file *filp,
 {
 	switch (cmd) {
 	case HF_MANAGER_REQUEST_REGISTER_STATUS:
+	case HF_MANAGER_REQUEST_LEGACY_REGISTER_STATUS:
 		return hf_manager_ioctl_request_register(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_BIAS_DATA:
+	case HF_MANAGER_REQUEST_LEGACY_BIAS_DATA:
 		return hf_manager_ioctl_request_bias(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_CALI_DATA:
+	case HF_MANAGER_REQUEST_LEGACY_CALI_DATA:
 		return hf_manager_ioctl_request_cali(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_TEMP_DATA:
+	case HF_MANAGER_REQUEST_LEGACY_TEMP_DATA:
 		return hf_manager_ioctl_request_temp(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_TEST_DATA:
+	case HF_MANAGER_REQUEST_LEGACY_TEST_DATA:
 		return hf_manager_ioctl_request_test(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_SENSOR_INFO:
+	case HF_MANAGER_REQUEST_LEGACY_SENSOR_INFO:
 		return hf_manager_ioctl_request_info(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_CUST_CMD:
 		return hf_manager_ioctl_request_cust_cmd(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_READY_STATUS:
+	case HF_MANAGER_REQUEST_LEGACY_READY_STATUS:
 		return hf_manager_ioctl_request_ready(filp, cmd, arg);
 	case HF_MANAGER_REQUEST_DEBUG_INFO:
 		return hf_manager_ioctl_request_debug(filp, cmd, arg);

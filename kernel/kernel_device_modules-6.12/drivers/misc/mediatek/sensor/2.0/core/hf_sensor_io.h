@@ -95,6 +95,17 @@ struct cust_packet {
 	struct custom_cmd cust_cmd;
 } __packed __aligned(4);
 
+/* 5.10 vendor HAL ABI: all original requests use a 68-byte packet. */
+struct legacy_packet {
+	uint8_t sensor_type;
+	uint8_t padding[3];
+	union {
+		bool status;
+		struct sensor_info info;
+		int8_t byte[64];
+	};
+} __packed __aligned(4);
+
 struct debug_packet {
 	uint8_t sensor_type;
 	uint8_t padding[3];
@@ -124,5 +135,15 @@ struct inout_packet {
 #define HF_MANAGER_REQUEST_READY_STATUS     _IOWR('a', 8, struct common_packet)
 #define HF_MANAGER_REQUEST_DEBUG_INFO       _IOWR('a', 9, struct debug_packet)
 #define HF_MANAGER_REQUEST_CUST_DATA        _IOWR('a', 10, struct inout_packet)
+
+#define HF_MANAGER_REQUEST_LEGACY_REGISTER_STATUS _IOWR('a', 1, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_BIAS_DATA _IOW('a', 2, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_CALI_DATA _IOW('a', 3, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_TEMP_DATA _IOW('a', 4, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_TEST_DATA _IOW('a', 5, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_SENSOR_INFO _IOWR('a', 6, struct legacy_packet)
+/* Request 7 already matches the 68-byte struct cust_packet. */
+#define HF_MANAGER_REQUEST_LEGACY_CUST_CMD _IOWR('a', 7, struct legacy_packet)
+#define HF_MANAGER_REQUEST_LEGACY_READY_STATUS _IOWR('a', 8, struct legacy_packet)
 
 #endif

@@ -10,6 +10,7 @@
 #include <linux/notifier.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/stddef.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include "scp_reg.h"
 #include "scp_feature_define.h"
@@ -210,6 +211,12 @@ struct scp_region_info_st {
 /* #endif OPLUS_FEATURE_SENSOR_SMEM */
 };
 
+/* MT6895 firmware predates the inserted platform fields at offset 56. */
+#define SCP_MT6895_REGION_INFO_PREFIX_SIZE \
+	offsetof(struct scp_region_info_st, scp_dram_region)
+
+extern bool scp_mt6895_legacy_abi;
+
 struct scp_reg_dump_st {
 	uint32_t addr;
 	uint32_t size;
@@ -341,9 +348,13 @@ static inline unsigned long scp_do_dump(enum SCP_DUMP_TYPE type)
 {
 	struct arm_smccc_res res;
 
+	/* Old TFA has no SKIP_DUMP command or dump-type argument. */
+	if (scp_mt6895_legacy_abi && type == SKIP_DUMP)
+		return 0;
+
 	arm_smccc_smc(MTK_SIP_TINYSYS_SCP_CONTROL,
 			MTK_TINYSYS_SCP_KERNEL_OP_DUMP_START,
-			type, 0, 0, 0, 0, 0, &res);
+			scp_mt6895_legacy_abi ? 0 : type, 0, 0, 0, 0, 0, &res);
 	return res.a0;
 }
 
@@ -431,6 +442,10 @@ static inline uint64_t scp_do_gpr_clear(uint64_t idx)
 {
 	struct arm_smccc_res res;
 
+	/* Opcodes 9 and later have different meanings in MT6895 TFA. */
+	if (scp_mt6895_legacy_abi)
+		return 0;
+
 	arm_smccc_smc(MTK_SIP_TINYSYS_SCP_CONTROL,
 			MTK_TINYSYS_SCP_KERNEL_OP_GPR_CLEAR,
 			idx, 0, 0, 0, 0, 0, &res);
@@ -440,6 +455,10 @@ static inline uint64_t scp_do_gpr_clear(uint64_t idx)
 static inline uint64_t scp_do_get_region_info(uint64_t idx)
 {
 	struct arm_smccc_res res;
+
+	/* Opcodes 9 and later have different meanings in MT6895 TFA. */
+	if (scp_mt6895_legacy_abi)
+		return 0;
 
 	arm_smccc_smc(MTK_SIP_TINYSYS_SCP_CONTROL,
 			MTK_TINYSYS_SCP_KERNEL_OP_GET_REGION_INFO,
@@ -451,6 +470,10 @@ static inline uint64_t scp_lpm_req_dram(void)
 {
 	struct arm_smccc_res res;
 
+	/* Opcodes 9 and later have different meanings in MT6895 TFA. */
+	if (scp_mt6895_legacy_abi)
+		return 0;
+
 	arm_smccc_smc(MTK_SIP_TINYSYS_SCP_CONTROL,
 			MTK_TINYSYS_SCP_KERNEL_OP_DRAM_REQ,
 			0, 0, 0, 0, 0, 0, &res);
@@ -460,6 +483,10 @@ static inline uint64_t scp_lpm_req_dram(void)
 static inline uint64_t scp_lpm_rel_dram(void)
 {
 	struct arm_smccc_res res;
+
+	/* Opcodes 9 and later have different meanings in MT6895 TFA. */
+	if (scp_mt6895_legacy_abi)
+		return 0;
 
 	arm_smccc_smc(MTK_SIP_TINYSYS_SCP_CONTROL,
 			MTK_TINYSYS_SCP_KERNEL_OP_DRAM_REL,

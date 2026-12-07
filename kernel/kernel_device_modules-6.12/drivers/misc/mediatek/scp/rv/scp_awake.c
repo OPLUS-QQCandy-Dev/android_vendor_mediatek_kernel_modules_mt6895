@@ -380,8 +380,19 @@ int scp_sys_full_reset(void)
 	memcpy_to_scp(SCP_TCM, (const void *)(size_t)scp_loader_virt
 		, scp_region_info_copy.ap_loader_size);
 	/*set info to sram*/
-	memcpy_to_scp(scp_region_info, (const void *)&scp_region_info_copy
-			, sizeof(scp_region_info_copy));
+	if (scp_mt6895_legacy_abi) {
+		memcpy_to_scp(scp_region_info, &scp_region_info_copy,
+			SCP_MT6895_REGION_INFO_PREFIX_SIZE);
+		if (scp_region_info_copy.struct_size >= SCP_MT6895_REGION_INFO_PREFIX_SIZE +
+		    sizeof(scp_region_info_copy.sensor_data_addr))
+			memcpy_to_scp((void __iomem *)scp_region_info +
+				SCP_MT6895_REGION_INFO_PREFIX_SIZE,
+				&scp_region_info_copy.sensor_data_addr,
+				sizeof(scp_region_info_copy.sensor_data_addr));
+	} else {
+		memcpy_to_scp(scp_region_info, (const void *)&scp_region_info_copy,
+			sizeof(scp_region_info_copy));
+	}
 	}
 
 #if SCP_RESERVED_MEM && IS_ENABLED(CONFIG_OF_RESERVED_MEM)

@@ -6,6 +6,7 @@
 #define pr_fmt(fmt) "timesync " fmt
 
 #include <linux/slab.h>
+#include <linux/of.h>
 #include <linux/timekeeping.h>
 #include <linux/timer.h>
 #include <linux/suspend.h>
@@ -21,6 +22,7 @@
 #include "sensor_comm.h"
 
 static bool timesync_suspend_flag;
+static bool timesync_mt6895_legacy_abi;
 static struct timer_list timesync_timer;
 static struct work_struct timesync_work;
 static struct wakeup_source *wakeup_src;
@@ -95,7 +97,9 @@ static int timesync_comm_with_nolock(void)
 		return -ENOMEM;
 	ctrl->sensor_type = 0;
 	ctrl->command = SENS_COMM_CTRL_TIMESYNC_CMD;
-	ctrl->length = sizeof(*time);
+	/* MT6895 5.10 firmware accepts only the original two timestamps. */
+	ctrl->length = timesync_mt6895_legacy_abi ?
+		offsetof(struct sensor_comm_timesync, sched_clock) : sizeof(*time);
 	time = (struct sensor_comm_timesync *)ctrl->data;
 
 	local_irq_save(flags);
@@ -237,6 +241,12 @@ void timesync_suspend(void)
 
 int timesync_init(void)
 {
+	timesync_mt6895_legacy_abi =
+		of_machine_is_compatible("mediatek,MT6895") ||
+		of_machine_is_compatible("mediatek,mt6895");
+	if (timesync_mt6895_legacy_abi)
+		pr_info("MT6895 legacy timesync payload 16 bytes\n");
+
 	INIT_WORK(&timesync_work, timesync_work_func);
 	timer_setup(&timesync_timer, timesync_timer_func, 0);
 	wakeup_src = wakeup_source_register(NULL, "timesync");

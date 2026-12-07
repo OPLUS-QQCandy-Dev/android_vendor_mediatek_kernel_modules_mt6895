@@ -7,6 +7,7 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
+#include <linux/errno.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/input.h>
@@ -322,6 +323,9 @@ int scp_resource_req(unsigned int req_type)
 static int scp_set_scp2spm_vol(unsigned int spm_opp)
 {
 	struct arm_smccc_res res;
+
+	if (scp_mt6895_legacy_abi)
+		return 0;
 
 	arm_smccc_smc(MTK_SIP_SCP_DVFS_CONTROL, SCP2SPM_VOL_SET,
 		spm_opp, 0, 0, 0, 0, 0, &res);
@@ -816,18 +820,22 @@ int scp_request_freq(void)
 		return scp_request_freq_vcore();
 }
 
-void wait_scp_dvfs_init_done(void)
+int wait_scp_dvfs_init_done(bool bounded)
 {
 	int count = 0;
 
 	while (atomic_read(&g_scp_dvfs_init_done) != 1) {
+		if (bounded && count >= 3000)
+			return -ETIMEDOUT;
 		mdelay(1);
 		count++;
-		if (count > 3000) {
+		if (!bounded && count > 3000) {
 			pr_notice("SCP dvfs driver init fail\n");
 			WARN_ON(1);
 		}
 	}
+
+	return 0;
 }
 
 static int set_scp_clk_mux(unsigned int  pll_ctrl_flag)
@@ -1897,6 +1905,9 @@ static int __init ulposc_cali_process(unsigned int cali_idx,
 static int smc_ulposc2_cali_done(void)
 {
 	struct arm_smccc_res res;
+
+	if (scp_mt6895_legacy_abi)
+		return 0;
 
 	arm_smccc_smc(MTK_SIP_SCP_DVFS_CONTROL, ULPOSC2_CALI_DONE,
 		0, 0, 0, 0, 0, 0, &res);
@@ -3023,16 +3034,30 @@ static struct platform_driver mt_scp_dvfs_pdrv __refdata = {
 /**********************************
  * mediatek scp dvfs initialization
  ***********************************/
-int __init scp_dvfs_init(void)
+int __init scp_dvfs_init(bool synchronous)
 {
 	int ret = 0;
 
 	pr_debug("%s\n", __func__);
 
-	ret = platform_driver_register(&mt_scp_dvfs_pdrv);
+	/* Legacy first-stage diagnostics must not depend on a later deferred probe. */
+	if (synchronous)
+		ret = platform_driver_probe(&mt_scp_dvfs_pdrv, mt_scp_dvfs_pdrv_probe);
+	else
+		ret = platform_driver_register(&mt_scp_dvfs_pdrv);
 	if (ret) {
 		pr_notice("fail to register scp dvfs driver @ %s()\n", __func__);
+		/* platform_driver_probe() already unregisters an unbound driver. */
+		if (synchronous)
+			return ret;
 		goto fail;
+	}
+
+	/* This driver probes synchronously; registration alone can hide probe failure. */
+	if (scp_mt6895_legacy_abi && !atomic_read(&g_scp_dvfs_init_done)) {
+		pr_notice("[%s]: MT6895 DVFS device probe did not complete\n", __func__);
+		platform_driver_unregister(&mt_scp_dvfs_pdrv);
+		return -ENODEV;
 	}
 
 	pr_notice("[%s]: scp_dvfs init done\n", __func__);

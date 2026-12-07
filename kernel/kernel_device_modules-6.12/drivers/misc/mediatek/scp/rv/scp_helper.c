@@ -99,6 +99,7 @@ struct scp_kasan_info_st scp_kasan_info;
 unsigned int scp_enable[SCP_CORE_TOTAL];
 
 bool system_shutdown;
+bool scp_mt6895_legacy_abi;
 
 /* scp dvfs variable*/
 unsigned int last_scp_expected_freq;
@@ -1608,6 +1609,54 @@ phys_addr_t scp_get_reserve_mem_size(enum scp_reserve_mem_id_t id)
 EXPORT_SYMBOL_GPL(scp_get_reserve_mem_size);
 
 #if SCP_RESERVED_MEM && defined(CONFIG_OF)
+static int scp_lookup_reserved_memory(struct device_node *scp_node,
+		struct reserved_mem **rmem)
+{
+	struct device_node *rmem_node;
+	const char *mem_key;
+	int ret;
+
+	ret = of_property_read_string(scp_node, "scp-mem-key", &mem_key);
+	if (ret) {
+		pr_notice("[SCP] missing scp-mem-key for %pOF\n", scp_node);
+		return ret;
+	}
+
+	rmem_node = of_find_compatible_node(NULL, NULL, mem_key);
+	if (!rmem_node) {
+		pr_notice("[SCP] reserved memory %s is absent from this boot\n",
+			mem_key);
+		return -ENODEV;
+	}
+
+	*rmem = of_reserved_mem_lookup(rmem_node);
+	of_node_put(rmem_node);
+	if (!*rmem || !(*rmem)->size) {
+		pr_notice("[SCP] reserved memory %s is not initialized\n", mem_key);
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+static int __init scp_reserved_memory_preflight(void)
+{
+	struct device_node *scp_node;
+	struct reserved_mem *rmem;
+	int ret;
+
+	scp_node = of_find_compatible_node(NULL, NULL, "mediatek,scp");
+	if (!scp_node)
+		return -ENODEV;
+	if (!of_device_is_available(scp_node))
+		ret = -ENODEV;
+	else
+		ret = scp_lookup_reserved_memory(scp_node, &rmem);
+	of_node_put(scp_node);
+
+	return ret;
+}
+
 static int scp_reserve_memory_ioremap(struct platform_device *pdev)
 {
 #define MEMORY_TBL_ELEM_NUM (3)
@@ -1615,9 +1664,7 @@ static int scp_reserve_memory_ioremap(struct platform_device *pdev)
 			/ sizeof(scp_reserve_mblock[0]));
 	enum scp_reserve_mem_id_t id;
 	phys_addr_t accumlate_memory_size = 0;
-	struct device_node *rmem_node;
 	struct reserved_mem *rmem;
-	const char *mem_key;
 	unsigned int scp_mem_num = 0;
 	unsigned int i, m_idx, m_size, m_alignment;
 	int ret;
@@ -1628,26 +1675,9 @@ static int scp_reserve_memory_ioremap(struct platform_device *pdev)
 		BUG_ON(1);
 		return -1;
 	}
-	/* Get reserved memory */
-	ret = of_property_read_string(pdev->dev.of_node, "scp-mem-key",
-			&mem_key);
-	if (ret) {
-		pr_info("[SCP] cannot find property\n");
-		return -EINVAL;
-	}
-
-	rmem_node = of_find_compatible_node(NULL, NULL, mem_key);
-
-	if (!rmem_node) {
-		pr_info("[SCP] no node for reserved memory\n");
-		return -EINVAL;
-	}
-
-	rmem = of_reserved_mem_lookup(rmem_node);
-	if (!rmem) {
-		pr_info("[SCP] cannot lookup reserved memory\n");
-		return -EINVAL;
-	}
+	ret = scp_lookup_reserved_memory(pdev->dev.of_node, &rmem);
+	if (ret)
+		return ret;
 
 	scp_mem_base_phys = (phys_addr_t) rmem->base;
 	scp_mem_size = (phys_addr_t) rmem->size;
@@ -1687,6 +1717,22 @@ static int scp_reserve_memory_ioremap(struct platform_device *pdev)
 			/* secure_dump */
 			m_size = scp_get_secure_dump_size();
 			m_size += sap_get_secure_dump_size();
+			if (scp_mt6895_legacy_abi) {
+				u32 legacy_size;
+
+				ret = of_property_read_u32(pdev->dev.of_node,
+					"secure-dump-size", &legacy_size);
+				if (ret)
+					ret = of_property_read_u32(pdev->dev.of_node,
+						"secure_dump_size", &legacy_size);
+				if (ret || legacy_size < m_size) {
+					pr_notice("[SCP] invalid MT6895 secure dump reservation\n");
+					return -EINVAL;
+				}
+				/* Preserve all subsequent firmware shared-memory offsets. */
+				m_size = legacy_size;
+			}
+			ret = 0;
 		} else {
 			ret = of_property_read_u32_index(pdev->dev.of_node,
 					"scp-mem-tbl",
@@ -2265,6 +2311,23 @@ void scp_region_info_init(void)
 	uint32_t scp_region_info_copy_arr[sizeof(scp_region_info_copy)/sizeof(uint32_t)];
 	uint32_t i;
 
+	if (scp_mt6895_legacy_abi) {
+		/* MT6895 always publishes this metadata in SRAM, including secure dump. */
+		scp_region_info = SCP_TCM + SCP_REGION_INFO_OFFSET;
+		memset(&scp_region_info_copy, 0, sizeof(scp_region_info_copy));
+		memcpy_from_scp(&scp_region_info_copy, scp_region_info,
+			SCP_MT6895_REGION_INFO_PREFIX_SIZE);
+		if (scp_region_info_copy.struct_size >= SCP_MT6895_REGION_INFO_PREFIX_SIZE +
+		    sizeof(scp_region_info_copy.sensor_data_addr))
+			memcpy_from_scp(&scp_region_info_copy.sensor_data_addr,
+				(const void __iomem *)scp_region_info +
+				SCP_MT6895_REGION_INFO_PREFIX_SIZE,
+				sizeof(scp_region_info_copy.sensor_data_addr));
+		pr_notice("[SCP] MT6895 SRAM region info size %u\n",
+			scp_region_info_copy.struct_size);
+		return;
+	}
+
 	pr_debug("[SCP] scp_region_info_init\n");
 	/*get scp loader/firmware info from tfa. */
 	if (scpreg.secure_dump) {
@@ -2403,7 +2466,7 @@ static bool scp_ipi_table_init(struct mtk_mbox_device *scp_mboxdev, struct platf
 		send_item_num = 3,
 		recv_item_num = 4
 	};
-	u32 i, ret, mbox_id, recv_opt, recv_cells_mode, recv_cells_num, lock, buf_full_opt,
+	u32 i, ret, mbox_id, recv_opt, recv_cells_mode = 0, recv_cells_num, lock, buf_full_opt,
 			cb_ctx_opt;
 	ret = of_property_read_u32(pdev->dev.of_node, "mbox-count"
 						, &scp_mboxdev->count);
@@ -3226,6 +3289,11 @@ static void scp_device_shutdown(struct platform_device *dev)
 	int ret;
 	struct scpctl_cmd_s cmd;
 
+	if (scp_mt6895_legacy_abi) {
+		system_shutdown = true;
+		return;
+	}
+
 	cmd.type = 5; // AP_SHUTDOWN
 	cmd.op = (SCP_PREFIX_PATTERN | 0x1);
 
@@ -3374,6 +3442,10 @@ static int __init scp_init(void)
 {
 	int ret = 0;
 	int i = 0;
+	scp_mt6895_legacy_abi = of_machine_is_compatible("mediatek,MT6895") ||
+		of_machine_is_compatible("mediatek,mt6895");
+	if (scp_mt6895_legacy_abi)
+		pr_notice("[SCP] MT6895 legacy firmware ABI enabled\n");
 	scp_ipi_resume_dbg = false;
 	/* scp platform initialise */
 	pr_debug("[SCP2] %s begins\n", __func__);
@@ -3385,8 +3457,27 @@ static int __init scp_init(void)
 	}
 	scp_dvfs_cali_ready = 0;
 
-	pr_notice("scp_dvfs_init status = %d\n", scp_dvfs_init());
-	wait_scp_dvfs_init_done();
+#if SCP_RESERVED_MEM && defined(CONFIG_OF)
+	if (scp_mt6895_legacy_abi) {
+		/* Recovery may omit SCP reservations. Refuse before any IRQ or notifier. */
+		ret = scp_reserved_memory_preflight();
+		if (ret) {
+			pr_notice("[SCP] MT6895 reserved memory preflight failed: %d\n", ret);
+			return ret;
+		}
+	}
+#endif
+
+	ret = scp_dvfs_init(scp_mt6895_legacy_abi);
+	pr_notice("scp_dvfs_init status = %d\n", ret);
+	if (scp_mt6895_legacy_abi && ret)
+		return ret;
+	ret = wait_scp_dvfs_init_done(scp_mt6895_legacy_abi);
+	if (scp_mt6895_legacy_abi && ret) {
+		/* No SCP PLL request, MMIO, IRQ, notifier or region setup has run. */
+		scp_dvfs_exit();
+		return ret;
+	}
 
 	if (scp_dvfs_feature_enable()) {
 		/* pll maybe gate, request pll before access any scp reg/sram */

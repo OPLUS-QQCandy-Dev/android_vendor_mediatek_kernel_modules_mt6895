@@ -530,9 +530,13 @@ static unsigned int scp_crash_dump(enum scp_core_id id)
 			 * 0: FORCE_RST_STA_DONE
 			 * 1: FORCE_RST_STA_RETRY
 			 */
-			while (polling != 0 && retry > 0) {
-				polling = scp_do_dump(DO_DUMP);
-				retry--;
+			if (scp_mt6895_legacy_abi) {
+				scp_do_dump(DO_DUMP);
+			} else {
+				while (polling != 0 && retry > 0) {
+					polling = scp_do_dump(DO_DUMP);
+					retry--;
+				}
 			}
 
 			if (retry == 0)
