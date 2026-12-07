@@ -1848,53 +1848,43 @@ static int mtk_bm_probe(struct platform_device *pdev)
 	bm_custom_init_from_header(bm);
 	bm_custom_init_from_dts(pdev, bm);
 
-	psy = devm_power_supply_get_by_phandle(&pdev->dev,
-								 "gauge1");
+	/* The gauge publishes its power supply before battery_init() completes. */
+	psy = devm_power_supply_get_by_phandle(&pdev->dev, "gauge1");
+	if (IS_ERR(psy))
+		return PTR_ERR(psy);
+	if (!psy)
+		return -EPROBE_DEFER;
+	gauge = power_supply_get_drvdata(psy);
+	if (!gauge || !gauge->gm || !gauge->gm->is_probe_done)
+		return -EPROBE_DEFER;
+	bm->gm1 = gauge->gm;
 
-	if (psy == NULL || IS_ERR(psy)) {
-		pr_err("[%s]can not get gauge1 psy\n", __func__);
+	/* A missing second gauge is valid; a configured provider must be ready. */
+	psy = devm_power_supply_get_by_phandle(&pdev->dev, "gauge2");
+	if (IS_ERR(psy)) {
+		if (PTR_ERR(psy) != -ENODEV)
+			return PTR_ERR(psy);
 	} else {
-		gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
-		if (gauge != NULL) {
-			bm->gm1 = gauge->gm;
-			bm->gm1->id = 0;
-			bm->gm1->bm = bm;
-			bm->gm1->netlink_send = mtk_bm_handler;
-		} else
-			pr_err("[%s]gauge1 is not rdy\n", __func__);
-	}
-	psy = devm_power_supply_get_by_phandle(&pdev->dev,
-								 "gauge2");
-
-	if (psy == NULL || IS_ERR(psy)) {
-		pr_err("[%s]can not get gauge2 psy\n", __func__);
-	} else {
-		gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
-		if (gauge != NULL) {
-			bm->gm2 = gauge->gm;
-			bm->gm2->id = 1;
-			bm->gm2->bm = bm;
-			bm->gm2->netlink_send = mtk_bm_handler;
-		} else
-			pr_err("[%s]gauge2 is not rdy\n", __func__);
+		if (!psy)
+			return -EPROBE_DEFER;
+		gauge = power_supply_get_drvdata(psy);
+		if (!gauge || !gauge->gm || !gauge->gm->is_probe_done)
+			return -EPROBE_DEFER;
+		bm->gm2 = gauge->gm;
 	}
 
-	if (bm->gm1 != NULL) {
-		if (bm->gm2 != NULL) {
-			pr_err("[%s]dual gauges is enabled\n", __func__);
-			bm->gm_no = 2;
-		} else {
-			pr_err("[%s]single gauge is enabled\n", __func__);
-			bm->gm_no = 1;
-		}
-	} else
-		pr_err("[%s]gauge configuration is incorrect\n", __func__);
-
-	if (bm->gm1 == NULL && bm->gm2 == NULL) {
-		pr_err("[%s]disable gauge because can not find gm!\n", __func__);
-		return 0;
+	/* Publish backpointers only after all configured providers are ready. */
+	bm->gm1->id = 0;
+	bm->gm1->bm = bm;
+	bm->gm1->netlink_send = mtk_bm_handler;
+	bm->gm_no = 1;
+	if (bm->gm2) {
+		bm->gm2->id = 1;
+		bm->gm2->bm = bm;
+		bm->gm2->netlink_send = mtk_bm_handler;
+		bm->gm_no = 2;
 	}
-
+	pr_info("[%s]gauge instances: %d\n", __func__, bm->gm_no);
 
 	bm->chan_vsys = devm_iio_channel_get(
 		&pdev->dev, "vsys");
