@@ -4,22 +4,30 @@
  */
 
 #include "frame_monitor.h"
-#include "frame_sync_util.h"
+
 
 #ifndef FS_UT
 #include <linux/of_platform.h>
 
-/* ==> define in frame_sync_def.h which is included by frame_monitor.h */
-#ifdef SUPPORT_USING_CCU
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+#define OPLUS_FEATURE_CAMERA_COMMON
+#endif
+
+#ifdef USING_CCU
 #include <linux/remoteproc.h>
 #include <linux/remoteproc/mtk_ccu.h>
-#endif
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include <linux/pm_runtime.h>
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+#endif // USING_CCU
+
+#ifdef USING_N3D
+#include "vsync_recorder.h"
+#endif // USING_N3D
 #endif // !FS_UT
 
-
 #ifdef FS_UT
-// #include <stdint.h> // for uint32_t
-typedef unsigned long long uint64_t;
+#include <stdint.h> // for uint32_t
 #endif
 
 
@@ -30,7 +38,6 @@ typedef unsigned long long uint64_t;
 
 #define REDUCE_FRM_LOG
 #define PFX "FrameMonitor"
-#define FS_LOG_DBG_DEF_CAT LOG_FRM
 /******************************************************************************/
 
 
@@ -51,7 +58,7 @@ struct FrameResult {
 	unsigned int predicted_fl_lc;
 
 	/* actual framelength (by timestamp's diff) */
-	unsigned long long actual_fl_us;
+	unsigned int actual_fl_us;
 };
 
 
@@ -66,7 +73,7 @@ struct FrameMeasurement {
 	unsigned int idx;
 	struct FrameResult results[VSYNCS_MAX];
 
-	unsigned long long timestamps[VSYNCS_MAX];
+	unsigned int timestamps[VSYNCS_MAX];
 };
 //----------------------------------------------------------------------------//
 
@@ -82,9 +89,9 @@ struct FrameInfo {
 	/* vsync data information obtained by query */
 	/* - vsync for sensor FL */
 	struct vsync_time rec;
-	unsigned long long query_ts_at_tick;
-	unsigned long long query_ts_at_us;
-	unsigned long long time_after_vsync;
+	unsigned int query_ts_at_tick;
+	unsigned int query_ts_at_us;
+	unsigned int time_after_vsync;
 
 
 #ifdef FS_UT
@@ -100,25 +107,24 @@ struct FrameMonitorInst {
 //----------------------------------------------------------------------------//
 
 #ifndef FS_UT
+#ifdef USING_CCU
 	struct platform_device *ccu_pdev;
 	phandle handle;
-#endif
+	int power_on_cnt;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	struct platform_device *pdevs[FM_TG_CNT];
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+#endif // USING_CCU
+#endif // FS_UT
 
-#ifdef SUPPORT_USING_CCU
-	int ccu_pwr_on_cnt;
-#endif
+	unsigned int camsv0_tg;
 
 //----------------------------------------------------------------------------//
 
-	enum fs_timestamp_src_type ts_src_type;
-
-	unsigned long long cur_tick;
+	unsigned int cur_tick;
 	unsigned int tick_factor;
 
 	struct FrameInfo f_info[SENSOR_MAX_NUM];
-
-	/* TSREC timestamp data */
-	struct mtk_cam_seninf_tsrec_timestamp_info ts_info[SENSOR_MAX_NUM];
 
 //----------------------------------------------------------------------------//
 
@@ -134,12 +140,20 @@ static struct FrameMonitorInst frm_inst;
 
 #if defined(FS_UT)
 #define FS_UT_TG_MAPPING_SIZE 23
-static const int ut_tg_mapping[FS_UT_TG_MAPPING_SIZE] = {
+static const int ut_camsv_tg_mapping[FS_UT_TG_MAPPING_SIZE] = {
 	-1, -1, -1, 0, 1,
 	2, 3, 4, 5, 10,
 	11, 12, 13, 14, 15,
 	-1, -1, -1, -1, 6,
 	7, 8, 9
+};
+
+static const int ut_mraw_tg_mapping[FS_UT_TG_MAPPING_SIZE] = {
+	-1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1,
+	0, 1, 2, 3, -1,
+	-1, -1, -1
 };
 #endif
 /******************************************************************************/
@@ -149,24 +163,14 @@ static const int ut_tg_mapping[FS_UT_TG_MAPPING_SIZE] = {
 
 
 /******************************************************************************/
-// debug/utilities/dump functions
+// Dump function
 /******************************************************************************/
-int frm_get_ts_src_type(void)
-{
-	return frm_inst.ts_src_type;
-}
-
-
 void dump_frame_info(const unsigned int idx, const char *caller)
 {
 	struct FrameInfo *p_f_info = &frm_inst.f_info[idx];
 
 	LOG_MUST(
-#if defined(TS_TICK_64_BITS)
-		"[%s]: [%u] ID:%#x(sidx:%u), tg:%u, rec:(id:%u, vsyncs:%u, ts:(%llu/%llu/%llu/%llu)), query at:(%llu/+%llu(%llu))\n",
-#else
-		"[%s]: [%u] ID:%#x(sidx:%u), tg:%u, rec:(id:%u, vsyncs:%u, ts:(%u/%u/%u/%u)), query at:(%llu/+%llu(%llu))\n",
-#endif
+		"[%s]: [%u] ID:%#x(sidx:%u), tg:%u, rec:(id:%u, vsyncs:%u, ts:(%u/%u/%u/%u)), query at:(%u/+%u(%u))\n",
 		caller, idx,
 		p_f_info->sensor_id,
 		p_f_info->sensor_idx,
@@ -188,11 +192,7 @@ void dump_vsync_recs(const struct vsync_rec (*pData), const char *caller)
 	unsigned int i = 0;
 
 	LOG_MUST(
-#if defined(TS_TICK_64_BITS)
-		"[%s]: ids:%u, cur_tick:%llu, tick_factor:%u\n",
-#else
 		"[%s]: ids:%u, cur_tick:%u, tick_factor:%u\n",
-#endif
 		caller,
 		pData->ids,
 		pData->cur_tick,
@@ -200,11 +200,7 @@ void dump_vsync_recs(const struct vsync_rec (*pData), const char *caller)
 
 	for (i = 0; i < pData->ids; ++i) {
 		LOG_MUST(
-#if defined(TS_TICK_64_BITS)
-			"[%s]: recs[%u]: id:%u (TG), vsyncs:%u, ts:(%llu/%llu/%llu/%llu)\n",
-#else
 			"[%s]: recs[%u]: id:%u (TG), vsyncs:%u, ts:(%u/%u/%u/%u)\n",
-#endif
 			caller,
 			i,
 			pData->recs[i].id,
@@ -215,16 +211,191 @@ void dump_vsync_recs(const struct vsync_rec (*pData), const char *caller)
 			pData->recs[i].timestamps[3]);
 	}
 }
+/******************************************************************************/
 
 
-void frm_dump_measurement_data(const unsigned int idx,
-	const unsigned int passed_vsyncs)
+
+
+
+/******************************************************************************/
+// Frame Monitor static function (private function)
+/******************************************************************************/
+#ifdef USING_CCU
+#ifndef FS_UT
+/*
+ * return:
+ *     0: NO error.
+ *     1: find compatiable node failed.
+ *     2: get ccu_pdev failed.
+ *     < 0: read node property failed.
+ */
+static unsigned int get_ccu_device(const char *caller)
+{
+	int ret = 0;
+
+#ifndef FS_UT
+	phandle handle;
+	struct device_node *node = NULL, *rproc_np = NULL;
+
+
+	/* clear data */
+	frm_inst.ccu_pdev = NULL;
+	frm_inst.handle = 0;
+
+	node = of_find_compatible_node(NULL, NULL, "mediatek,camera_fsync_ccu");
+	if (!node) {
+		ret = 1;
+		LOG_MUST(
+			"[%s]: ERROR: find DTS compatiable node:(mediatek,camera_fsync_ccu) failed, ret:%d\n",
+			caller, ret);
+		return ret;
+	}
+
+	ret = of_property_read_u32(node, "mediatek,ccu_rproc", &handle);
+	if (ret < 0) {
+		LOG_PR_ERR("ERROR: ccu_rproc of_property_read_u32:%d\n", ret);
+		return ret;
+	}
+
+	rproc_np = of_find_node_by_phandle(handle);
+	if (rproc_np) {
+		frm_inst.ccu_pdev = of_find_device_by_node(rproc_np);
+
+		if (!frm_inst.ccu_pdev) {
+			LOG_MUST(
+				"[%s]: ERROR: find DTS device by node failed (ccu rproc pdev), ret:%d->2\n",
+				caller, ret);
+			frm_inst.ccu_pdev = NULL;
+			ret = 2;
+			return ret;
+		}
+
+		/* keep for rproc_get_by_phandle() using */
+		frm_inst.handle = handle;
+
+		LOG_MUST(
+			"[%s]: get ccu proc pdev successfully, ret:%d\n",
+			caller, ret);
+	}
+#endif
+
+	return ret;
+}
+#endif // FS_UT
+
+
+/*
+ * description:
+ *     this function uses ccu_rproc_ipc_send function send data to CCU
+ *     and get vsyncs data
+ */
+static unsigned int query_ccu_vsync_data(struct vsync_rec (*pData))
+{
+	int ret = 0;
+
+
+#ifdef FS_UT
+	/* run in test mode */
+	if (frm_inst.debug_flag)
+		return ret;
+#endif
+
+
+#ifndef FS_UT
+	if (unlikely(!frm_inst.ccu_pdev)) {
+		ret = get_ccu_device(__func__);
+		if (unlikely(ret != 0))
+			return ret;
+	}
+
+	/* using ccu_rproc_ipc_send to get vsync timestamp data */
+	ret = mtk_ccu_rproc_ipc_send(
+		frm_inst.ccu_pdev,
+		MTK_CCU_FEATURE_FMCTRL,
+		MSG_TO_CCU_GET_VSYNC_TIMESTAMP,
+		(void *)pData, sizeof(struct vsync_rec));
+#endif
+
+	if (ret != 0)
+		LOG_PR_ERR("ERROR: query CCU vsync data, ret:%d\n", ret);
+
+
+#ifndef REDUCE_FRM_LOG
+	else
+		LOG_MUST("query CCU vsync data done, ret:%d\n", ret);
+#endif
+
+
+	return ret;
+}
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#ifndef FS_UT
+static void frm_pm_runtime_ctrl(const unsigned int tg, const unsigned int flag)
+{
+	struct platform_device *pdev;
+	struct device *dev;
+	unsigned int idx = tg;
+	int ret;
+
+	if (unlikely(idx >= FM_TG_CNT))
+		return;
+	pdev = frm_inst.pdevs[idx];
+
+	/* need NOT to handle */
+	if (pdev == NULL)
+		return;
+	dev = &pdev->dev;
+
+	if (flag) {
+		ret = pm_runtime_get_sync(dev);
+		if (unlikely(ret < 0)) {
+			pm_runtime_put_noidle(dev);
+			LOG_MUST(
+				"ERROR: called (pdev:%s) pm_runtime_get_sync failed, ret:%d => put nodile  [tg:%u <=> pdev idx:%u]\n",
+				pdev->name, ret, tg, idx);
+		} else {
+			LOG_MUST(
+				"NOTICE: called (pdev:%s) pm_runtime_get_sync, ret:%d  [tg:%u <=> pdev idx:%u]\n",
+				pdev->name, ret, tg, idx);
+		}
+	} else {
+		ret = pm_runtime_put_sync(dev);
+		if (unlikely(ret < 0)) {
+			pm_runtime_get_noresume(dev);
+			LOG_MUST(
+				"ERROR: called (pdev:%s) pm_runtime_put_sync failed, ret:%d => get noresume  [tg:%u <=> pdev idx:%u]\n",
+				pdev->name, ret, tg, idx);
+		} else {
+			LOG_MUST(
+				"NOTICE: called (pdev:%s) pm_runtime_put_sync, ret:%d  [tg:%u <=> pdev idx:%u]\n",
+				pdev->name, ret, tg, idx);
+		}
+		/* clear dev */
+		// frm_inst.devs[idx] = NULL;
+	}
+}
+#endif
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+#endif // USING_CCU
+/******************************************************************************/
+
+
+
+
+
+/******************************************************************************/
+// frame measurement function
+/******************************************************************************/
+static void frm_dump_measurement_data(
+	unsigned int idx, unsigned int passed_vsyncs)
 {
 	struct FrameMeasurement *p_fmeas = &frm_inst.f_info[idx].fmeas;
 
+
 	if (p_fmeas->idx == 0) {
 		LOG_PF_INF(
-			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u,*0:%u(%u)/%llu, 1:%u(%u)/%llu, 2:%u(%u)/%llu, 3:%u(%u)/%llu), ts_tg_%u:(%llu/%llu/%llu/%llu), query_vts_at:%llu (SOF + %llu)\n",
+			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u,*0:%u(%u)/%u, 1:%u(%u)/%u, 2:%u(%u)/%u, 3:%u(%u)/%u), ts_tg_%u:(%u/%u/%u/%u), query_vts_at:%u (SOF + %u)\n",
 			idx,
 			frm_inst.f_info[idx].sensor_id,
 			frm_inst.f_info[idx].sensor_idx,
@@ -252,7 +423,7 @@ void frm_dump_measurement_data(const unsigned int idx,
 			frm_inst.f_info[idx].time_after_vsync);
 	} else if (p_fmeas->idx == 1) {
 		LOG_PF_INF(
-			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%llu,*1:%u(%u)/%llu, 2:%u(%u)/%llu, 3:%u(%u)/%llu), ts_tg_%u:(%llu/%llu/%llu/%llu), query_vts_at:%llu (SOF + %llu)\n",
+			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%u,*1:%u(%u)/%u, 2:%u(%u)/%u, 3:%u(%u)/%u), ts_tg_%u:(%u/%u/%u/%u), query_vts_at:%u (SOF + %u)\n",
 			idx,
 			frm_inst.f_info[idx].sensor_id,
 			frm_inst.f_info[idx].sensor_idx,
@@ -280,7 +451,7 @@ void frm_dump_measurement_data(const unsigned int idx,
 			frm_inst.f_info[idx].time_after_vsync);
 	} else if (p_fmeas->idx == 2) {
 		LOG_PF_INF(
-			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%llu, 1:%u(%u)/%llu,*2:%u(%u)/%llu, 3:%u(%u)/%llu), ts_tg_%u:(%llu/%llu/%llu/%llu), query_vts_at:%llu (SOF + %llu)\n",
+			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%u, 1:%u(%u)/%u,*2:%u(%u)/%u, 3:%u(%u)/%u), ts_tg_%u:(%u/%u/%u/%u), query_vts_at:%u (SOF + %u)\n",
 			idx,
 			frm_inst.f_info[idx].sensor_id,
 			frm_inst.f_info[idx].sensor_idx,
@@ -308,7 +479,7 @@ void frm_dump_measurement_data(const unsigned int idx,
 			frm_inst.f_info[idx].time_after_vsync);
 	} else if (p_fmeas->idx == 3) {
 		LOG_PF_INF(
-			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%llu, 1:%u(%u)/%llu, 2:%u(%u)/%llu,*3:%u(%u)/%llu), ts_tg_%u:(%llu/%llu/%llu/%llu), query_vts_at:%llu (SOF + %llu)\n",
+			"[%u] ID:%#x (sidx:%u), tg:%d, vsync:%u, pred/act fl:(curr:%u, 0:%u(%u)/%u, 1:%u(%u)/%u, 2:%u(%u)/%u,*3:%u(%u)/%u), ts_tg_%u:(%u/%u/%u/%u), query_vts_at:%u (SOF + %u)\n",
 			idx,
 			frm_inst.f_info[idx].sensor_id,
 			frm_inst.f_info[idx].sensor_idx,
@@ -336,396 +507,35 @@ void frm_dump_measurement_data(const unsigned int idx,
 			frm_inst.f_info[idx].time_after_vsync);
 	}
 }
-/******************************************************************************/
 
 
-
-
-
-/******************************************************************************/
-// Frame Monitor static function (private function)
-/******************************************************************************/
-/*
- * for timestamp source using CCU: plz dts add camera-fsync-ccu node.
- * for timestamp source using TSREC: dts "do NOT" add camera-fsync-ccu node.
- *
- * return: 0: NO error.
- *         1: find camera-fsync-ccu compatiable node failed.
- *         2: get ccu_pdev failed.
- *         < 0: read node property failed.
- */
-static int get_dts_ccu_device_info(const char *caller)
+static inline void frm_reset_measurement(unsigned int idx)
 {
-#ifndef FS_UT
-#ifdef SUPPORT_USING_CCU
-	struct device_node *node = NULL, *rproc_np = NULL;
-	phandle handle;
-	int ret = 0;
+	struct FrameMeasurement *p_fmeas = &frm_inst.f_info[idx].fmeas;
+	struct FrameMeasurement clear_st = {0};
 
-	/* clear data */
-	frm_inst.ccu_pdev = NULL;
-	frm_inst.handle = 0;
-
-	node = of_find_compatible_node(NULL, NULL, "mediatek,camera-fsync-ccu");
-	if (!node) {
-		ret = 1;
-		LOG_MUST(
-			"[%s]: NOTICE: find DTS compatiable node:(mediatek,camera-fsync-ccu) failed, ret:%d\n",
-			caller, ret);
-		return ret;
-	}
-
-	/* return: 0 on success, */
-	/*         -EINVAL if the property does not exist, */
-	/*         -ENODATA if property does not have a value, and */
-	/*         -EOVERFLOW if the property data isn't large enough */
-	ret = of_property_read_u32(node, "mediatek,ccu-rproc", &handle);
-	if (unlikely(ret < 0)) {
-		LOG_MUST(
-			"[%s]: ERROR: read DTS node:(mediatek,camera-fsync-ccu) property:(mediatek,ccu-rproc) failed, ret:%d\n",
-			caller, ret);
-		return ret;
-	}
-
-	rproc_np = of_find_node_by_phandle(handle);
-	if (likely(rproc_np)) {
-		frm_inst.ccu_pdev = of_find_device_by_node(rproc_np);
-		if (unlikely(frm_inst.ccu_pdev == NULL)) {
-			LOG_MUST(
-				"[%s]: ERROR: find DTS device by node failed (ccu rproc pdev), ret:%d->2\n",
-				caller, ret);
-			ret = 2;
-			return ret;
-		}
-
-		/* keep for rproc_get_by_phandle() using */
-		frm_inst.handle = handle;
-		LOG_MUST(
-			"[%s]: get ccu proc pdev successfully, frm(ccu_pdev:%p), ret:%d\n",
-			caller, frm_inst.ccu_pdev, ret);
-	}
-
-	return ret;
-
-#else
-	/* force to choose TSREC */
-	LOG_MUST(
-		"NOTICE: NOT define SUPPORT_USING_CCU => timestamp source set to TSREC, return 1\n");
-	return 1;
-#endif /* SUPPORT_USING_CCU */
-
-#else
-	/* for FS UT test, direct change return value for testing */
-	return 0;
-#endif /* !FS_UT */
-}
+	*p_fmeas = clear_st;
 
 
-static void frm_set_frame_info_vsync_rec_data(const struct vsync_rec (*pData))
-{
-	unsigned int i = 0, j = 0;
-
-#if defined(FS_UT)
-	dump_vsync_recs(pData, __func__);
+#ifndef REDUCE_FRM_LOG
+	/* log */
+	LOG_INF(
+		"[%u] ID:%#x (sidx:%u), tg:%d, all set to zero\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].tg);
 #endif
-
-	/* always keeps newest tick info (and tick factor) */
-	frm_inst.cur_tick = pData->cur_tick;
-	frm_inst.tick_factor = pData->tick_factor;
-
-	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
-		struct FrameInfo *p_f_info = &frm_inst.f_info[i];
-
-		/* for SA Frame-Sync, "ids" equal to 1 */
-		for (j = 0; j < pData->ids; ++j) {
-			const unsigned int rec_id = pData->recs[j].id;
-
-			/* check each sensor info (if tg match) */
-			if (p_f_info->tg == rec_id) {
-				/* copy data */
-				p_f_info->rec = pData->recs[j];
-				p_f_info->query_ts_at_tick = pData->cur_tick;
-
-				/* update frame info data */
-				p_f_info->query_ts_at_us =
-					(frm_inst.tick_factor > 0)
-					? (p_f_info->query_ts_at_tick
-						/ frm_inst.tick_factor)
-					: 0;
-				p_f_info->time_after_vsync =
-					(p_f_info->query_ts_at_us > 0)
-					? (p_f_info->query_ts_at_us
-						- p_f_info->rec.timestamps[0])
-					: 0;
-
-#if defined(FS_UT)
-				dump_frame_info(i, __func__);
-#endif
-			}
-		}
-	}
 }
 
 
-static void frm_save_vsync_timestamp(struct vsync_rec (*pData))
-{
-#ifdef FS_UT
-	/* run in test mode */
-	if (frm_inst.debug_flag) {
-		// frm_inst.debug_flag = 0;
-		frm_debug_copy_frame_info_vsync_rec_data(pData);
-
-		return;
-	}
-#endif
-
-	frm_set_frame_info_vsync_rec_data(pData);
-}
-
-
-#ifdef SUPPORT_USING_CCU
-/*
- * This function is used by function frm_query_vsync_data()
- * that ONLY For case SUPPORT_USING_CCU
- */
-static void frm_set_wait_for_setting_fmeas_by_tg(const unsigned int tgs[],
-	const unsigned int len)
-{
-	unsigned int i = 0, j = 0;
-
-	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
-		if (frm_inst.f_info[i].tg == 0)
-			continue;
-
-		for (j = 0; j < len; ++j) {
-			if (frm_inst.f_info[i].tg == tgs[j]) {
-				frm_inst.f_info[i]
-					.wait_for_setting_predicted_fl = 1;
-			}
-		}
-	}
-}
-#endif
-
-
-static void frm_set_wait_for_setting_fmeas_by_idx(const unsigned int idxs[],
-	const unsigned int len)
-{
-	unsigned int i;
-
-	for (i = 0; (i < len) && (i < SENSOR_MAX_NUM); ++i) {
-		const unsigned int idx = idxs[i];
-
-		frm_inst.f_info[idx].wait_for_setting_predicted_fl = 1;
-	}
-}
-
-
-static int frm_get_camsv_id(const unsigned int id)
-{
-#if !defined(FS_UT)
-
-	struct device_node *dev_node = NULL;
-	unsigned int camsv_id, cammux_id;
-	int ret = -1;
-
-	do {
-		dev_node = of_find_compatible_node(dev_node, NULL,
-			"mediatek,camsv");
-
-		if (dev_node) {
-			if (of_property_read_u32(dev_node,
-					"mediatek,camsv-id", &camsv_id)
-				|| of_property_read_u32(dev_node,
-					"mediatek,cammux-id", &cammux_id)) {
-				/* property not found */
-				continue;
-			}
-
-			if (cammux_id == (id - 1)) {
-				ret = camsv_id;
-				break;
-			}
-		}
-	} while (dev_node);
-
-#if !defined(REDUCE_FRM_LOG)
-	LOG_MUST(
-		"get cammux_id:%u(from 1), camsv_id:%u(from 0), cammux_id:%u, ret:%d\n",
-		id, camsv_id, cammux_id, ret);
-#endif
-
-	return ret;
-
-#else
-	return (id > 0 && id <= FS_UT_TG_MAPPING_SIZE)
-		? ut_tg_mapping[id-1] : -1;
-#endif // FS_UT
-}
-/******************************************************************************/
-
-
-
-
-
-#ifdef SUPPORT_USING_CCU
-/******************************************************************************/
-// frame monitor --- CCU related functions (rproc, mtk_ccu, etc.)
-/******************************************************************************/
-static int query_ccu_vsync_data(struct vsync_rec (*pData))
-{
-	int ret = -1;
-
-#ifdef FS_UT
-	/* run in test mode */
-	if (frm_inst.debug_flag)
-		return 0;
-
-#else /* ==> !FS_UT */
-	if (unlikely(!frm_inst.ccu_pdev)) {
-		ret = get_dts_ccu_device_info(__func__);
-		if (unlikely(ret != 0))
-			return ret;
-	}
-
-	/* using ccu_rproc_ipc_send to get vsync timestamp data */
-	ret = mtk_ccu_rproc_ipc_send(
-		frm_inst.ccu_pdev,
-		MTK_CCU_FEATURE_FMCTRL,
-		MSG_TO_CCU_GET_VSYNC_TIMESTAMP,
-		(void *)pData, sizeof(struct vsync_rec));
-#endif
-
-	if (unlikely(ret != 0))
-		LOG_MUST("ERROR: query CCU vsync data, ret:%d\n", ret);
-
-	return ret;
-}
-
-
-void frm_reset_ccu_vsync_timestamp(
-	const unsigned int idx, const unsigned int en)
-{
-	uint64_t selbits = 0;
-	unsigned int tg = 0;
-	int ret = 0;
-
-	tg = frm_inst.f_info[idx].tg;
-
-	/* case handling */
-	if (unlikely(tg == 0 || tg == CAMMUX_ID_INVALID)) {
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), tg:%u(invalid), skip to call CCU reset(1)/clear(0):%u rproc\n",
-			idx,
-			frm_inst.f_info[idx].sensor_id,
-			frm_inst.f_info[idx].sensor_idx,
-			tg, en);
-		return;
-	}
-
-	/* bit 0 no use, so "bit 1" --> means 2 */
-	/* TG_1 -> bit 1, TG_2 -> bit 2, TG_3 -> bit 3 */
-	selbits = ((uint64_t)1 << tg);
-
-#ifndef FS_UT
-	if (unlikely(!frm_inst.ccu_pdev)) {
-		ret = get_dts_ccu_device_info(__func__);
-		if (unlikely(ret != 0))
-			return;
-	}
-
-	/* call CCU to reset vsync timestamp */
-	ret = mtk_ccu_rproc_ipc_send(
-		frm_inst.ccu_pdev,
-		MTK_CCU_FEATURE_FMCTRL,
-		(en)
-			? MSG_TO_CCU_RESET_VSYNC_TIMESTAMP
-			: MSG_TO_CCU_CLEAR_VSYNC_TIMESTAMP,
-		(void *)&selbits, sizeof(selbits));
-#endif
-
-	if (unlikely(ret != 0))
-		LOG_MUST(
-			"ERROR: call CCU reset(1)/clear(0):%u, tg:%u (selbits:%#llx) vsync data, ret:%d\n",
-			en, tg, selbits, ret);
-	else
-		LOG_MUST(
-			"called CCU reset(1)/clear(0):%u, tg:%u (selbits:%#llx) vsync data, ret:%d\n",
-			en, tg, selbits, ret);
-}
-
-
-int frm_get_ccu_pwn_cnt(void)
-{
-	return frm_inst.ccu_pwr_on_cnt;
-}
-
-
-void frm_power_on_ccu(const unsigned int flag)
-{
-#ifndef FS_UT
-	struct rproc *ccu_rproc = NULL;
-	int ret = 0;
-
-	if (unlikely(!frm_inst.ccu_pdev)) {
-		ret = get_dts_ccu_device_info(__func__);
-		if (unlikely(ret != 0))
-			return;
-	}
-
-	ccu_rproc = rproc_get_by_phandle(frm_inst.handle);
-	if (unlikely(ccu_rproc == NULL)) {
-		LOG_MUST(
-			"ERROR: ccu rproc_get_by_phandle failed, ccu_rproc:%p NULL, return\n",
-			ccu_rproc);
-		return;
-	}
-
-	if (flag > 0) {
-		/* boot up ccu */
-#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
-		ret = rproc_bootx(ccu_rproc, RPROC_UID_FS);
-#else
-		ret = rproc_boot(ccu_rproc);
-#endif
-
-		if (unlikely(ret != 0)) {
-			LOG_MUST(
-				"ERROR: call ccu rproc_boot failed, ret:%d\n",
-				ret);
-			return;
-		}
-
-		frm_inst.ccu_pwr_on_cnt++;
-	} else {
-		/* shutdown ccu */
-#if IS_ENABLED(CONFIG_MTK_CCU_DEBUG)
-		rproc_shutdownx(ccu_rproc, RPROC_UID_FS);
-#else
-		rproc_shutdown(ccu_rproc);
-#endif
-
-		frm_inst.ccu_pwr_on_cnt--;
-	}
-#endif // !FS_UT
-}
-/******************************************************************************/
-#endif // SUPPORT_USING_CCU
-
-
-
-
-
-/******************************************************************************/
-// frame measurement function
-/******************************************************************************/
-static void frm_init_measurement(const unsigned int idx,
-	const unsigned int def_fl_us, const unsigned int def_fl_lc)
+static inline void frm_init_measurement(
+	unsigned int idx,
+	unsigned int def_fl_us, unsigned int def_fl_lc)
 {
 	struct FrameMeasurement *p_fmeas = &frm_inst.f_info[idx].fmeas;
 
-	memset(&frm_inst.f_info[idx].fmeas, 0,
-		sizeof(frm_inst.f_info[idx].fmeas));
+	frm_reset_measurement(idx);
 
 	p_fmeas->results[p_fmeas->idx].predicted_fl_us = def_fl_us;
 	p_fmeas->results[p_fmeas->idx].predicted_fl_lc = def_fl_lc;
@@ -738,7 +548,7 @@ static void frm_init_measurement(const unsigned int idx,
 
 
 static void frm_prepare_frame_measurement_info(
-	const unsigned int idx, unsigned long long vdiff[])
+	const unsigned int idx, unsigned int vdiff[])
 {
 	struct FrameInfo *p_f_info = &frm_inst.f_info[idx];
 	unsigned int i = 0;
@@ -748,14 +558,9 @@ static void frm_prepare_frame_measurement_info(
 		p_f_info->fmeas.timestamps[i] = p_f_info->rec.timestamps[i];
 
 	for (i = 0; i < VSYNCS_MAX-1; ++i) {
-		/* correctly show info for debugging */
-		const fs_timestamp_t tick_a =
-			p_f_info->fmeas.timestamps[i] * frm_inst.tick_factor;
-		const fs_timestamp_t tick_b =
-			p_f_info->fmeas.timestamps[i+1] * frm_inst.tick_factor;
-
-		vdiff[i] = (frm_inst.tick_factor)
-			? ((tick_a - tick_b) / frm_inst.tick_factor) : 0;
+		vdiff[i] =
+			p_f_info->fmeas.timestamps[i] -
+			p_f_info->fmeas.timestamps[i+1];
 	}
 }
 
@@ -766,20 +571,21 @@ void frm_set_frame_measurement(
 	unsigned int next_fl_us, unsigned int next_fl_lc)
 {
 	struct FrameMeasurement *p_fmeas = &frm_inst.f_info[idx].fmeas;
-	unsigned long long vdiff[VSYNCS_MAX] = {0};
-	unsigned int meas_idx = 0, vts_idx = 0;
 	unsigned int i = 0;
+	unsigned int meas_idx = 0, vts_idx = 0;
+	unsigned int vdiff[VSYNCS_MAX] = {0};
 
 
-	if (unlikely(frm_inst.f_info[idx].wait_for_setting_predicted_fl == 0)) {
-#if !defined(REDUCE_FRM_LOG) || defined(FS_UT)
-		LOG_MUST(
-			"ERROR: check flag, not wait for setting predicted fl, return\n");
+	if (!frm_inst.f_info[idx].wait_for_setting_predicted_fl) {
+
+#ifndef REDUCE_FRM_LOG
+		LOG_PR_WARN("Error: not wait for setting predicted fl, return\n");
 #endif
+
 		return;
 	}
 
-	if (unlikely(p_fmeas->is_init == 0))
+	if (!p_fmeas->is_init)
 		frm_init_measurement(idx, curr_fl_us, curr_fl_lc);
 
 
@@ -823,7 +629,7 @@ void frm_set_frame_measurement(
 
 
 	/* 4. dump frame measurement */
-	// frm_dump_measurement_data(idx, passed_vsyncs);
+	frm_dump_measurement_data(idx, passed_vsyncs);
 
 
 	/* 5. update newest predict fl (lc / us) */
@@ -843,15 +649,15 @@ void frm_set_frame_measurement(
 void frm_get_curr_frame_mesurement_and_ts_data(
 	const unsigned int idx, unsigned int *p_fmeas_idx,
 	unsigned int *p_pr_fl_us, unsigned int *p_pr_fl_lc,
-	unsigned long long *p_act_fl_us, unsigned long long *p_ts_arr)
+	unsigned int *p_act_fl_us, unsigned int *p_ts_arr)
 {
 	struct FrameMeasurement *p_fmeas = &frm_inst.f_info[idx].fmeas;
 	unsigned int fmeas_idx = 0;
 	unsigned int i = 0;
 
-	if (unlikely(p_fmeas == NULL)) {
+	if (p_fmeas == NULL) {
 		LOG_MUST(
-			"ERROR: [%u] ID:%#x(sidx:%u), tg:%u, p_fmeas is NULL\n",
+			"[%u] ID:%#x(sidx:%u), tg:%u, p_fmeas is NULL\n",
 			idx,
 			frm_inst.f_info[idx].sensor_id,
 			frm_inst.f_info[idx].sensor_idx,
@@ -885,80 +691,508 @@ void frm_get_curr_frame_mesurement_and_ts_data(
 /******************************************************************************/
 // frame monitor function
 /******************************************************************************/
-void frm_reset_frame_info(const unsigned int idx)
+#ifdef USING_CCU
+void frm_power_on_ccu(unsigned int flag)
 {
-	memset(&frm_inst.f_info[idx], 0, sizeof(frm_inst.f_info[idx]));
+#ifndef FS_UT
+
+	int ret = 0;
+	struct rproc *ccu_rproc = NULL;
+
+
+	if (unlikely(!frm_inst.ccu_pdev)) {
+		ret = get_ccu_device(__func__);
+		if (unlikely(ret != 0))
+			return;
+	}
+
+	ccu_rproc = rproc_get_by_phandle(frm_inst.handle);
+
+	if (ccu_rproc == NULL) {
+		LOG_PR_ERR("ERROR: ccu rproc_get_by_phandle failed, NULL ptr\n");
+		return;
+	}
+
+
+	if (flag > 0) {
+		/* boot up ccu */
+		ret = rproc_boot(ccu_rproc);
+
+		if (ret != 0) {
+			LOG_MUST(
+				"ERROR: call ccu rproc_boot failed, ret:%d\n",
+				ret);
+			return;
+		}
+
+		frm_inst.power_on_cnt++;
+
+#if !defined(REDUCE_FRM_LOG)
+		LOG_MUST("framesync power on ccu, cnt:%d\n",
+			frm_inst.power_on_cnt);
+#endif // REDUCE_FRM_LOG
+
+	} else {
+		/* shutdown ccu */
+		rproc_shutdown(ccu_rproc);
+
+		frm_inst.power_on_cnt--;
+
+#if !defined(REDUCE_FRM_LOG)
+		LOG_MUST("framesync power off ccu, cnt:%d\n",
+			frm_inst.power_on_cnt);
+#endif // REDUCE_FRM_LOG
+	}
+
+#endif // FS_UT
 }
 
 
-void frm_init_frame_info_st_data(const unsigned int idx,
-	const unsigned int sensor_id, const unsigned int sensor_idx,
-	const unsigned int tg)
+/*
+ * this function will be called at streaming on / off
+ * uses ccu_rproc_ipc_send function send command data to ccu
+ */
+void frm_reset_ccu_vsync_timestamp(unsigned int idx, unsigned int en)
+{
+	unsigned int tg = 0;
+	uint32_t selbits = 0;
+	int ret = 0;
+
+	tg = frm_inst.f_info[idx].tg;
+
+	/* case handling */
+	if (unlikely(tg == CAMMUX_ID_INVALID)) {
+		LOG_MUST(
+			"NOTICE: [%u] ID:%#x(sidx:%u), tg:%u(invalid), do not call CCU reset(1)/clear(0):%u rproc.\n",
+			idx,
+			frm_inst.f_info[idx].sensor_id,
+			frm_inst.f_info[idx].sensor_idx,
+			tg, en);
+
+		return;
+	}
+
+	/* bit 0 no use, so "bit 1" --> means 2 */
+	/* TG_1 -> bit 1, TG_2 -> bit 2, TG_3 -> bit 3 */
+	selbits = (1 << tg);
+
+
+#ifndef FS_UT
+	if (unlikely(!frm_inst.ccu_pdev)) {
+		ret = get_ccu_device(__func__);
+		if (unlikely(ret != 0))
+			return;
+	}
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (en > 0)
+		frm_pm_runtime_ctrl(tg, 1);
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+	/* call CCU to reset vsync timestamp */
+	ret = mtk_ccu_rproc_ipc_send(
+		frm_inst.ccu_pdev,
+		MTK_CCU_FEATURE_FMCTRL,
+		(en)
+			? MSG_TO_CCU_RESET_VSYNC_TIMESTAMP
+			: MSG_TO_CCU_CLEAR_VSYNC_TIMESTAMP,
+		(void *)&selbits, sizeof(selbits));
+#endif
+
+	if (ret != 0)
+		LOG_PR_ERR(
+			"ERROR: call CCU reset(1)/clear(0):%u, tg:%u (selbits:%u) vsync data, ret:%u\n",
+			en, tg, selbits, ret);
+	else
+		LOG_MUST(
+			"called CCU reset(1)/clear(0):%u, tg:%u (selbits:%u) vsync data, ret:%u\n",
+			en, tg, selbits, ret);
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#ifndef FS_UT
+	if (en == 0)
+		frm_pm_runtime_ctrl(tg, 0);
+#endif
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+}
+
+
+int frm_get_ccu_pwn_cnt(void)
+{
+#if !defined(FS_UT)
+	return frm_inst.power_on_cnt;
+#else
+	return 0;
+#endif // FS_UT
+}
+#endif // USING_CCU
+
+
+void frm_reset_frame_info(unsigned int idx)
+{
+	struct FrameInfo clear_st = {0};
+
+	frm_inst.f_info[idx] = clear_st;
+
+
+#ifndef REDUCE_FRM_LOG
+	/* log */
+	LOG_INF("clear idx:%u data. (all to zero)\n", idx);
+#endif
+}
+
+
+void frm_init_frame_info_st_data(
+	unsigned int idx,
+	unsigned int sensor_id, unsigned int sensor_idx, unsigned int tg)
 {
 	frm_reset_frame_info(idx);
+
 
 	frm_inst.f_info[idx].sensor_id = sensor_id;
 	frm_inst.f_info[idx].sensor_idx = sensor_idx;
 	frm_inst.f_info[idx].tg = tg;
 
-#ifdef SUPPORT_USING_CCU
+
+#ifdef USING_CCU
 #ifndef DELAY_CCU_OP
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU
-			&& (tg != 0 && tg != CAMMUX_ID_INVALID))
-		frm_reset_ccu_vsync_timestamp(idx, 1);
+	frm_reset_ccu_vsync_timestamp(idx, 1);
 #endif
+#endif
+
+
+#ifndef REDUCE_FRM_LOG
+	/* log */
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), tg:%d\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].tg);
 #endif
 }
 
 
-void frm_update_tg(const unsigned int idx, const unsigned int tg)
+static void frm_set_frame_info_vsync_rec_data(const struct vsync_rec (*pData))
 {
-	frm_inst.f_info[idx].tg = tg;
+	unsigned int i = 0, j = 0;
+
+#if defined(FS_UT)
+	dump_vsync_recs(pData, __func__);
+#endif // FS_UT
+
+	/* always keeps newest tick info (and tick factor) */
+	frm_inst.cur_tick = pData->cur_tick;
+	frm_inst.tick_factor = pData->tick_factor;
+
+	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
+		struct FrameInfo *p_f_info = &frm_inst.f_info[i];
+
+		/* for SA Frame-Sync, "ids" equal to 1 */
+		for (j = 0; j < pData->ids; ++j) {
+			unsigned int rec_id = pData->recs[j].id;
+
+			/* check each sensor info (if tg match) */
+			if (p_f_info->tg == rec_id) {
+				/* copy data */
+				p_f_info->rec = pData->recs[j];
+				p_f_info->query_ts_at_tick = pData->cur_tick;
+
+				/* update frame info data */
+				p_f_info->query_ts_at_us =
+					(frm_inst.tick_factor > 0)
+					? (p_f_info->query_ts_at_tick
+						/ frm_inst.tick_factor)
+					: 0;
+				p_f_info->time_after_vsync =
+					(p_f_info->query_ts_at_us > 0)
+					? (p_f_info->query_ts_at_us
+						- p_f_info->rec.timestamps[0])
+					: 0;
+
+#if defined(FS_UT)
+				dump_frame_info(i, __func__);
+#endif // FS_UT
+			}
+		}
+	}
+}
+
+static void frm_set_wait_for_setting_fmeas_by_tg(
+	unsigned int tgs[], unsigned int len)
+{
+	unsigned int i = 0, j = 0;
+
+	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
+		if (frm_inst.f_info[i].tg == 0)
+			continue;
+
+		for (j = 0; j < len; ++j) {
+			if (frm_inst.f_info[i].tg == tgs[j]) {
+				frm_inst.f_info[i]
+					.wait_for_setting_predicted_fl = 1;
+
+
+#ifndef REDUCE_FRM_LOG
+				/* log */
+				LOG_INF(
+					"[%u] ID:%#x (sidx:%u), tg:%d, wait for setting predicted fl(%u)\n",
+					i,
+					frm_inst.f_info[i].sensor_id,
+					frm_inst.f_info[i].sensor_idx,
+					frm_inst.f_info[i].tg,
+					frm_inst.f_info[i]
+						.wait_for_setting_predicted_fl);
+#endif
+			}
+		}
+	}
 }
 
 
-unsigned int frm_convert_cammux_id_to_ccu_tg_id(const unsigned int cammux_id)
+static unsigned int frm_get_camsv0_tg(void)
+{
+#if !defined(FS_UT)
+
+	unsigned int ret = 0, camsv_id, cammux_id;
+	struct device_node *dev_node = NULL;
+
+	do {
+		dev_node = of_find_compatible_node(dev_node, NULL,
+			"mediatek,camsv");
+
+		if (dev_node) {
+			if (of_property_read_u32(dev_node,
+					"mediatek,camsv-id", &camsv_id)
+				|| of_property_read_u32(dev_node,
+					"mediatek,cammux-id", &cammux_id)) {
+				/* property not found */
+				continue;
+			}
+
+			if (camsv_id == 0) {
+				ret = cammux_id + 1;
+				break;
+			}
+		}
+	} while (dev_node);
+
+	if (ret == 0) {
+		LOG_MUST(
+			"ERROR: camsv0 cammux id not found, camsv0_tg:%u\n",
+			ret);
+
+		return 0;
+	}
+
+	LOG_MUST(
+		"dev-node:%s, camsv-id:%u, cammux-id:%u, camsv0_tg:%u\n",
+		dev_node->name, camsv_id, cammux_id, ret);
+
+	return ret;
+
+#else
+	return 4; /* 3 raw */
+#endif // FS_UT
+}
+
+
+unsigned int frm_convert_cammux_tg_to_ccu_tg(unsigned int tg)
+{
+	int camsv_id = -1;
+	unsigned int tg_mapped;
+
+	if (frm_inst.camsv0_tg == 0)
+		frm_inst.camsv0_tg = frm_get_camsv0_tg();
+
+	camsv_id =
+		(tg >= frm_inst.camsv0_tg)
+		? (tg - frm_inst.camsv0_tg) : -1;
+
+	tg_mapped = (camsv_id >= 0) ? (camsv_id + CAMSV_TG_MIN) : tg;
+
+	/* error handle for TG mapping non valid */
+	if (tg_mapped > CAMSV_TG_MAX) {
+		LOG_MUST(
+			"NOTICE: input tg:%u, camsv0_tg:%u, camsv_id:%d, tg_mapped:%u but camsv_tg_max:%u(camsv_id_max:%u), ret:%u\n",
+			tg,
+			frm_inst.camsv0_tg,
+			camsv_id,
+			tg_mapped,
+			CAMSV_TG_MAX,
+			CAMSV_MAX,
+			tg);
+
+		return tg;
+	}
+
+	LOG_MUST(
+		"input tg:%u, camsv0_tg:%u, camsv_id:%d, tg_mapped:%u\n",
+		tg, frm_inst.camsv0_tg, camsv_id, tg_mapped);
+
+	return tg_mapped;
+}
+
+static int frm_get_mraw_id(unsigned int id)
+{
+#if !defined(FS_UT)
+
+	struct device_node *dev_node = NULL;
+	unsigned int mraw_id, cammux_id;
+	int ret = -1;
+
+	do {
+		dev_node = of_find_compatible_node(dev_node, NULL,
+			"mediatek,mraw");
+
+		if (dev_node) {
+			if (of_property_read_u32(dev_node,
+					"mediatek,mraw-id", &mraw_id)
+				|| of_property_read_u32(dev_node,
+					"mediatek,cammux-id", &cammux_id)) {
+				/* property not found */
+				continue;
+			}
+
+			if (cammux_id == (id - 1)) {
+				ret = mraw_id;
+				break;
+			}
+		}
+	} while (dev_node);
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_MUST(
+		"get cammux_id:%u(from 1), mraw_id:%u(from 0), cammux_id:%u, ret:%d\n",
+		id, mraw_id, cammux_id, ret);
+#endif
+
+	return ret;
+
+#else
+	return (id > 0 && id <= FS_UT_TG_MAPPING_SIZE)
+		? ut_mraw_tg_mapping[id-1] : -1;
+#endif // FS_UT
+}
+
+
+static int frm_get_camsv_id(unsigned int id)
+{
+#if !defined(FS_UT)
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	struct platform_device *pdev = NULL;
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+	struct device_node *dev_node = NULL;
+#ifndef OPLUS_FEATURE_CAMERA_COMMON
+	unsigned int camsv_id, cammux_id;
+#else // OPLUS_FEATURE_CAMERA_COMMON
+	unsigned int camsv_id, cammux_id, ccu_tg_id;
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+	int ret = -1;
+
+	do {
+		dev_node = of_find_compatible_node(dev_node, NULL,
+			"mediatek,camsv");
+
+		if (dev_node) {
+			if (of_property_read_u32(dev_node,
+					"mediatek,camsv-id", &camsv_id)
+				|| of_property_read_u32(dev_node,
+					"mediatek,cammux-id", &cammux_id)) {
+				/* property not found */
+				continue;
+			}
+
+			if (cammux_id == (id - 1)) {
+				ret = camsv_id;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+				ccu_tg_id = camsv_id + CAMSV_TG_MIN;
+				pdev = of_find_device_by_node(dev_node);
+				if (unlikely(pdev == NULL)) {
+					LOG_MUST(
+						"ERROR: of find device by node failed, camsv_id:%d\n",
+						camsv_id);
+				} else {
+					frm_inst.pdevs[ccu_tg_id] = pdev;
+					LOG_MUST(
+						"NOTICE: get & keep pdevs[%u]:(%s) for camsv-id:%d\n",
+						ccu_tg_id,
+						frm_inst.pdevs[ccu_tg_id]->name,
+						camsv_id);
+				}
+#endif // OPLUS_FEATURE_CAMERA_COMMON
+				break;
+			}
+		}
+	} while (dev_node);
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_MUST(
+		"get cammux_id:%u(from 1), camsv_id:%u(from 0), cammux_id:%u, ret:%d\n",
+		id, camsv_id, cammux_id, ret);
+#endif
+
+	return ret;
+
+#else
+	return (id > 0 && id <= FS_UT_TG_MAPPING_SIZE)
+		? ut_camsv_tg_mapping[id-1] : -1;
+#endif // FS_UT
+}
+
+
+unsigned int frm_convert_cammux_id_to_ccu_tg_id(unsigned int cammux_id)
 {
 	int camsv_id = frm_get_camsv_id(cammux_id);
+	int mraw_id = frm_get_mraw_id(cammux_id);
 	unsigned int ccu_tg_id;
 
-	ccu_tg_id = (camsv_id >= 0) ? (camsv_id + CAMSV_TG_MIN) : cammux_id;
+	if (camsv_id >= 0)
+		ccu_tg_id = camsv_id + CAMSV_TG_MIN;
+	else if (mraw_id >= 0)
+		ccu_tg_id = mraw_id + MRAW_TG_MIN;
+	else
+		ccu_tg_id = cammux_id;
 
-#ifdef SUPPORT_USING_CCU
 	LOG_MUST(
-		"get cammux_id:%u(from 1), camsv_id:%d(from 0), ccu_tg_id:%u(CAMSV_TG_MIN:%u, CAMSV_TG_MAX:%u)\n",
-		cammux_id, camsv_id, ccu_tg_id, CAMSV_TG_MIN, CAMSV_TG_MAX);
-#endif
+		"get cammux_id:%u(from 1), camsv_id:%d(from 0), mraw_id:%d(from 0), ccu_tg_id:%u(CAMSV_TG_MIN:%u, CAMSV_TG_MAX:%u, MRAW_TG_MIN:%u, MRAW_TG_MAX:%u)\n",
+		cammux_id, camsv_id, mraw_id, ccu_tg_id,
+		CAMSV_TG_MIN, CAMSV_TG_MAX, MRAW_TG_MIN, MRAW_TG_MAX);
 
 	return ccu_tg_id;
 }
 
 
-unsigned int frm_chk_and_get_tg_value(const unsigned int cammux_id,
-	const unsigned int target_tg)
+void frm_update_tg(unsigned int idx, unsigned int tg)
 {
-	unsigned int tg = CAMMUX_ID_INVALID;
+	frm_inst.f_info[idx].tg = tg;
 
-	if ((cammux_id != 0) && (cammux_id != CAMMUX_ID_INVALID))
-		tg = frm_convert_cammux_id_to_ccu_tg_id(cammux_id);
 
-	if ((target_tg != 0) && (target_tg != CAMMUX_ID_INVALID))
-		tg = target_tg;
-
-#ifdef SUPPORT_USING_CCU
-	LOG_MUST(
-		"get cammux_id:%u, target_tg:%u, => ret tg:%u\n",
-		cammux_id, target_tg, tg);
-#endif
-
-	return tg;
+#if !defined(REDUCE_FRM_LOG)
+	LOG_INF("[%u] ID:%#x(sidx:%u), updated tg:%u\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].tg);
+#endif // REDUCE_FRM_LOG
 }
 
 
-#ifdef SUPPORT_USING_CCU
+static void frm_save_vsync_timestamp(struct vsync_rec (*pData))
+{
+#ifdef FS_UT
+	/* run in test mode */
+	if (frm_inst.debug_flag) {
+		// frm_inst.debug_flag = 0;
+		frm_debug_copy_frame_info_vsync_rec_data(pData);
+
+		return;
+	}
+#endif
+
+	frm_set_frame_info_vsync_rec_data(pData);
+}
+
 /*
- * This API is ONLY FOR timestamp source from CCU!
- *
  * input:
  *     tgs: array of tg num for query timestamp
  *     len: array length
@@ -966,21 +1200,30 @@ unsigned int frm_chk_and_get_tg_value(const unsigned int cammux_id,
  *
  * return (0/non 0) for (done/error)
  */
-int frm_query_vsync_data(const unsigned int tgs[], const unsigned int len,
-	struct vsync_rec *pData)
+unsigned int frm_query_vsync_data(
+	unsigned int tgs[], unsigned int len, struct vsync_rec *pData)
 {
-	struct vsync_rec vsyncs_data = {0};
 	unsigned int i = 0;
-	int ret = 0;
+
+#if defined(USING_CCU) || defined(USING_N3D)
+	unsigned int ret = 0;
+#endif
+
+	struct vsync_rec vsyncs_data = {0};
+
+
+#ifndef REDUCE_FRM_LOG
+	LOG_INF("Query %u sensors timestamps\n", len);
+#endif
+
 
 	/* boundary checking */
-	if (unlikely(len > TG_MAX_NUM)) {
-		ret = 1;
-		LOG_MUST(
-			"ERROR: too many TGs:%u (bigger than CCU TG_MAX:%d), ret:%d\n",
-			len, TG_MAX_NUM, ret);
-		return ret;
+	//if (len > SENSOR_MAX_NUM)
+	if (len > TG_MAX_NUM) {
+		LOG_PR_WARN("ERROR: too many TGs. (bigger than CCU TG_MAX)\n");
+		return 1;
 	}
+
 
 	/* 1. setup input Data */
 	/*    for query vsync data from CCU, put TG(s) in the structure */
@@ -988,12 +1231,34 @@ int frm_query_vsync_data(const unsigned int tgs[], const unsigned int len,
 	for (i = 0; i < len; ++i)
 		vsyncs_data.recs[i].id = tgs[i];
 
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* 2. get vsync data from CCU using rproc ipc send */
-		ret = query_ccu_vsync_data(&vsyncs_data);
-		if (unlikely(ret != 0))
-			return ret;
+
+#ifndef REDUCE_FRM_LOG
+	LOG_INF("recs[0]:%u, recs[1]:%u, recs:[2]:%u (TG)\n",
+		vsyncs_data.recs[0].id,
+		vsyncs_data.recs[1].id,
+		vsyncs_data.recs[2].id);
+#endif
+
+
+#ifdef USING_CCU
+	/* 2. get vsync data from CCU using rproc ipc send */
+	ret = query_ccu_vsync_data(&vsyncs_data);
+	if (ret != 0) {
+		LOG_PR_WARN("ERROR: at querying vsync data from CCU\n");
+		return 1;
 	}
+#endif // USING_CCU
+
+
+#ifdef USING_N3D
+	/* 2. get vsync data from CCU using rproc ipc send */
+	ret = query_n3d_vsync_data(&vsyncs_data);
+	if (ret != 0) {
+		LOG_PR_WARN("ERROR: at querying vsync data from N3D\n");
+		return 1;
+	}
+#endif // USING_N3D
+
 
 	/* 3. save data (in buffer) querying before to frame monitor */
 	frm_save_vsync_timestamp(&vsyncs_data);
@@ -1001,128 +1266,16 @@ int frm_query_vsync_data(const unsigned int tgs[], const unsigned int len,
 	/* 4. write back for caller */
 	*pData = vsyncs_data;
 
+
 #ifndef REDUCE_FRM_LOG
 	dump_vsync_recs(pData, __func__);
 #endif
 
+
 	frm_set_wait_for_setting_fmeas_by_tg(tgs, len);
 
+
 	return 0;
-}
-#endif /* SUPPORT_USING_CCU */
-
-
-void frm_query_vsync_data_by_tsrec(
-	const unsigned int idxs[], const unsigned int len,
-	struct vsync_rec *pData)
-{
-	const unsigned int exp_id = TSREC_1ST_EXP_ID;   /* 1st exp => FL exp */
-	unsigned long long latest_curr_tick = 0;
-	unsigned int tick_factor = 0;
-	unsigned int i, j;
-
-	/* manually copy/setup info for vsync_time struct */
-	for (i = 0; (i < len) && (i < SENSOR_MAX_NUM); ++i) {
-		const unsigned int idx = idxs[i];
-		const struct mtk_cam_seninf_tsrec_timestamp_info
-			*p_ts_info = &frm_inst.ts_info[idx];
-
-		/* tick factor (each one must be the same value) */
-		tick_factor = p_ts_info->tick_factor;
-
-		/* setup info to vsync_time struct */
-		/* TODO: !!! FIX ME !!! this is workaround, */
-		/*       using tg number to let sw flow can be run. */
-		// pData->recs[i].id = p_ts_info->seninf_idx;
-		pData->recs[i].id = frm_inst.f_info[idx].tg;
-		pData->recs[i].vsyncs = 1; // for TSREC case.
-		for (j = 0; j < VSYNCS_MAX; ++j) {
-			pData->recs[i].timestamps[j] =
-				p_ts_info->exp_recs[exp_id].ts_us[j];
-		}
-
-		/* use first curr_tick to init this variable */
-		if (latest_curr_tick == 0)
-			latest_curr_tick = p_ts_info->tsrec_curr_tick;
-		/* , then find out latest curr_tick */
-		if (check_tick_b_after_a(
-				latest_curr_tick,
-				p_ts_info->tsrec_curr_tick))
-			latest_curr_tick = p_ts_info->tsrec_curr_tick;
-	}
-
-	/* manually copy/setup info for vsync_rec struct */
-	pData->ids = len;
-	pData->cur_tick = latest_curr_tick;
-	pData->tick_factor = tick_factor;
-
-	/* save data into frame monitor */
-	frm_save_vsync_timestamp(pData);
-
-
-#if !defined(REDUCE_FRM_LOG)
-	dump_vsync_recs(pData, __func__);
-#endif
-
-
-	frm_set_wait_for_setting_fmeas_by_idx(idxs, len);
-}
-
-
-void frm_receive_tsrec_timestamp_info(const unsigned int idx,
-	const struct mtk_cam_seninf_tsrec_timestamp_info *ts_info)
-{
-	/* error handling (unexpected case) */
-	if (unlikely(idx >= SENSOR_MAX_NUM)) {
-		LOG_MUST(
-			"ERROR: non-valid idx:%u (SENSOR_MAX_NUM:%u), return\n",
-			idx, SENSOR_MAX_NUM);
-		return;
-	}
-
-	memcpy(&frm_inst.ts_info[idx], ts_info, sizeof(frm_inst.ts_info[idx]));
-
-#if !defined(REDUCE_FRM_LOG)
-	LOG_MUST(
-		"[%u] ID:%#x(sidx:%u), ts_info(tsrec_no:%u, seninf_idx:%u, irq(sys_ts:%llu(ns), tsrec_ts:%llu(us)), query at tsrec tick:%llu(%uMHz), exp_ts_us(0:(%llu/%llu/%llu/%llu), 1:(%llu/%llu/%llu/%llu), 2:(%llu/%llu/%llu/%llu)))\n",
-		idx,
-		frm_inst.f_info[idx].sensor_id,
-		frm_inst.f_info[idx].sensor_idx,
-		frm_inst.ts_info[idx].tsrec_no,
-		frm_inst.ts_info[idx].seninf_idx,
-		frm_inst.ts_info[idx].irq_sys_time_ns,
-		frm_inst.ts_info[idx].irq_tsrec_ts_us,
-		frm_inst.ts_info[idx].tsrec_curr_tick,
-		frm_inst.ts_info[idx].tick_factor,
-		frm_inst.ts_info[idx].exp_recs[0].ts_us[0],
-		frm_inst.ts_info[idx].exp_recs[0].ts_us[1],
-		frm_inst.ts_info[idx].exp_recs[0].ts_us[2],
-		frm_inst.ts_info[idx].exp_recs[0].ts_us[3],
-		frm_inst.ts_info[idx].exp_recs[1].ts_us[0],
-		frm_inst.ts_info[idx].exp_recs[1].ts_us[1],
-		frm_inst.ts_info[idx].exp_recs[1].ts_us[2],
-		frm_inst.ts_info[idx].exp_recs[1].ts_us[3],
-		frm_inst.ts_info[idx].exp_recs[2].ts_us[0],
-		frm_inst.ts_info[idx].exp_recs[2].ts_us[1],
-		frm_inst.ts_info[idx].exp_recs[2].ts_us[2],
-		frm_inst.ts_info[idx].exp_recs[2].ts_us[3]);
-#endif
-}
-
-
-const struct mtk_cam_seninf_tsrec_timestamp_info *
-frm_get_tsrec_timestamp_info_ptr(const unsigned int idx)
-{
-	/* error handling (unexpected case) */
-	if (unlikely(idx >= SENSOR_MAX_NUM)) {
-		LOG_MUST(
-			"ERROR: non-valid idx:%u (SENSOR_MAX_NUM:%u), return\n",
-			idx, SENSOR_MAX_NUM);
-		return NULL;
-	}
-
-	return (const struct mtk_cam_seninf_tsrec_timestamp_info *)
-		&frm_inst.ts_info[idx];
 }
 /******************************************************************************/
 
@@ -1137,10 +1290,21 @@ frm_get_tsrec_timestamp_info_ptr(const unsigned int idx)
 /* only for FrameSync Driver and ut test used */
 int frm_get_instance_idx_by_tg(unsigned int tg)
 {
-	unsigned int i = 0;
 	int ret = -1;
+	unsigned int i = 0;
 
 	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
+
+#if !defined(REDUCE_FRM_LOG)
+		LOG_INF(
+			"f_info[%u](sensor_id:%#x / sensor_idx:%u / tg:%u), input tg:%u\n",
+			i,
+			frm_inst.f_info[i].sensor_id,
+			frm_inst.f_info[i].sensor_idx,
+			frm_inst.f_info[i].tg,
+			tg);
+#endif
+
 		if (frm_inst.f_info[i].tg == tg) {
 			ret = i;
 			break;
@@ -1154,18 +1318,48 @@ int frm_get_instance_idx_by_tg(unsigned int tg)
 void frm_update_predicted_curr_fl_us(unsigned int idx, unsigned int fl_us)
 {
 	frm_inst.f_info[idx].predicted_curr_fl_us = fl_us;
+
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_INF(
+		"[%u] ID:%#x (sidx:%u), predicted_curr_fl:%u (us)\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].predicted_curr_fl_us);
+#endif
 }
 
 
 void frm_update_next_vts_bias_us(unsigned int idx, unsigned int vts_bias)
 {
 	frm_inst.f_info[idx].next_vts_bias = vts_bias;
+
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_INF(
+		"[%u] ID:%#x (sidx:%u), next_vts_bias:%u (us)\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].next_vts_bias);
+#endif
 }
 
 
 void frm_set_sensor_curr_fl_us(unsigned int idx, unsigned int fl_us)
 {
 	frm_inst.f_info[idx].sensor_curr_fl_us = fl_us;
+
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_INF(
+		"[%u] ID:%#x (sidx:%u), sensor_curr_fl:%u (us)\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].sensor_curr_fl_us);
+#endif
 }
 
 
@@ -1175,6 +1369,17 @@ void frm_update_predicted_fl_us(
 {
 	frm_inst.f_info[idx].predicted_curr_fl_us = curr_fl_us;
 	frm_inst.f_info[idx].predicted_next_fl_us = next_fl_us;
+
+
+#if !defined(REDUCE_FRM_LOG)
+	LOG_INF(
+		"[%u] ID:%#x (sidx:%u), predicted_fl( curr:%u, next:%u ) (us)\n",
+		idx,
+		frm_inst.f_info[idx].sensor_id,
+		frm_inst.f_info[idx].sensor_idx,
+		frm_inst.f_info[idx].predicted_curr_fl_us,
+		frm_inst.f_info[idx].predicted_next_fl_us);
+#endif
 }
 
 unsigned int frm_get_predicted_curr_fl_us(unsigned int idx)
@@ -1237,11 +1442,7 @@ void frm_debug_copy_frame_info_vsync_rec_data(struct vsync_rec (*p_vsync_res))
 
 #if !defined(REDUCE_FRM_LOG)
 				LOG_MUST(
-#if defined(TS_TICK_64_BITS)
-					"rec_id:%u/tg:%u, sync data vsyncs:%u, ts:(%llu/%llu/%llu/%llu)\n",
-#else
 					"rec_id:%u/tg:%u, sync data vsyncs:%u, ts:(%u/%u/%u/%u)\n",
-#endif
 					p_vsync_res->recs[i].id,
 					frm_inst.f_info[j].tg,
 					p_vsync_res->recs[i].vsyncs,
@@ -1249,7 +1450,7 @@ void frm_debug_copy_frame_info_vsync_rec_data(struct vsync_rec (*p_vsync_res))
 					p_vsync_res->recs[i].timestamps[1],
 					p_vsync_res->recs[i].timestamps[2],
 					p_vsync_res->recs[i].timestamps[3]);
-#endif
+#endif // REDUCE_FRM_LOG
 			}
 		}
 	}
@@ -1261,42 +1462,12 @@ void frm_debug_copy_frame_info_vsync_rec_data(struct vsync_rec (*p_vsync_res))
 void frm_debug_set_last_vsync_data(struct vsync_rec (*pData))
 {
 	frm_inst.debug_flag = 1;
+
+#ifndef REDUCE_FRM_LOG
+	LOG_INF("[debug] set data [debug_flag:%d]\n", frm_inst.debug_flag);
+#endif
+
 	frm_set_frame_info_vsync_rec_data(pData);
 }
-#endif // FS_UT
+#endif
 /******************************************************************************/
-
-
-/******************************************************************************/
-// Frame Monitor init function.
-/******************************************************************************/
-void frm_init(void)
-{
-	int ret;
-
-	if (likely(frm_inst.ts_src_type == FS_TS_SRC_UNKNOWN)) {
-		ret = get_dts_ccu_device_info(__func__);
-
-		switch (ret) {
-		case 1:
-			/* doesn't have camera-fsync-ccu node */
-			frm_inst.ts_src_type = FS_TS_SRC_TSREC;
-			break;
-		case 0:
-			/* has camera-fsync-ccu node and correctly get ccu dev */
-			frm_inst.ts_src_type = FS_TS_SRC_CCU;
-			break;
-		default:
-			/* has camera-fsync-ccu node but get ccu dev failed */
-			frm_inst.ts_src_type = FS_TS_SRC_CCU;
-			LOG_MUST(
-				"ERROR: dts has camera-fsync-ccu node, but get ccu device failed(ret:%d)\n",
-				ret);
-			break;
-		}
-
-		LOG_MUST(
-			"NOTICE: [get_dts_ccu_device_info]:ret:%d, => ts_src_type:%d(0:unknown/1:CCU/2:TSREC)\n",
-			ret, frm_inst.ts_src_type);
-	}
-}

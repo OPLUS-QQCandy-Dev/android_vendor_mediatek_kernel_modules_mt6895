@@ -17,7 +17,6 @@
 
 #include "adaptor-def.h"
 #include "adaptor-subdrv.h"
-#include "adaptor-tsrec-cb-ctrl.h"
 #include "imgsensor-user.h"
 
 /* frame-sync */
@@ -28,34 +27,21 @@
 #define adaptor_logd(_ctx, format, args...) do { \
 	if ((_ctx) && unlikely(*((_ctx)->sensor_debug_flag))) { \
 		dev_info((_ctx)->dev, "[%s][%s][%s] " format, \
-			((_ctx)->sd.name) ? ((_ctx)->sd.name) : "null", \
-			((_ctx)->subdrv) ? ((_ctx)->subdrv->name) : "null", __func__, ##args); \
+			(_ctx)->sd.name, \
+			(_ctx)->subdrv->name, __func__, ##args); \
 	} \
 } while (0)
 
 #define adaptor_logi(_ctx, format, args...) do { \
 	if (_ctx) { \
 		dev_info((_ctx)->dev, "[%s][%s][%s] " format, \
-			((_ctx)->sd.name) ? ((_ctx)->sd.name) : "null", \
-			((_ctx)->subdrv) ? ((_ctx)->subdrv->name) : "null", __func__, ##args); \
+			(_ctx)->sd.name, \
+			(_ctx)->subdrv->name, __func__, ##args); \
 	} \
 } while (0)
 
 struct adaptor_ctx;
 static unsigned int sensor_debug;
-static unsigned int set_ctrl_unlock;
-
-#ifdef IMGSENSOR_FUSION_TEST_WORKAROUND
-extern unsigned int gSensor_num;
-extern unsigned int is_multicam;
-extern unsigned int is_imgsensor_fusion_test_workaround;
-#endif
-
-struct adaptor_ae_ctrl_dbg_info {
-	/* timestamp info when get ae ctrl */
-	u64 sys_ts_g_ae_ctrl;
-	u64 sys_ts_update_sof_cnt_at_g_ae_ctrl;
-};
 
 union feature_para {
 	u64 u64[4];
@@ -73,13 +59,12 @@ struct sensor_mode {
 	u32 mipi_pixel_rate;
 	u32 cust_pixel_rate;
 	u32 max_framerate;
-	u64 pclk;
+	u32 pclk;
 	u64 linetime_in_ns;
 	u64 linetime_in_ns_readout;
-	int fine_intg_line;
+	u64 fine_intg_line;
 	struct mtk_csi_param csi_param;
 	u8 esd_reset_by_user;
-	u32 active_line_num;
 };
 
 struct adaptor_hw_ops {
@@ -88,14 +73,6 @@ struct adaptor_hw_ops {
 	void *data;
 };
 
-struct adaptor_work {
-	struct kthread_work work;
-	struct kthread_delayed_work dwork;
-	struct adaptor_ctx *ctx;
-	struct mtk_hdr_ae ae_ctrl;
-};
-
-
 struct adaptor_ctx {
 	struct mutex mutex;
 	struct i2c_client *i2c_client;
@@ -103,8 +80,6 @@ struct adaptor_ctx {
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct v4l2_fwnode_endpoint ep;
-	struct kthread_worker adaptor_worker;
-	struct task_struct *adaptor_kworker_task;
 
 	/* V4L2 Controls */
 	struct v4l2_ctrl_handler ctrls;
@@ -147,9 +122,6 @@ struct adaptor_ctx {
 	struct pinctrl_state *state[STATE_MAXCNT];
 	struct adaptor_hw_ops hw_ops[HW_ID_MAXCNT];
 
-	/* seninf info */
-	int seninf_idx;
-
 	/* sensor */
 	struct subdrv_entry *subdrv;
 	struct subdrv_ctx subctx;
@@ -159,10 +131,9 @@ struct adaptor_ctx {
 	int mode_cnt;
 	MSDK_SENSOR_INFO_STRUCT sensor_info;
 	MSDK_SENSOR_CONFIG_STRUCT sensor_cfg;
-	int fmt_code[SENSOR_SCENARIO_ID_MAX];
+	int fmt_code;
 	int idx; /* requireed by frame-sync modules */
-	int dts_idx; /* dts idx (before reindex) */
-	int forbid_idx; /* idx forbidden to open in sametime */
+	int forbid_idx; /* idx with which is forbidden to open in sametime */
 	struct mtk_hdr_ae ae_memento;
 
 	u32 seamless_scenarios[SENSOR_SCENARIO_ID_MAX];
@@ -171,57 +142,36 @@ struct adaptor_ctx {
 	u32 location;
 	u32 rotation;
 
-	/* sentest */
-	bool sentest_lbmf_delay_do_ae_en;
-
 	/* frame-sync */
 	struct FrameSync *fsync_mgr;
 	unsigned int fsync_out_fl;
-	unsigned int fsync_out_fl_arr[IMGSENSOR_STAGGER_EXPOSURE_CNT];
-	int needs_fsync_assign_fl;
-
-	/* tsrec */
-	struct adaptor_tsrec_cb_ctrl tsrec_cb_ctrl;
-	struct mtk_cam_seninf_tsrec_vsync_info vsync_info;
-	struct mtk_cam_seninf_tsrec_timestamp_info ts_info;
-	/* tsrec & fsync mgr */
-	spinlock_t fsync_pre_latch_ts_info_update_lock;
-	struct mtk_cam_seninf_tsrec_timestamp_info fsync_pre_latch_ts_info;
 
 	/* flags */
 	unsigned int is_streaming:1;
 	unsigned int is_sensor_inited:1;
 	unsigned int is_sensor_scenario_inited:1;
 	unsigned int is_sensor_reset_stream_off:1;
-	unsigned int is_i2c_bus_scp:1;
 
 	int open_refcnt;
 	int power_refcnt;
-	int mclk_refcnt;
-
-	struct subdrv_pw_seq_entry *ctx_pw_seq;
-
-	/* debug var */
-	struct adaptor_ae_ctrl_dbg_info ae_ctrl_dbg_info;
+	/*debug var*/
 	MSDK_SENSOR_REG_INFO_STRUCT sensorReg;
 
-	unsigned long long sys_ts_update_sof_cnt;
 	unsigned int *sensor_debug_flag;
-	unsigned int *p_set_ctrl_unlock_flag;
-	unsigned int sof_cnt;
+	unsigned int sof_cnt; /* from seninf vsync notify */
 	int req_id; /* from mtk hdr ae ctrl */
-	u64 shutter_for_timeout;
-	u64 framelength_for_timeout;
-	u64 last_framelength;
+	u32 shutter_for_timeout;
 	struct wakeup_source *sensor_ws;
-	unsigned int aov_pm_ops_flag;	/* flag for aov pm ops */
-	unsigned int aov_mclk_ulposc_flag;	/* flag for aov switch mclk to ulposc */
-	u32 cust_aov_csi_clk;
-	const char *phy_ctrl_ver;
+	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+	unsigned int support_explorer_aon_fl;//1:use explorer AON driver
+	int aon_irq_gpio;
+	int pid;
+	int irq_cnt;
+	struct work_struct aon_wq;
+	struct mutex hw_mutex;
+	#endif
 
-	/* embedded data dump */
-	struct mutex ebd_lock;
-	struct mtk_ebd_dump_record latest_ebd;
 };
 
 #endif

@@ -10,8 +10,6 @@
 #include <linux/of.h>
 #include <linux/of_graph.h>
 #include <linux/thermal.h>
-#include <linux/version.h>
-#include "thermal_core.h"
 
 #include "kd_imgsensor_define_v4l2.h"
 
@@ -19,14 +17,14 @@
 #include "adaptor-hw.h"
 #include "adaptor-i2c.h"
 #include "adaptor-ctrls.h"
-#include "adaptor-command.h"
 #include "adaptor-fsync-ctrls.h"
 #include "adaptor-ioctl.h"
 #include "adaptor-trace.h"
-#include "adaptor-tsrec-cb-ctrl-impl.h"
 #include "imgsensor-glue/imgsensor-glue.h"
 #include "virt-sensor/virt-sensor-entry.h"
-#include "adaptor-util.h"
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include <linux/gpio.h>
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 
 #undef E
 #define E(__x__) (__x__##_entry)
@@ -45,211 +43,76 @@ static struct subdrv_entry *imgsensor_subdrvs[] = {
 };
 
 module_param(sensor_debug, uint, 0644);
-module_param(set_ctrl_unlock, uint, 0644);
 MODULE_PARM_DESC(sensor_debug, "imgsensor_debug");
 
-#ifdef IMGSENSOR_FUSION_TEST_WORKAROUND
-unsigned int gSensor_num;
-unsigned int is_multicam;
-unsigned int is_imgsensor_fusion_test_workaround;
-#endif
-
-static void get_outfmt_code(struct adaptor_ctx *ctx)
+static int get_outfmt_code(struct adaptor_ctx *ctx)
 {
-	unsigned int i, outfmt;
+	int outfmt = ctx->sensor_info.SensorOutputDataFormat;
 
-	for (i = 0; i < SENSOR_SCENARIO_ID_MAX; i++) {
+	switch (outfmt) {
+	case SENSOR_OUTPUT_FORMAT_RAW_B:
+		return MEDIA_BUS_FMT_SBGGR10_1X10;
+	case SENSOR_OUTPUT_FORMAT_RAW_Gb:
+		return MEDIA_BUS_FMT_SGBRG10_1X10;
+	case SENSOR_OUTPUT_FORMAT_RAW_Gr:
+		return MEDIA_BUS_FMT_SGRBG10_1X10;
+	case SENSOR_OUTPUT_FORMAT_RAW_R:
+		return MEDIA_BUS_FMT_SRGGB10_1X10;
 
-		outfmt = (ctx->subctx.s_ctx.mode == NULL
-				|| i >= ctx->subctx.s_ctx.sensor_mode_num)
-			? ctx->sensor_info.SensorOutputDataFormat
-			: ctx->subctx.s_ctx.mode[i].sensor_output_dataformat;
-		switch (outfmt) {
-		case SENSOR_OUTPUT_FORMAT_RAW_B:
-		case SENSOR_OUTPUT_FORMAT_RAW_IR:
-		case SENSOR_OUTPUT_FORMAT_RAW_MONO:
-			ctx->fmt_code[i] =  MEDIA_BUS_FMT_SBGGR10_1X10;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG10_1X10;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG10_1X10;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB10_1X10;
-			break;
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_B:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_B:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_B:
+		pr_warn("unsupported 4cell output_format %d\n", outfmt);
+		return MEDIA_BUS_FMT_SBGGR10_1X10;
 
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_B:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_B:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR10_1X10;
-			break;
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gb:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_Gb:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_Gb:
+		pr_warn("unsupported 4cell output_format %d\n", outfmt);
+		return MEDIA_BUS_FMT_SGBRG10_1X10;
 
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG10_1X10;
-			break;
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gr:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_Gr:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_Gr:
+		pr_warn("unsupported 4cell output_format %d\n", outfmt);
+		return MEDIA_BUS_FMT_SGRBG10_1X10;
 
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG10_1X10;
-			break;
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_R:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_R:
+	case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_R:
+		pr_warn("unsupported 4cell output_format %d\n", outfmt);
+		return MEDIA_BUS_FMT_SRGGB10_1X10;
 
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_R:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_BAYER_R:
-		case SENSOR_OUTPUT_FORMAT_RAW_4CELL_HW_BAYER_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB10_1X10;
-			break;
+	case SENSOR_OUTPUT_FORMAT_RAW8_MONO:
+	case SENSOR_OUTPUT_FORMAT_RAW8_B:
+		return MEDIA_BUS_FMT_SBGGR8_1X8;
+	case SENSOR_OUTPUT_FORMAT_RAW8_Gb:
+		return MEDIA_BUS_FMT_SGBRG8_1X8;
+	case SENSOR_OUTPUT_FORMAT_RAW8_Gr:
+		return MEDIA_BUS_FMT_SGRBG8_1X8;
+	case SENSOR_OUTPUT_FORMAT_RAW8_R:
+		return MEDIA_BUS_FMT_SRGGB8_1X8;
 
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_B:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_BAYER_B:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_HW_BAYER_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR12_1X12;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_BAYER_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_HW_BAYER_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG12_1X12;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_BAYER_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_HW_BAYER_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG12_1X12;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_R:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_BAYER_R:
-		case SENSOR_OUTPUT_FORMAT_RAW12_4CELL_HW_BAYER_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB12_1X12;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_B:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_BAYER_B:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_HW_BAYER_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR14_1X14;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_BAYER_Gb:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_HW_BAYER_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG14_1X14;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_BAYER_Gr:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_HW_BAYER_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG14_1X14;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_R:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_BAYER_R:
-		case SENSOR_OUTPUT_FORMAT_RAW14_4CELL_HW_BAYER_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB14_1X14;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW8_MONO:
-		case SENSOR_OUTPUT_FORMAT_SENSING_MODE_RAW_MONO:
-		case SENSOR_OUTPUT_FORMAT_VIEWING_MODE_RAW_MONO:
-		case SENSOR_OUTPUT_FORMAT_RAW8_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR8_1X8;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW8_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG8_1X8;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW8_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG8_1X8;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW8_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB8_1X8;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW12_TOF:
-		case SENSOR_OUTPUT_FORMAT_RAW12_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR12_1X12;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW12_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG12_1X12;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW12_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG12_1X12;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW12_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB12_1X12;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_RAW14_B:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR14_1X14;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW14_Gb:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGBRG14_1X14;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW14_Gr:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SGRBG14_1X14;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RAW14_R:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SRGGB14_1X14;
-			break;
-
-		case SENSOR_OUTPUT_FORMAT_NV12:
-		case SENSOR_OUTPUT_FORMAT_NV21:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR8_1X8;
-			break;
-		case SENSOR_OUTPUT_FORMAT_YUV_P010:
-		case SENSOR_OUTPUT_FORMAT_YVU_P010:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR10_1X10;
-			break;
-		case SENSOR_OUTPUT_FORMAT_RGB888:
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_RGB888_1X24;
-			break;
-		default:
-			dev_info(ctx->dev,
-				"E! [%s] unknown output format:%d\n",
-				__func__, outfmt);
-			ctx->fmt_code[i] = MEDIA_BUS_FMT_SBGGR10_1X10;
-			break;
-		}
-		dev_dbg(ctx->dev,
-			"X! [%s] scenario id:%d,outfmt/fmt_code:(%d/0x%04x)\n",
-			__func__, i, outfmt, ctx->fmt_code[i]);
-	}
-}
-
-static u32 get_active_line_num(struct adaptor_ctx *ctx, u32 scenario_id)
-{
-	int ret, j;
-	struct mtk_mbus_frame_desc fd_tmp;
-	u32 result = 0;
-
-	ret = subdrv_call(ctx, get_frame_desc, scenario_id, &fd_tmp);
-	if (!ret) {
-		for (j = 0; j < fd_tmp.num_entries; j++) {
-			if (fd_tmp.entry[j].bus.csi2.is_active_line &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_STAGGER_ME) &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_STAGGER_SE) &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_PDAF_STATS_ME_PIX_1) &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_PDAF_STATS_ME_PIX_2) &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_PDAF_STATS_SE_PIX_1) &&
-			    (fd_tmp.entry[j].bus.csi2.user_data_desc != VC_PDAF_STATS_SE_PIX_2)) {
-				result += fd_tmp.entry[j].bus.csi2.vsize;
-			}
-		}
+	case SENSOR_OUTPUT_FORMAT_RAW12_B:
+		return MEDIA_BUS_FMT_SBGGR12_1X12;
+	case SENSOR_OUTPUT_FORMAT_RAW12_Gb:
+		return MEDIA_BUS_FMT_SGBRG12_1X12;
+	case SENSOR_OUTPUT_FORMAT_RAW12_Gr:
+		return MEDIA_BUS_FMT_SGRBG12_1X12;
+	case SENSOR_OUTPUT_FORMAT_RAW12_R:
+		return MEDIA_BUS_FMT_SRGGB12_1X12;
 	}
 
-	return result;
+	pr_warn("unknown output format %d\n", outfmt);
+
+	return MEDIA_BUS_FMT_SBGGR10_1X10;
 }
 
 static void add_sensor_mode(struct adaptor_ctx *ctx,
 		int id, int width, int height)
 {
 	union feature_para para;
-	u32 idx, len, llp_readout;
-	u64 val;
-	int val_signed;
+	u32 idx, val, len, llp_readout;
 	struct sensor_mode *mode;
 
 	idx = ctx->mode_cnt;
@@ -314,20 +177,18 @@ static void add_sensor_mode(struct adaptor_ctx *ctx,
 	mode->pclk = val;
 
 	val = 0;
+
+	subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_FINE_INTEG_LINE_BY_SCENARIO,
+		para.u8, &len);
+	mode->fine_intg_line = val;
+
+	val = 0;
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_ESD_RESET_BY_USER,
 		para.u8, &len);
 
 	mode->esd_reset_by_user = val;
-
-	para.u64[1] = (u64)&val_signed;
-	val_signed = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_FINE_INTEG_LINE_BY_SCENARIO,
-		para.u8, &len);
-
-	mode->fine_intg_line = val_signed;
 
 	if (!mode->mipi_pixel_rate || !mode->max_framerate || !mode->pclk)
 		return;
@@ -345,12 +206,7 @@ static void add_sensor_mode(struct adaptor_ctx *ctx,
 	do_div(mode->linetime_in_ns_readout, mode->pclk / 1000);
 
 
-	/* Update active line */
-	mode->active_line_num = get_active_line_num(ctx, mode->id);
-
-
-	dev_dbg(ctx->dev,
-		"X! [%s] mode_cnt:%d,id:%d,w/h:(%d/%d),llp/fll:(%d/%d),px:%d,fps:%d,tLine/RO:(%lld|%lld),fintl:%d\n",
+	dev_dbg(ctx->dev, "%s [%d] id %d %dx%d %dx%d px %d fps %d tLine %lld|%lld fintl %u\n",
 		__func__,
 		idx, id, width, height,
 		mode->llp, mode->fll,
@@ -385,38 +241,15 @@ static void control_sensor(struct adaptor_ctx *ctx)
 {
 	MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT image_window;
 	MSDK_SENSOR_CONFIG_STRUCT sensor_config_data;
-	u64 data[4];
-	u32 len;
-
-	adaptor_logd(ctx,
-		"E! is_sensor_scenario_inited(%u),is_streaming(%u)\n",
-		ctx->is_sensor_scenario_inited, ctx->is_streaming);
-
-	if (!ctx) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return;
-	}
 
 	if (!ctx->is_sensor_scenario_inited && !ctx->is_streaming) {
 		subdrv_call(ctx, control,
 				ctx->cur_mode->id,
 				&image_window,
 				&sensor_config_data);
-
-		data[0] = ctx->cur_mode->id;
-		subdrv_call(ctx, feature_control,
-				SENSOR_FEATURE_SET_DESKEW_CTRL,
-				(u8 *)data, &len);
-		subdrv_call(ctx, feature_control,
-				SENSOR_FEATURE_SET_CPHY_LRTE_MODE,
-				(u8 *)data, &len);
 		ctx->is_sensor_scenario_inited = 1;
 	}
-
-	if (!ctx->is_streaming) // no need to restore ae when seamless
-		restore_ae_ctrl(ctx);
-
-	adaptor_logd(ctx, "X!\n");
+	restore_ae_ctrl(ctx);
 }
 
 static int set_sensor_mode(struct adaptor_ctx *ctx,
@@ -448,7 +281,7 @@ static int set_sensor_mode(struct adaptor_ctx *ctx,
 		__v4l2_ctrl_modify_range(ctx->hblank, min, max, 1, def);
 
 		/* vblank */
-		min = def = get_mode_vb(ctx, mode);
+		min = def = mode->fll - mode->height;
 		max = ctx->subctx.max_frame_length - mode->height;
 		__v4l2_ctrl_modify_range(ctx->vblank, min, max, 1, def);
 
@@ -460,9 +293,7 @@ static int set_sensor_mode(struct adaptor_ctx *ctx,
 		control_sensor(ctx);
 	}
 
-	dev_dbg(ctx->dev,
-		"X! [%s] select w/h:(%d/%d)@fps:%d,llp/fll:(%d/%d),px:%d\n",
-		__func__,
+	dev_dbg(ctx->dev, "select %dx%d@%d %dx%d px %d\n",
 		mode->width, mode->height, mode->max_framerate,
 		mode->llp, mode->fll, mode->mipi_pixel_rate);
 
@@ -474,7 +305,7 @@ static int init_sensor_info(struct adaptor_ctx *ctx)
 	init_sensor_mode(ctx);
 	set_sensor_mode(ctx, &ctx->mode[0], 0);
 	ctx->try_format_mode = &ctx->mode[0];
-	get_outfmt_code(ctx);
+	ctx->fmt_code = get_outfmt_code(ctx);
 	return 0;
 }
 
@@ -490,27 +321,19 @@ static int search_sensor(struct adaptor_ctx *ctx)
 	of_sensor_names_cnt = of_property_read_string_array(ctx->dev->of_node,
 		"sensor-names", of_sensor_names, ARRAY_SIZE(of_sensor_names));
 
-	subdrv_name_ret = of_property_read_string(
-		ctx->dev->of_node, "subdrv-name", &of_subdrv_name);
+	subdrv_name_ret = of_property_read_string(ctx->dev->of_node,
+						  "subdrv-name", &of_subdrv_name);
 
-	dev_info(ctx->dev,
-		"E! [%s] subdrv_name_ret:%d\n",
-		__func__, subdrv_name_ret);
+	dev_info(ctx->dev, "subdrv_name_ret %d\n", subdrv_name_ret);
 
 	if (!subdrv_name_ret)
-		dev_info(ctx->dev,
-			"[%s] subdrv name:%s found\n", __func__, of_subdrv_name);
+		dev_info(ctx->dev, "subdrv name %s found\n", of_subdrv_name);
 
 	/* try to load custom list from DT */
 	if (of_sensor_names_cnt > 0) {
 		subdrvs = of_subdrvs;
 		subdrvs_cnt = 0;
 		for (i = 0; i < of_sensor_names_cnt; i++) {
-#if IMGSENSOR_LOG_MORE
-			dev_info(ctx->dev,
-				"[%s] sensor_name:%s\n",
-				__func__, of_sensor_names[i]);
-#endif
 			for (j = 0; j < ARRAY_SIZE(imgsensor_subdrvs); j++) {
 				subdrv = imgsensor_subdrvs[j];
 				if (!strcmp(subdrv->name,
@@ -520,8 +343,8 @@ static int search_sensor(struct adaptor_ctx *ctx)
 				}
 			}
 			if (j == ARRAY_SIZE(imgsensor_subdrvs)) {
-				dev_warn(ctx->dev,
-					"[%s] %s not found\n", __func__, of_sensor_names[i]);
+				dev_warn(ctx->dev, "%s not found\n",
+					of_sensor_names[i]);
 			}
 		}
 	} else if (!subdrv_name_ret) {
@@ -531,8 +354,7 @@ static int search_sensor(struct adaptor_ctx *ctx)
 		if (of_subdrvs[0]) {
 			subdrvs_cnt = 1;
 			subdrvs = of_subdrvs;
-			dev_info(ctx->dev,
-				"[%s] subdrv name:%s found\n", __func__, of_subdrv_name);
+			dev_info(ctx->dev, "subdrv name %s found\n", of_subdrv_name);
 		}
 	} else {
 		subdrvs = imgsensor_subdrvs;
@@ -540,47 +362,20 @@ static int search_sensor(struct adaptor_ctx *ctx)
 	}
 
 	for (i = 0; i < subdrvs_cnt; i++) {
-		u32 sensor_id = 0xffffffff;
+		u32 sensor_id;
 
 		ctx->subdrv = subdrvs[i];
 		ctx->subctx.i2c_client = ctx->i2c_client;
 		adaptor_hw_power_on(ctx);
-		subdrv_call(ctx, init_ctx, ctx->i2c_client,
-				ctx->subctx.i2c_write_id);
 		ret = subdrv_call(ctx, get_id, &sensor_id);
 		adaptor_hw_power_off(ctx);
 		if (!ret) {
-			dev_info(ctx->dev,
-				"[%s] sensor:%s found\n",
-				__func__, ctx->subdrv->name);
+			dev_info(ctx->dev, "sensor %s found\n",
+				ctx->subdrv->name);
 			subdrv_call(ctx, init_ctx, ctx->i2c_client,
 				ctx->subctx.i2c_write_id);
-			ctx->ctx_pw_seq = kmalloc_array(ctx->subdrv->pw_seq_cnt,
-					sizeof(struct subdrv_pw_seq_entry),
-					GFP_KERNEL);
-			if (ctx->ctx_pw_seq) {
-				memcpy(ctx->ctx_pw_seq, ctx->subdrv->pw_seq,
-					ctx->subdrv->pw_seq_cnt *
-					sizeof(struct subdrv_pw_seq_entry));
-			}
-			if (ctx->subctx.aov_sensor_support && ctx->cust_aov_csi_clk) {
-				ctx->subctx.aov_csi_clk = ctx->cust_aov_csi_clk;
-				dev_info(ctx->dev,
-					"[%s] aov_csi_clk:%u\n",
-					__func__, ctx->subctx.aov_csi_clk);
-			}
-			if (ctx->subctx.aov_sensor_support && ctx->phy_ctrl_ver) {
-				ctx->subctx.aov_phy_ctrl_ver = ctx->phy_ctrl_ver;
-				dev_info(ctx->dev,
-					"[%s] aov_phy_ctrl_ver:%s\n",
-					__func__, ctx->subctx.aov_phy_ctrl_ver);
-			}
 			return 0;
 		}
-#if IMGSENSOR_LOG_MORE
-		dev_info(ctx->dev,
-			"[%s] sensor:%s not found\n", __func__, ctx->subdrv->name);
-#endif
 	}
 
 	return -EIO;
@@ -589,18 +384,9 @@ static int search_sensor(struct adaptor_ctx *ctx)
 static int imgsensor_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
-
-#if (KERNEL_VERSION(6, 7, 0) < LINUX_VERSION_CODE)
 	struct v4l2_mbus_framefmt *try_fmt =
 		v4l2_subdev_state_get_format(fh->state, 0);
-#else
-	struct v4l2_mbus_framefmt *try_fmt =
-		v4l2_subdev_get_try_format(sd, fh->state, 0);
-#endif
 
-#if IMGSENSOR_LOG_MORE
-	adaptor_logd(ctx, "E!\n");
-#endif
 	mutex_lock(&ctx->mutex);
 
 	ctx->open_refcnt++;
@@ -608,24 +394,22 @@ static int imgsensor_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	/* Initialize try_fmt */
 	try_fmt->width = ctx->cur_mode->width;
 	try_fmt->height = ctx->cur_mode->height;
-	try_fmt->code = ctx->fmt_code[ctx->cur_mode->id];
+	try_fmt->code = ctx->fmt_code;
 	try_fmt->field = V4L2_FIELD_NONE;
 
 #ifdef POWERON_ONCE_OPENED
 #ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	adaptor_logi(ctx, "use IMGSENSOR_USE_PM_FRAMEWORK\n");
+	dev_info(ctx->dev, "%s use IMGSENSOR_USE_PM_FRAMEWORK\n", __func__);
 	pm_runtime_get_sync(ctx->dev);
 #else
-	adaptor_logi(ctx, "use self ref cnt\n");
+	dev_info(ctx->dev, "%s use self ref cnt\n", __func__);
 	adaptor_hw_power_on(ctx);
 #endif
 	adaptor_sensor_init(ctx);
 #endif
 
 	mutex_unlock(&ctx->mutex);
-#if IMGSENSOR_LOG_MORE
-	adaptor_logd(ctx, "X!\n");
-#endif
+
 	return 0;
 }
 
@@ -633,17 +417,15 @@ static int imgsensor_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
 	int i;
-#if IMGSENSOR_LOG_MORE
-	adaptor_logd(ctx, "E!\n");
-#endif
+
 	mutex_lock(&ctx->mutex);
 
 #ifdef POWERON_ONCE_OPENED
 #ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	adaptor_logi(ctx, "use IMGSENSOR_USE_PM_FRAMEWORK\n");
+	dev_info(ctx->dev, "%s use IMGSENSOR_USE_PM_FRAMEWORK\n", __func__);
 	pm_runtime_put(ctx->dev);
 #else
-	adaptor_logi(ctx, "use self ref cnt\n");
+	dev_info(ctx->dev, "%s use self ref cnt\n", __func__);
 	adaptor_hw_power_off(ctx);
 #endif
 #endif
@@ -656,9 +438,7 @@ static int imgsensor_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	}
 
 	mutex_unlock(&ctx->mutex);
-#if IMGSENSOR_LOG_MORE
-	adaptor_logd(ctx, "X!\n");
-#endif
+
 	return 0;
 }
 
@@ -671,10 +451,7 @@ static int imgsensor_enum_mbus_code(struct v4l2_subdev *sd,
 	if (code->index >= ctx->mode_cnt)
 		return -EINVAL;
 
-	code->code = to_mtk_ext_fmt_code(ctx->fmt_code[ctx->mode[code->index].id],
-			ctx->mode[code->index].id);
-
-	adaptor_logd(ctx, "X! enum mbus fmt code = 0x%x\n", code->code);
+	code->code = to_mtk_ext_fmt_code(ctx->fmt_code, ctx->mode[code->index].id);
 
 	return 0;
 }
@@ -748,7 +525,7 @@ static void update_pad_format(struct adaptor_ctx *ctx,
 {
 	fmt->format.width = mode->width;
 	fmt->format.height = mode->height;
-	fmt->format.code = to_mtk_ext_fmt_code(ctx->fmt_code[mode->id], mode->id);
+	fmt->format.code = to_mtk_ext_fmt_code(ctx->fmt_code, mode->id);
 	fmt->format.field = V4L2_FIELD_NONE;
 }
 
@@ -757,12 +534,8 @@ static int __imgsensor_get_pad_format(struct adaptor_ctx *ctx,
 				   struct v4l2_subdev_format *fmt)
 {
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
-#if (KERNEL_VERSION(6, 7, 0) < LINUX_VERSION_CODE)
-		fmt->format = *v4l2_subdev_state_get_format(state, fmt->pad);
-#else
-		fmt->format = *v4l2_subdev_get_try_format(&ctx->sd, state,
-					  fmt->pad);
-#endif
+		fmt->format = *v4l2_subdev_state_get_format(state,
+							     fmt->pad);
 	else
 		update_pad_format(ctx, ctx->cur_mode, fmt);
 
@@ -795,7 +568,7 @@ static int imgsensor_set_pad_format(struct v4l2_subdev *sd,
 	mutex_lock(&ctx->mutex);
 
 	/* Only one raw bayer order is supported */
-	set_std_parts_fmt_code(fmt->format.code, ctx->fmt_code[ctx->cur_mode->id]);
+	set_std_parts_fmt_code(fmt->format.code, ctx->fmt_code);
 
 
 	/* Returns the best match or NULL if the Length of the array is zero */
@@ -811,29 +584,26 @@ static int imgsensor_set_pad_format(struct v4l2_subdev *sd,
 	}
 
 	if (mode == NULL) {
-		adaptor_logi(ctx,
-			"X! [error] mode==NULL,set fmt code:0x%x,which:%d,ctx->mode_cnt:%d\n",
+		dev_info(ctx->dev,
+			"set fmt code = 0x%x, which %d ctx->mode_cnt = %d\n",
 			fmt->format.code, fmt->which, ctx->mode_cnt);
 
 		mutex_unlock(&ctx->mutex);
 		return -EINVAL;
 	}
 
+	dev_info(ctx->dev,
+		"set fmt code = 0x%x, which %d sensor_mode_id = %u\n",
+		fmt->format.code, fmt->which, mode->id);
+
+
 	update_pad_format(ctx, mode, fmt);
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
-#if (KERNEL_VERSION(6, 7, 0) < LINUX_VERSION_CODE)
 		framefmt = v4l2_subdev_state_get_format(state, fmt->pad);
-#else
-		framefmt = v4l2_subdev_get_try_format(sd, state, fmt->pad);
-#endif
 		*framefmt = fmt->format;
 
 		ctx->try_format_mode = mode;
 	} else {
-		adaptor_logi(ctx,
-			"set fmt code:0x%x,which:%d,sensor_mode_id:%u\n",
-			fmt->format.code, fmt->which, mode->id);
-
 #ifndef POWERON_ONCE_OPENED
 		ADAPTOR_SYSTRACE_BEGIN("imgsensor::init_sensor");
 		adaptor_sensor_init(ctx);
@@ -901,8 +671,7 @@ static int imgsensor_start_streaming(struct adaptor_ctx *ctx)
 //	int ret;
 	u64 data[4];
 	u32 len;
-
-	adaptor_logd(ctx, "E!\n");
+	union feature_para para;
 
 	adaptor_sensor_init(ctx);
 
@@ -912,27 +681,21 @@ static int imgsensor_start_streaming(struct adaptor_ctx *ctx)
 	/* Apply customized values from user */
 	ret =  __v4l2_ctrl_handler_setup(ctx->sd.ctrl_handler);
 	if (ret)
-		adaptor_logi(ctx, "failed to apply customized values\n");
+		dev_info(ctx->dev, "failed to apply customized values\n");
 #endif
 
 	data[0] = 0; // shutter
+	para.u8[0] = 0;
+	//Make sure close test pattern
+	subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_SET_TEST_PATTERN,
+		para.u8, &len);
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_SET_STREAMING_RESUME,
 		(u8 *)data, &len);
 
-	adaptor_logd(ctx,
-		"X! [SENSOR_FEATURE_SET_STREAMING_RESUME]\n");
-
-	/* update timeout value after reset*/
-	update_shutter_for_timeout_by_ae_ctrl(ctx, &ctx->ae_memento);
-	/* 1st/2nd framelength */
-	ctx->last_framelength = ctx->subctx.frame_length_rg;
-	update_framelength_for_timeout(ctx);
-
 	/* notify frame-sync streaming ON */
 	notify_fsync_mgr_streaming(ctx, 1);
-
-	adaptor_logd(ctx, "X!\n");
 
 	return 0;
 }
@@ -942,39 +705,19 @@ static int imgsensor_stop_streaming(struct adaptor_ctx *ctx)
 {
 	u64 data[4];
 	u32 len;
-	union feature_para para;
-
-	/* clear ebd record */
-	mutex_lock(&ctx->ebd_lock);
-	memset(&ctx->latest_ebd, 0, sizeof(ctx->latest_ebd));
-	mutex_unlock(&ctx->ebd_lock);
 
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_SET_STREAMING_SUSPEND,
 		(u8 *)data, &len);
 
-	para.u8[0] = 0;
-	//Make sure close test pattern
-	subdrv_call(ctx, feature_control,
-		    SENSOR_FEATURE_SET_TEST_PATTERN,
-		    para.u8, &len);
-
 	/* notify frame-sync streaming OFF */
 	notify_fsync_mgr_streaming(ctx, 0);
 
-	/* reset variables */
 	memset(&ctx->ae_memento, 0, sizeof(ctx->ae_memento));
-	memset(&ctx->ae_ctrl_dbg_info, 0, sizeof(ctx->ae_ctrl_dbg_info));
-	ctx->sys_ts_update_sof_cnt = 0;
-	ctx->sof_cnt = 0;
-
-	/* reset sentest flag */
-	ctx->sentest_lbmf_delay_do_ae_en = false;
 
 	return 0;
 }
 
-#if (KERNEL_VERSION(6, 7, 0) < LINUX_VERSION_CODE)
 static int imgsensor_get_frame_interval(struct v4l2_subdev *sd,
 		struct v4l2_subdev_state *sd_state,
 		struct v4l2_subdev_frame_interval *fi)
@@ -1000,41 +743,10 @@ static int imgsensor_set_frame_interval(struct v4l2_subdev *sd,
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
 
-	adaptor_logi(ctx, "E! set_frame_interval:%u\n", fi->interval.denominator);
+	dev_info(ctx->dev, "set_frame_interval = %u\n", fi->interval.denominator);
 
 	return imgsensor_get_frame_interval(sd, sd_state, fi);
 }
-
-#else
-static int imgsensor_get_frame_interval(struct v4l2_subdev *sd,
-		struct v4l2_subdev_frame_interval *fi)
-{
-	struct adaptor_ctx *ctx = to_ctx(sd);
-
-	mutex_lock(&ctx->mutex);
-	fi->interval.numerator = 10;
-
-	if (fi->reserved[0] == V4L2_SUBDEV_FORMAT_TRY)
-		fi->interval.denominator = ctx->try_format_mode->max_framerate;
-	else
-		fi->interval.denominator = ctx->cur_mode->max_framerate;
-
-	mutex_unlock(&ctx->mutex);
-
-	return 0;
-}
-
-static int imgsensor_set_frame_interval(struct v4l2_subdev *sd,
-		struct v4l2_subdev_frame_interval *fi)
-{
-	struct adaptor_ctx *ctx = to_ctx(sd);
-
-	adaptor_logi(ctx, "E! set_frame_interval:%u\n", fi->interval.denominator);
-
-	return imgsensor_get_frame_interval(sd, fi);
-}
-
-#endif
 
 static int imgsensor_set_stream(struct v4l2_subdev *sd, int enable)
 {
@@ -1043,8 +755,6 @@ static int imgsensor_set_stream(struct v4l2_subdev *sd, int enable)
 
 	mutex_lock(&ctx->mutex);
 	if (ctx->is_streaming == enable) {
-		adaptor_logd(ctx, "X! is_streaming(%d)\n", ctx->is_streaming);
-
 		mutex_unlock(&ctx->mutex);
 		return 0;
 	}
@@ -1057,6 +767,7 @@ static int imgsensor_set_stream(struct v4l2_subdev *sd, int enable)
 			goto err_unlock;
 		}
 #endif
+
 		/*
 		 * Apply default & customized values
 		 * and then start streaming.
@@ -1074,7 +785,8 @@ static int imgsensor_set_stream(struct v4l2_subdev *sd, int enable)
 	ctx->is_streaming = enable;
 	mutex_unlock(&ctx->mutex);
 
-	adaptor_logi(ctx, "X! en:%d\n", enable);
+	dev_info(ctx->dev, "%s: en %d, cammux usage %d\n",
+		__func__, enable, ctx->fsync_map_id->val);
 
 	return 0;
 
@@ -1219,14 +931,9 @@ error:
 static const struct v4l2_subdev_core_ops imgsensor_core_ops = {
 	.s_power = imgsensor_set_power,
 	.ioctl = adaptor_ioctl,
-	.command = adaptor_command,
 };
 
 static const struct v4l2_subdev_video_ops imgsensor_video_ops = {
-#if (KERNEL_VERSION(6, 7, 0) >= LINUX_VERSION_CODE)
-	.g_frame_interval = imgsensor_get_frame_interval,
-	.s_frame_interval = imgsensor_set_frame_interval,
-#endif
 	.s_stream = imgsensor_set_stream,
 };
 
@@ -1236,15 +943,13 @@ static const struct v4l2_subdev_pad_ops imgsensor_pad_ops = {
 	.set_fmt = imgsensor_set_pad_format,
 	.enum_frame_size = imgsensor_enum_frame_size,
 	.enum_frame_interval = imgsensor_enum_frame_interval,
+	.get_frame_interval = imgsensor_get_frame_interval,
+	.set_frame_interval = imgsensor_set_frame_interval,
 	.get_selection = imgsensor_get_selection,
 	.get_mbus_config = imgsensor_g_mbus_config,
 #ifdef IMGSENSOR_VC_ROUTING
 	//.get_frame_desc = imgsensor_get_frame_desc,
 	//.set_frame_desc = imgsensor_set_frame_desc,
-#endif
-#if (KERNEL_VERSION(6, 7, 0) < LINUX_VERSION_CODE)
-	.get_frame_interval = imgsensor_get_frame_interval,
-	.set_frame_interval = imgsensor_set_frame_interval,
 #endif
 };
 
@@ -1261,7 +966,7 @@ static const struct v4l2_subdev_internal_ops imgsensor_internal_ops = {
 
 static int imgsensor_get_temp(struct thermal_zone_device *tz, int *temperature)
 {
-	struct adaptor_ctx *ctx = tz->devdata;
+	struct adaptor_ctx *ctx = thermal_zone_device_priv(tz);
 
 #ifdef IMGSENSOR_USE_PM_FRAMEWORK
 	if (pm_runtime_get_if_in_use(ctx->dev) == 0) {
@@ -1271,7 +976,7 @@ static int imgsensor_get_temp(struct thermal_zone_device *tz, int *temperature)
 #else
 	*temperature = 0;
 #endif
-	if (ctx->is_streaming && !ctx->is_i2c_bus_scp)
+	if (ctx->is_streaming)
 		subdrv_call(ctx, get_temp, temperature);
 	else
 		*temperature = THERMAL_TEMP_INVALID;
@@ -1345,8 +1050,7 @@ static ssize_t debug_i2c_ops_store(struct device *dev,
 	}
 
 	if (num_para > DBG_ARG_IDX_MAX_NUM) {
-		adaptor_logi(ctx,
-			"E! Wrong command parameter number:%u\n", num_para);
+		dev_info(dev, "Wrong command parameter number %u\n", num_para);
 		goto ERR_DEBUG_OPS_STORE;
 	}
 	ret = kstrtouint(arg[DBG_ARG_IDX_I2C_ADDR], 0, &reg);
@@ -1363,23 +1067,23 @@ static ssize_t debug_i2c_ops_store(struct device *dev,
 		ret = subdrv_call(ctx, feature_control, SENSOR_FEATURE_SET_REGISTER,
 					(MUINT8 *) &ctx->sensorReg,
 					(MUINT32 *) sizeof(MSDK_SENSOR_REG_INFO_STRUCT));
-		adaptor_logi(ctx,
-			"i2c write 0x%08x = 0x%08x,ret:%d\n",
+		dev_info(dev, "%s i2c write 0x%08x = 0x%08x ret = %d\n",
+			__func__,
 			ctx->sensorReg.RegAddr, ctx->sensorReg.RegData, ret);
 	}
 
 	ret = subdrv_call(ctx, feature_control, SENSOR_FEATURE_GET_REGISTER,
 				(MUINT8 *) &ctx->sensorReg,
 				(MUINT32 *) sizeof(MSDK_SENSOR_REG_INFO_STRUCT));
-		adaptor_logi(ctx,
-			"i2c read 0x%08x = 0x%08x,ret:%d\n",
+		dev_info(dev, "%s i2c read 0x%08x = 0x%08x  ret = %d\n",
+			__func__,
 			ctx->sensorReg.RegAddr, ctx->sensorReg.RegData, ret);
 
 
 ERR_DEBUG_OPS_STORE:
 
 	kfree(sbuf);
-	adaptor_logd(ctx, "X!\n");
+	dev_dbg(dev, "exit %s\n", __func__);
 
 	return count;
 }
@@ -1387,212 +1091,88 @@ ERR_DEBUG_OPS_STORE:
 
 static DEVICE_ATTR_RW(debug_i2c_ops);
 
-
-static const char * const hw_id_names[] = {
-	HW_ID_NAMES
-};
-
-static ssize_t debug_pwr_ops_show(struct device *dev,
-			   struct device_attribute *attr, char *buf)
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+static struct task_struct *pg_task = NULL;
+void cam_aon_do_work(struct work_struct *work)
 {
-	int len = 0;
-	struct adaptor_ctx *ctx = to_ctx(dev_get_drvdata(dev));
-	int i;
-	const struct subdrv_pw_seq_entry *ent;
+	int rc = 0;
+	struct kernel_siginfo info;
+	struct adaptor_ctx *ctx =
+			container_of(work, struct adaptor_ctx, aon_wq);
+	dev_info(ctx->dev, "send signal to userspace");
 
-	SHOW(buf, len, "sensor%d name %s\n", ctx->idx, ctx->subdrv->name);
-	for (i = 0; i < ctx->subdrv->pw_seq_cnt; i++) {
-		if (ctx->ctx_pw_seq)
-			ent = &ctx->ctx_pw_seq[i]; // use ctx pw seq
-		else
-			ent = &ctx->subdrv->pw_seq[i];
-		SHOW(buf, len, "\t%s power %d with delay %d\n",
-		     hw_id_names[(unsigned int)ent->id], ent->val, ent->delay);
-	}
+	adaptor_i2c_wr_regs_u8(ctx->subctx.i2c_client, ctx->subctx.i2c_write_id >> 1,
+		ctx->subctx.aonhemd_clear_setting_table, ctx->subctx.aonhemd_clear_setting_len);
 
-	return len;
-}
-
-enum DBG_PWR_ARG_IDX {
-	DBG_PWR_ARG_IDX_SEQ_IDX,
-	DBG_PWR_ARG_IDX_SEQ_VAL,
-	DBG_PWR_ARG_IDX_SEQ_DELAY,
-	DBG_PWR_ARG_IDX_MAX_NUM,
-};
-
-static ssize_t debug_pwr_ops_store(struct device *dev,
-			   struct device_attribute *attr,
-			   const char *buf, size_t count)
-{
-	char delim[] = " ";
-	char *token = NULL;
-	char *sbuf = kzalloc(sizeof(char) * (count + 1), GFP_KERNEL);
-	char *s = sbuf;
-	unsigned int num_para = 0;
-	char *arg[DBG_PWR_ARG_IDX_MAX_NUM];
-	struct adaptor_ctx *ctx = to_ctx(dev_get_drvdata(dev));
-	struct subdrv_pw_seq_entry *ent;
-	unsigned int seq_idx, seq_val, seq_delay;
-	int ret;
-
-	if (!sbuf)
-		goto ERR_DEBUG_PWR_OPS_STORE;
-
-	if (!ctx->ctx_pw_seq) {
-		adaptor_logi(ctx, "E! ctx pw seq is null\n");
-		goto ERR_DEBUG_PWR_OPS_STORE;
-	}
-
-	memcpy(sbuf, buf, count);
-
-	token = strsep(&s, delim);
-	while (token != NULL && num_para < DBG_PWR_ARG_IDX_MAX_NUM) {
-		if (strlen(token)) {
-			arg[num_para] = token;
-			num_para++;
+	if (ctx->pid != 0 && ctx->irq_cnt == 1) {
+		dev_info(ctx->dev, "send signal to app");
+		if (pg_task != NULL)
+			put_task_struct(pg_task);
+		pg_task = get_pid_task(find_vpid(ctx->pid), PIDTYPE_PID);
+		if (pg_task == NULL) {
+			dev_err(ctx->dev, "send_sig_info failed pg_task is null");
+			return;
 		}
-
-		token = strsep(&s, delim);
+		info.si_signo = SIGIO;
+		info.si_errno = 0;
+		info.si_code = 1;
+		info.si_addr = NULL;
+		rc = send_sig_info(SIGIO, &info, pg_task);
+		if (rc < 0) {
+			dev_err(ctx->dev, "send_sig_info failed");
+			return;
+		}
 	}
-
-	if (num_para > DBG_PWR_ARG_IDX_MAX_NUM) {
-		adaptor_logi(ctx, "Wrong command parameter number:%u\n", num_para);
-		goto ERR_DEBUG_PWR_OPS_STORE;
-	}
-	ret = kstrtouint(arg[DBG_PWR_ARG_IDX_SEQ_IDX], 0, &seq_idx);
-	if (ret)
-		goto ERR_DEBUG_PWR_OPS_STORE;
-	ret = kstrtouint(arg[DBG_PWR_ARG_IDX_SEQ_VAL], 0, &seq_val);
-	if (ret)
-		goto ERR_DEBUG_PWR_OPS_STORE;
-	ret = kstrtouint(arg[DBG_PWR_ARG_IDX_SEQ_DELAY], 0, &seq_delay);
-	if (ret)
-		goto ERR_DEBUG_PWR_OPS_STORE;
-
-	if (seq_idx < ctx->subdrv->pw_seq_cnt) {
-		ent = &ctx->ctx_pw_seq[seq_idx];
-		ent->val = seq_val;
-		ent->delay = seq_delay;
-	}
-
-ERR_DEBUG_PWR_OPS_STORE:
-
-	kfree(sbuf);
-
-	return count;
+	ctx->irq_cnt++;
+	return;
 }
 
-static DEVICE_ATTR_RW(debug_pwr_ops);
-
-static ssize_t debug_sensor_mode_ops_show(struct device *dev,
-			   struct device_attribute *attr, char *buf)
+static irqreturn_t aon_interupt_handler(int irq, void *data)
 {
-	int len = 0;
-	struct adaptor_ctx *ctx = to_ctx(dev_get_drvdata(dev));
-
-	SHOW(buf, len, "(%s) sensor_mode_ops is (%d)\n",
-			ctx->subdrv->name,
-			ctx->subctx.sensor_mode_ops);
-	return len;
-
+	struct adaptor_ctx *ctx = data;
+	schedule_work(&ctx->aon_wq);
+	return IRQ_HANDLED;
 }
-
-static ssize_t debug_sensor_mode_ops_store(struct device *dev,
-			   struct device_attribute *attr,
-			   const char *buf, size_t count)
-{
-	char *sbuf = kzalloc(sizeof(char) * (count + 1), GFP_KERNEL);
-	struct adaptor_ctx *ctx = to_ctx(dev_get_drvdata(dev));
-	unsigned int val = 0;
-	int ret;
-
-	if (!sbuf)
-		goto ERR_DEBUG_SENSOR_MODE_OPS_STORE;
-
-	memcpy(sbuf, buf, count);
-
-	ret = kstrtouint(sbuf, 0, &val);
-	if (ret)
-		goto ERR_DEBUG_SENSOR_MODE_OPS_STORE;
-
-	switch (val) {
-	case AOV_MODE_CTRL_OPS_SENSING_CTRL:
-	case AOV_MODE_CTRL_OPS_MONTION_DETECTION_CTRL:
-		ctx->subctx.sensor_mode_ops = val;
-		break;
-	case AOV_MODE_CTRL_OPS_SENSING_UT_ON_SCP:
-		// true for default aov sensing mode streaming control on scp
-		ctx->subctx.sensor_debug_sensing_ut_on_scp = true;
-		break;
-	case AOV_MODE_CTRL_OPS_SENSING_UT_ON_APMCU:
-		// flase for default aov sensing mode streaming control on apmcu side
-		ctx->subctx.sensor_debug_sensing_ut_on_scp = false;
-		break;
-	case AOV_MODE_CTRL_OPS_DPHY_GLOBAL_TIMING_CONTINUOUS_CLK:
-		ctx->subctx.sensor_debug_dphy_global_timing_continuous_clk = true;
-		break;
-	case AOV_MODE_CTRL_OPS_DPHY_GLOBAL_TIMING_NON_CONTINUOUS_CLK:
-		ctx->subctx.sensor_debug_dphy_global_timing_continuous_clk = false;
-		break;
-	default:
-		adaptor_logi(ctx, "X! Wrong command parameter number:%u\n", val);
-		break;
-	}
-
-ERR_DEBUG_SENSOR_MODE_OPS_STORE:
-
-	kfree(sbuf);
-
-	return count;
-}
-
-static DEVICE_ATTR_RW(debug_sensor_mode_ops);
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
 
 static int imgsensor_probe(struct i2c_client *client)
 {
+
 	struct device *dev = &client->dev;
 	struct device_node *endpoint;
 	struct adaptor_ctx *ctx;
-	int i, ret;
-	unsigned int reindex;
-	const char *reindex_match[OF_SENSOR_NAMES_MAXCNT];
-	int reindex_match_cnt;
+	int ret;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+    const char* of_support_explorer_aon = NULL;
+	int irq_flags = 0;
+#endif
 	int forbid_index;
-	struct device_node *platform_node = NULL;
-
+	dev_info(dev, "imgsensor_probe success\n");
 	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
 	if (!ctx)
 		return -ENOMEM;
 
-	adaptor_tsrec_cb_ctrl_init(ctx);
-
 	mutex_init(&ctx->mutex);
-	mutex_init(&ctx->ebd_lock);
 	ctx->open_refcnt = 0;
 	ctx->power_refcnt = 0;
-	ctx->mclk_refcnt = 0;
 
 	ctx->i2c_client = client;
 	ctx->dev = dev;
 	ctx->sensor_debug_flag = &sensor_debug;
-	ctx->p_set_ctrl_unlock_flag = &set_ctrl_unlock;
-	ctx->aov_pm_ops_flag = 0;
-	ctx->aov_mclk_ulposc_flag = 0;
-
-	if (!of_property_read_u32(
-		dev->of_node, "cust-aov-csi-clk", &ctx->cust_aov_csi_clk))
-		dev_info(dev, "cust_aov_csi_clk:%u\n", ctx->cust_aov_csi_clk);
-
-	platform_node = of_find_compatible_node(NULL, NULL, "mediatek,seninf-core");
-	if (!platform_node) {
-		dev_info(dev,
-			"compatiable node:(mediatek,seninf-core) not found\n");
-		return -EINVAL;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+	ret = of_property_read_string(ctx->dev->of_node, "support_explorer_aon", &of_support_explorer_aon); 
+	if ( !ret && strcmp(of_support_explorer_aon, "true") == 0) {
+		ctx->support_explorer_aon_fl = 1;
+	} else {
+	ctx->support_explorer_aon_fl = 0;
 	}
-
-	if (!of_property_read_string(
-		platform_node, "mtk-iomem-ver", &ctx->phy_ctrl_ver))
-		dev_info(dev, "phy_ctrl_ver:%s\n", ctx->phy_ctrl_ver);
+	dev_dbg(ctx->dev, "%s support_explorer_aon_fl:%d\n", __func__, ctx->support_explorer_aon_fl);
+	ctx->aon_irq_gpio = -ENOENT;
+	dev_dbg(dev, "parsing dtsi aon_irq_gpio = %d", ctx->aon_irq_gpio);
+	mutex_init(&ctx->hw_mutex);
+#endif
 
 	endpoint = of_graph_get_next_endpoint(dev->of_node, NULL);
 	if (!endpoint) {
@@ -1600,7 +1180,8 @@ static int imgsensor_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	ret = v4l2_fwnode_endpoint_parse(of_fwnode_handle(endpoint), &ctx->ep);
+	ret = v4l2_fwnode_endpoint_parse(of_fwnode_handle(endpoint),
+					 &ctx->ep);
 
 	of_node_put(endpoint);
 
@@ -1608,7 +1189,6 @@ static int imgsensor_probe(struct i2c_client *client)
 		dev_err(dev, "parsing endpoint node failed\n");
 		return ret;
 	}
-
 	ret = adaptor_hw_init(ctx);
 	if (ret) {
 		dev_err(dev, "failed to init hw handles\n");
@@ -1618,29 +1198,11 @@ static int imgsensor_probe(struct i2c_client *client)
 	ret = search_sensor(ctx);
 	if (ret) {
 		dev_err(dev, "no sensor found\n");
+		#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+		push_sensor_name(ctx->subdrv->name);
+		#endif
 		return ret;
 	}
-#ifdef IMGSENSOR_FUSION_TEST_WORKAROUND
-	else {
-		gSensor_num++;
-		if (gSensor_num > 2)
-			is_multicam = 1;
-		else
-			is_multicam = 0;
-		if (ctx->phy_ctrl_ver) {
-			if (is_multicam &&
-				(!strcasecmp(ctx->phy_ctrl_ver, MT6989_PHY_CTRL_VERSIONS) ||
-				!strcasecmp(ctx->phy_ctrl_ver, MT6878_PHY_CTRL_VERSIONS) ||
-				!strcasecmp(ctx->phy_ctrl_ver, MT6991_PHY_CTRL_VERSIONS)))
-				is_imgsensor_fusion_test_workaround = 1;
-		} else
-			is_imgsensor_fusion_test_workaround = 0;
-		dev_info(dev,
-			"Sensor_num/is_multicam/is_imgsensor_fusion_test_workaround:%u/%u/%u\n",
-			gSensor_num, is_multicam,
-			is_imgsensor_fusion_test_workaround);
-	}
-#endif
 
 	/* read property */
 	of_property_read_u32(dev->of_node, "location", &ctx->location);
@@ -1662,32 +1224,13 @@ static int imgsensor_probe(struct i2c_client *client)
 		dev_info(dev, "not support to power on with sensor%d\n", ctx->forbid_idx);
 	}
 
-	ret = get_str_first_int(dev->of_node->name, &ctx->dts_idx);
-	if (ret < 0)
-		dev_warn(dev, "failed to parse %s\n", dev->of_node->name);
-	ctx->idx = ctx->dts_idx;
-
-	if (!of_property_read_u32(dev->of_node, "reindex-to", &reindex)) {
-		reindex_match_cnt = of_property_read_string_array(dev->of_node,
-			"reindex-match", reindex_match, ARRAY_SIZE(reindex_match));
-		for (i = 0; i < reindex_match_cnt; i++) {
-			if (!strncmp(reindex_match[i], ctx->subdrv->name,
-				     strlen(reindex_match[i]))) {
-				ctx->idx = reindex;
-				dev_info(dev, "reindex to sensor%d\n", ctx->idx);
-				break;
-			}
-		}
-	}
-
 	/* init subdev name */
-	ret = snprintf(ctx->sd.name, sizeof(ctx->sd.name), "%s%d",
-		OF_SENSOR_NAME_PREFIX, ctx->idx);
-	if (ret <= 0) {
-		dev_err(dev, "failed to snprintf subdev name\n");
-		return ret;
-	}
+	snprintf(ctx->sd.name, sizeof(ctx->sd.name), "%s",
+		dev->of_node->name);
 
+	ret = sscanf(dev->of_node->name, OF_SENSOR_NAME_PREFIX"%d", &ctx->idx);
+	if (ret != 1)
+		dev_warn(dev, "failed to parse %s\n", dev->of_node->name);
 
 	/* init controls */
 	ret = adaptor_init_ctrls(ctx);
@@ -1713,7 +1256,6 @@ static int imgsensor_probe(struct i2c_client *client)
 #else
 	// TODO
 #endif
-	device_enable_async_suspend(dev);
 
 	/* register thermal device */
 	if (ctx->subdrv->ops->get_temp) {
@@ -1731,31 +1273,27 @@ static int imgsensor_probe(struct i2c_client *client)
 	if (ret)
 		dev_info(dev, "failed to create sysfs debug_i2c_ops\n");
 
-	ret = device_create_file(dev, &dev_attr_debug_pwr_ops);
-	if (ret)
-		dev_info(dev, "failed to create sysfs debug_pwr_ops\n");
-
-	ret = device_create_file(dev, &dev_attr_debug_sensor_mode_ops);
-	if (ret)
-		dev_info(dev, "failed to create sysfs debug_sensor_mode_ops\n");
-
 	ctx->sensor_ws = wakeup_source_register(dev, ctx->sd.name);
 
 	if (!ctx->sensor_ws)
 		dev_info(dev, "failed to wakeup_source_register\n");
 
-	kthread_init_worker(&ctx->adaptor_worker);
-	ctx->adaptor_kworker_task = kthread_run(kthread_worker_fn,
-				&ctx->adaptor_worker,
-				"adaptor_worker_sensor_idx_%d",
-				ctx->idx);
-
-	if (IS_ERR(ctx->adaptor_kworker_task)) {
-		dev_info(dev, "%s: failed to start adaptor kthread worker\n",
-			__func__);
-		ctx->adaptor_kworker_task = NULL;
-	} else
-		dev_info(dev, "%s: adaptor kthread worker init done\n", __func__);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (ctx->aon_irq_gpio > 0) {
+		ret = gpio_direction_input(ctx->aon_irq_gpio);
+		if (ret) {
+			dev_err(dev, "aon_irq_gpio request failed\n");
+		}
+		irq_flags = IRQF_TRIGGER_RISING | IRQF_ONESHOT;
+		ret = devm_request_irq(dev, gpio_to_irq(ctx->aon_irq_gpio), aon_interupt_handler,
+					irq_flags, "aon-hemd-irq", ctx);
+		disable_irq_wake(gpio_to_irq(ctx->aon_irq_gpio));
+		disable_irq(gpio_to_irq(ctx->aon_irq_gpio));
+		INIT_WORK(&ctx->aon_wq, cam_aon_do_work);
+		ctx->pid = 0;
+		ctx->irq_cnt = 0;
+	}
+#endif
 
 	return 0;
 
@@ -1765,7 +1303,9 @@ free_entity:
 free_ctrl:
 	v4l2_ctrl_handler_free(&ctx->ctrls);
 	mutex_destroy(&ctx->mutex);
-
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	mutex_destroy(&ctx->hw_mutex);
+#endif
 	return ret;
 }
 
@@ -1784,35 +1324,18 @@ static void imgsensor_remove(struct i2c_client *client)
 		wakeup_source_unregister(ctx->sensor_ws);
 	ctx->sensor_ws = NULL;
 
-	kfree(ctx->ctx_pw_seq);
-
 #ifdef IMGSENSOR_USE_PM_FRAMEWORK
 	pm_runtime_disable(&client->dev);
 #else
 	// TODO
 #endif
 	device_remove_file(ctx->dev, &dev_attr_debug_i2c_ops);
-	device_remove_file(ctx->dev, &dev_attr_debug_pwr_ops);
-	device_remove_file(ctx->dev, &dev_attr_debug_sensor_mode_ops);
 
 	mutex_destroy(&ctx->mutex);
 
-}
-
-static void imgsensor_shutdown(struct i2c_client *client)
-{
-	struct v4l2_subdev *sd = i2c_get_clientdata(client);
-	struct adaptor_ctx *ctx = to_ctx(sd);
-	int i;
-
-	adaptor_logi(ctx, "E!\n");
-	mutex_lock(&ctx->mutex);
-
-	for (i = 0; ctx->power_refcnt; i++)
-		adaptor_hw_power_off(ctx);
-
-	mutex_unlock(&ctx->mutex);
-	adaptor_logi(ctx, "X!\n");
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	mutex_destroy(&ctx->hw_mutex);
+#endif
 }
 
 #ifdef IMGSENSOR_USE_PM_FRAMEWORK
@@ -1830,7 +1353,10 @@ static const struct i2c_device_id imgsensor_id[] = {
 MODULE_DEVICE_TABLE(i2c, imgsensor_id);
 
 static const struct of_device_id imgsensor_of_match[] = {
-	{.compatible = "mediatek,imgsensor"},
+	{.compatible = "mediatek,imgsensor0"},
+	{.compatible = "mediatek,imgsensor1"},
+	{.compatible = "mediatek,imgsensor2"},
+	{.compatible = "mediatek,imgsensor3"},
 	{}
 };
 MODULE_DEVICE_TABLE(of, imgsensor_of_match);
@@ -1843,35 +1369,19 @@ static struct i2c_driver imgsensor_i2c_driver = {
 		.pm = &imgsensor_pm_ops,
 #endif
 	},
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 	.probe = imgsensor_probe,
-#else
-	.probe_new = imgsensor_probe,
-#endif
 	.remove = imgsensor_remove,
-	.shutdown = imgsensor_shutdown,
 	.id_table = imgsensor_id,
 };
 
 static int __init adaptor_drv_init(void)
 {
-#ifdef IMGSENSOR_FUSION_TEST_WORKAROUND
-	gSensor_num = 0;
-	is_multicam = 0;
-	is_imgsensor_fusion_test_workaround = 0;
-#endif
 	i2c_add_driver(&imgsensor_i2c_driver);
-
 	return 0;
 }
 
 static void __exit adaptor_drv_exit(void)
 {
-#ifdef IMGSENSOR_FUSION_TEST_WORKAROUND
-	gSensor_num = 0;
-	is_multicam = 0;
-	is_imgsensor_fusion_test_workaround = 0;
-#endif
 	i2c_del_driver(&imgsensor_i2c_driver);
 }
 

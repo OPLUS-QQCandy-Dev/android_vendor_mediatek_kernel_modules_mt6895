@@ -14,9 +14,6 @@
 #include "kd_imgsensor_define_v4l2.h"
 #include "adaptor.h"
 #include "adaptor-hw.h"
-#include "adaptor-profile.h"
-#include "adaptor-util.h"
-#include <linux/clk-provider.h>
 
 #define INST_OPS(__ctx, __field, __idx, __hw_id, __set, __unset) do {\
 	if (__ctx->__field[__idx]) { \
@@ -38,56 +35,28 @@ static const char * const state_names[] = {
 	ADAPTOR_STATE_NAMES
 };
 
-static struct clk *get_clk_by_idx_freq(struct adaptor_ctx *ctx,
-				unsigned long long idx, int freq)
-{
-	if (idx == CLK_MCLK) {
-		switch (freq) {
-		case 6:
-			return ctx->clk[CLK_6M];
-		case 12:
-			return ctx->clk[CLK_12M];
-		case 13:
-			return ctx->clk[CLK_13M];
-		case 19:
-			return ctx->clk[CLK_19_2M];
-		case 24:
-			if (ctx->aov_mclk_ulposc_flag)
-				return ctx->clk[CLK_26M];
-			else
-				return ctx->clk[CLK_24M];
-		case 26:
-			return ctx->clk[CLK_26M];
-		case 52:
-			return ctx->clk[CLK_52M];
-		}
-	} else if (idx == CLK1_MCLK1) {
-		switch (freq) {
-		case 6:
-			return ctx->clk[CLK1_6M];
-		case 12:
-			return ctx->clk[CLK1_12M];
-		case 13:
-			return ctx->clk[CLK1_13M];
-		case 19:
-			return ctx->clk[CLK1_19_2M];
-		case 24:
-#if IMGSENSOR_AOV_EINT_UT
-			return ctx->clk[CLK1_26M];
-#else
-			if (ctx->aov_mclk_ulposc_flag)
-				return ctx->clk[CLK1_26M_ULPOSC];
-			else
-				return ctx->clk[CLK1_24M];
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+static bool sg_aon_power_status = false;
+static bool sg_cam_power_status = false;
 #endif
-		case 26:
-			if (ctx->aov_mclk_ulposc_flag)
-				return ctx->clk[CLK1_26M_ULPOSC];
-			else
-				return ctx->clk[CLK1_26M];
-		case 52:
-			return ctx->clk[CLK1_52M];
-		}
+
+static struct clk *get_clk_by_freq(struct adaptor_ctx *ctx, int freq)
+{
+	switch (freq) {
+	case 6:
+		return ctx->clk[CLK_6M];
+	case 12:
+		return ctx->clk[CLK_12M];
+	case 13:
+		return ctx->clk[CLK_13M];
+	case 19:
+		return ctx->clk[CLK_19_2M];
+	case 24:
+		return ctx->clk[CLK_24M];
+	case 26:
+		return ctx->clk[CLK_26M];
+	case 52:
+		return ctx->clk[CLK_52M];
 	}
 
 	return NULL;
@@ -97,36 +66,43 @@ static int set_mclk(struct adaptor_ctx *ctx, void *data, int val)
 {
 	int ret;
 	struct clk *mclk, *mclk_src;
-	unsigned long long idx;
-
-	idx = (unsigned long long)data;
-	mclk = ctx->clk[idx];
-	mclk_src = get_clk_by_idx_freq(ctx, idx, val);
-
-	adaptor_logd(ctx, "E! idx(%llu),val(%d)\n", idx, val);
+	#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+	unsigned char payload[PAYLOAD_LENGTH] = {0x00};
+	scnprintf(payload, sizeof(payload), "NULL$$EventField@@%s$$FieldData@@0x=%x$$detailData@@sn=%s",
+		acquireEventField(EXCEP_CLOCK), (CAM_RESERVED_ID << 20 | CAM_MODULE_ID << 12 | EXCEP_CLOCK), ctx->subdrv->name);
+	#endif /* OPLUS_FEATURE_CAMERA_COMMON */
+	mclk = ctx->clk[CLK_MCLK];
+	mclk_src = get_clk_by_freq(ctx, val);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if ((NULL == mclk) || (NULL == mclk_src)) {
+		dev_err(ctx->dev, "In %s no clk val %d\n", __func__, val);
+		return EFAULT;
+	}
+#endif
 
 	ret = clk_prepare_enable(mclk);
 	if (ret) {
-		adaptor_logi(ctx,
-			"clk_prepare_enable(%s),ret(%d)(fail)\n",
-			clk_names[idx], ret);
+		dev_err(ctx->dev, "failed to enable mclk\n");
+		#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+		cam_olc_raise_exception(EXCEP_CLOCK, payload);
+		#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 		return ret;
 	}
-	adaptor_logd(ctx,
-		"clk_prepare_enable(%s),ret(%d)(correct)\n",
-		clk_names[idx], ret);
+
+	ret = clk_prepare_enable(mclk_src);
+	if (ret) {
+		dev_err(ctx->dev, "failed to enable mclk_src\n");
+		#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+		cam_olc_raise_exception(EXCEP_CLOCK, payload);
+		#endif /* OPLUS_FEATURE_CAMERA_COMMON */
+		return ret;
+	}
 
 	ret = clk_set_parent(mclk, mclk_src);
 	if (ret) {
-		adaptor_logi(ctx,
-			"mclk(%s) clk_set_parent (%s),ret(%d)(fail)\n",
-			__clk_get_name(mclk), __clk_get_name(mclk_src), ret);
-		WRAP_AEE_EXCEPTION("clk_set_parent", "Err");
+		dev_err(ctx->dev, "failed to set mclk's parent\n");
 		return ret;
 	}
-	adaptor_logd(ctx,
-		"X! clk_set_parent(%s),ret(%d)(correct)\n",
-		__clk_get_name(mclk_src), ret);
 
 	return 0;
 }
@@ -134,18 +110,18 @@ static int set_mclk(struct adaptor_ctx *ctx, void *data, int val)
 static int unset_mclk(struct adaptor_ctx *ctx, void *data, int val)
 {
 	struct clk *mclk, *mclk_src;
-	unsigned long long idx;
 
-	idx = (unsigned long long)data;
-	mclk = ctx->clk[idx];
-	mclk_src = get_clk_by_idx_freq(ctx, idx, val);
+	mclk = ctx->clk[CLK_MCLK];
+	mclk_src = get_clk_by_freq(ctx, val);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if ((NULL == mclk) || (NULL == mclk_src)) {
+		dev_err(ctx->dev, "In %s no clk val %d\n", __func__, val);
+		return -EFAULT;
+	}
+#endif
 
-	adaptor_logd(ctx, "E! idx(%llu),val(%d)\n", idx, val);
-
+	clk_disable_unprepare(mclk_src);
 	clk_disable_unprepare(mclk);
-
-	adaptor_logd(ctx,
-		"X! clk_disable_unprepare(%s)\n", clk_names[idx]);
 
 	return 0;
 }
@@ -154,21 +130,11 @@ static int set_reg(struct adaptor_ctx *ctx, void *data, int val)
 {
 	unsigned long long ret, idx;
 	struct regulator *reg;
-
+	#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+	unsigned char payload[PAYLOAD_LENGTH] = {0x00};
+	#endif
 	idx = (unsigned long long)data;
-#ifndef OPLUS_FEATURE_CAMERA_COMMON
-	// re-get reg everytime due to pmic limitation
-	ctx->regulator[idx] = devm_regulator_get_optional(ctx->dev, reg_names[idx]);
-	if (IS_ERR(ctx->regulator[idx])) {
-		ctx->regulator[idx] = NULL;
-		dev_dbg(ctx->dev,
-			"[%s] no reg %s\n", __func__, reg_names[idx]);
-		return -EINVAL;
-	}
-#endif
 	reg = ctx->regulator[idx];
-
-	adaptor_logd(ctx, "E! idx(%llu),val(%d)\n", idx, val);
 
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
 	if (NULL == reg) {
@@ -178,31 +144,39 @@ static int set_reg(struct adaptor_ctx *ctx, void *data, int val)
 
 	if(val == 0) {
 		ret = regulator_disable(reg);
-		pr_err("%s  regulator_disable ret:%llu", __func__, ret);
+		pr_err("%s  regulator_disable ret:%d", __func__, ret);
 		return ret;
 	}
 #endif
-
 	ret = regulator_set_voltage(reg, val, val);
 	if (ret) {
-		dev_dbg(ctx->dev,
-			"[%s] regulator_set_voltage(%s),val(%d),ret(%llu)(fail)\n",
-			__func__, reg_names[idx], val, ret);
+		#ifndef OPLUS_FEATURE_CAMERA_COMMON
+		//Add for DFX camera log report
+		dev_dbg(ctx->dev, "failed to set voltage %s %d\n",
+				reg_names[idx], val);
+		#else
+		dev_err(ctx->dev, "failed to set voltage %s %d\n",
+				reg_names[idx], val);
+		#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 	}
-	adaptor_logd(ctx,
-		"regulator_set_voltage(%s),val(%d),ret(%llu)(correct)\n",
-		reg_names[idx], val, ret);
 
 	ret = regulator_enable(reg);
 	if (ret) {
-		dev_dbg(ctx->dev,
-			"[%s] regulator_enable(%s),ret(%llu)(fail)\n",
-			__func__, reg_names[idx], ret);
+		#ifndef OPLUS_FEATURE_CAMERA_COMMON
+		dev_dbg(ctx->dev, "failed to enable %s\n",
+				reg_names[idx]);
+		#else
+		dev_err(ctx->dev, "failed to enable %s\n",
+				reg_names[idx]);
+		#endif
+		#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+		scnprintf(payload, sizeof(payload), "NULL$$EventField@@%s$$FieldData@@0x%x$$detailData@@sn=%s, reg_names=%s",
+			acquireEventField(EXCEP_VOLTAGE), (CAM_RESERVED_ID << 20 | CAM_MODULE_ID << 12 | EXCEP_VOLTAGE),
+			ctx->subdrv->name, reg_names[idx]);
+		cam_olc_raise_exception(EXCEP_VOLTAGE, payload);
+		#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 		return ret;
 	}
-	adaptor_logd(ctx,
-		"X! regulator_enable(%s),ret(%llu)(correct)\n",
-		reg_names[idx], ret);
 
 	return 0;
 }
@@ -215,34 +189,24 @@ static int unset_reg(struct adaptor_ctx *ctx, void *data, int val)
 	idx = (unsigned long long)data;
 	reg = ctx->regulator[idx];
 
-	adaptor_logd(ctx, "E! idx(%llu),val(%d)\n", idx, val);
-
-	if (!ctx->regulator[idx] && IS_ERR(ctx->regulator[idx])) {
-		ctx->regulator[idx] = NULL;
-		adaptor_logi(ctx,"ERR: regulator at index %llu is Invalid regulator pointer\n", idx);
-		WRAP_AEE_EXCEPTION("unset_reg", "Err: Invalid regulator pointer");
-		return -EINVAL;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (NULL == reg) {
+		dev_err(ctx->dev, "In %s no regulator\n", __func__);
+		return -EFAULT;
 	}
-
-	if (regulator_is_enabled(reg)) {
-		ret = regulator_disable(reg);
-		if (ret) {
-			adaptor_logi(ctx,
-				"ERR: disable(%s),ret(%llu)(fail)\n",
-				reg_names[idx], ret);
-			return ret;
-		}
-	} else {
-		adaptor_logi(ctx,"ERR: regulator at index %llu is not enable\n", idx);
-		WRAP_AEE_EXCEPTION("unset_reg", "Err: regulator is not enable");
-		return -EINVAL;
-	}
-#ifndef OPLUS_FEATURE_CAMERA_COMMON
-	// always put reg due to pmic limitation
-	devm_regulator_put(ctx->regulator[idx]);
 #endif
-	adaptor_logd(ctx,
-		"X! disable(%s),ret(%llu)(correct)\n", reg_names[idx], ret);
+
+	ret = regulator_disable(reg);
+	if (ret) {
+		#ifndef OPLUS_FEATURE_CAMERA_COMMON
+		dev_dbg(ctx->dev, "failed to disable %s\n",
+				reg_names[idx]);
+		#else
+		dev_err(ctx->dev, "failed to disable %s\n",
+				reg_names[idx]);
+		#endif
+		return ret;
+	}
 
 	return 0;
 }
@@ -251,26 +215,33 @@ static int set_state(struct adaptor_ctx *ctx, void *data, int val)
 {
 	unsigned long long idx, x;
 	int ret;
-
+	#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+	unsigned char payload[PAYLOAD_LENGTH] = {0x00};
+	#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 	idx = (unsigned long long)data;
 	x = idx + val;
 
-	adaptor_logd(ctx, "E! idx(%llu),val(%d)\n", idx, val);
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
-
+	#ifndef OPLUS_FEATURE_CAMERA_COMMON
 	ret = pinctrl_select_state(ctx->pinctrl, ctx->state[x]);
+	#else /* OPLUS_FEATURE_CAMERA_COMMON */
+	if (ctx->pinctrl) {
+		ret = pinctrl_select_state(ctx->pinctrl, ctx->state[x]);
+	} else{
+		ret = -1;
+		dev_err(ctx->dev, "pinctrl is NULL!\n");
+	}
+	#endif /* OPLUS_FEATURE_CAMERA_COMMON */
+
 	if (ret < 0) {
-		dev_info(ctx->dev,
-			"[%s] select(%s),ret(%d)(fail)\n",
-			__func__, state_names[x], ret);
+		dev_err(ctx->dev, "fail to select %s\n", state_names[x]);
+		#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+		scnprintf(payload, sizeof(payload), "NULL$$EventField@@%s$$FieldData@@0x%x$$detailData@@sn=%s, state_names=%s",
+			acquireEventField(EXCEP_GPIO), (CAM_RESERVED_ID << 20 | CAM_MODULE_ID << 12 | EXCEP_GPIO),
+			ctx->subdrv->name, state_names[idx]);
+		cam_olc_raise_exception(EXCEP_GPIO, payload);
+		#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 		return ret;
 	}
-
-	adaptor_logd(ctx,
-		"X! select(%s),ret(%d)(correct)\n", state_names[x], ret);
 
 	return 0;
 }
@@ -306,16 +277,10 @@ static int reinit_pinctrl(struct adaptor_ctx *ctx)
 	int i;
 	struct device *dev = ctx->dev;
 
-	adaptor_logd(ctx, "E!\n");
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
-
 	/* pinctrl */
 	ctx->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR(ctx->pinctrl)) {
-		dev_dbg(dev, "[%s] fail to get pinctrl\n", __func__);
+		dev_err(dev, "fail to get pinctrl\n");
 		return PTR_ERR(ctx->pinctrl);
 	}
 
@@ -325,130 +290,250 @@ static int reinit_pinctrl(struct adaptor_ctx *ctx)
 				ctx->pinctrl, state_names[i]);
 		if (IS_ERR(ctx->state[i])) {
 			ctx->state[i] = NULL;
-			dev_dbg(dev,
-				"[%s] no state %s\n", __func__, state_names[i]);
+			dev_dbg(dev, "no state %s\n", state_names[i]);
 		}
 	}
 
-	adaptor_logd(ctx, "X!\n");
-
 	return 0;
 }
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+static int reinit_supply(struct adaptor_ctx *ctx)
+{
+	int i;
+	struct device *dev = ctx->dev;
+	/* supplies */
+	for (i = 0; i < REGULATOR_MAXCNT; i++) {
+		ctx->regulator[i] = devm_regulator_get_optional(
+				dev, reg_names[i]);
+		if (IS_ERR(ctx->regulator[i])) {
+			ctx->regulator[i] = NULL;
+			dev_err(dev, "In %s:no reg %s\n", __func__, reg_names[i]);
+		}
+	}
+	return 0;
+}
+
+static int reinit_clk(struct adaptor_ctx *ctx)
+{
+	int i;
+	struct device *dev = ctx->dev;
+	/* clocks */
+	for (i = 0; i < CLK_MAXCNT; i++) {
+		ctx->clk[i] = devm_clk_get(dev, clk_names[i]);
+		if (IS_ERR(ctx->clk[i])) {
+			ctx->clk[i] = NULL;
+			dev_dbg(dev, "In %s:no clk %s\n", __func__, clk_names[i]);
+		}
+	}
+	return 0;
+}
+
+/**
+ * @brief aon hardware camera power on; when the function be called, hw_mutex need use before and after functions
+ *        mutex_lock(&ctx->hw_mutex);
+ *        ````
+ *        adaptor_hw_aon_power_on();
+ *        ````
+ *        mutex_unlock(&ctx->hw_mutex);
+ * @param ctx
+ * @return int
+ */
+int adaptor_hw_aon_power_on(struct adaptor_ctx *ctx)
+{
+    int i;
+    const struct subdrv_pw_seq_entry *ent;
+    struct adaptor_hw_ops *op;
+
+    /*Added by nielinxin@CamDrv, update cam status, 20230721*/
+    if (sg_cam_power_status || sg_aon_power_status) {
+	    dev_info(ctx->dev, "[%s] cam(%d)/aon(%d) already powered skip\n",
+		     __func__, sg_cam_power_status, sg_aon_power_status);
+	    return 0;
+    }
+
+    dev_info(ctx->dev, "[%s]+\n", __func__);
+
+    /* may be released for mipi switch */
+    if (!ctx->pinctrl)
+        reinit_pinctrl(ctx);
+
+    /*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+    if (ctx->support_explorer_aon_fl == 1 && ctx->idx == IMGSENSOR_SENSOR_IDX_SUB) {
+        dev_info(ctx->dev, "In %s:start to reinit supply and clk for front sensor.\n", __func__);
+        /*reinit the supply*/
+        reinit_supply(ctx);
+        /*reinit the clk*/
+        reinit_clk(ctx);
+    }
+
+    for (i = 0; i < ctx->subdrv->aon_pw_seq_cnt; i++) {
+        ent = &ctx->subdrv->aon_pw_seq[i];
+        op = &ctx->hw_ops[ent->id];
+        if (!op->set) {
+            dev_dbg(ctx->dev, "cannot set comp %d val %d\n",
+                ent->id, ent->val);
+            continue;
+        }
+        op->set(ctx, op->data, ent->val);
+        if (ent->delay)
+            mdelay(ent->delay);
+    }
+
+    sg_aon_power_status = true;
+    dev_info(ctx->dev, "[%s]-\n", __func__);
+    return 0;
+}
+
+/**
+ * @brief aon hardware camera power off; when the function be called, hw_mutex need use before and after functions
+ *        mutex_lock(&ctx->hw_mutex);
+ *        ````
+ *        adaptor_hw_aon_power_off();
+ *        ````
+ *        mutex_unlock(&ctx->hw_mutex);
+ * @param ctx
+ * @return int
+ */
+int adaptor_hw_aon_power_off(struct adaptor_ctx *ctx)
+{
+    int i;
+    const struct subdrv_pw_seq_entry *ent;
+    struct adaptor_hw_ops *op;
+
+    if ((true == sg_cam_power_status) || (false == sg_aon_power_status)) {
+	    dev_info(ctx->dev, "[%s] cam(%d)/aon(%d) already powered skip\n",
+		     __func__, sg_cam_power_status, sg_aon_power_status);
+	    return 0;
+    }
+
+    dev_info(ctx->dev, "[%s]+\n", __func__);
+
+    for (i = ctx->subdrv->aon_pw_seq_cnt - 1; i >= 0; i--) {
+        ent = &ctx->subdrv->aon_pw_seq[i];
+        op = &ctx->hw_ops[ent->id];
+        if (!op->unset)
+            continue;
+        if (ent->id == HW_ID_MCLK)
+            continue;
+        op->unset(ctx, op->data, ent->val);
+        //msleep(ent->delay);
+    }
+
+    /* the pins of mipi switch are shared. free it for another users */
+    if (ctx->state[STATE_MIPI_SWITCH_ON] ||
+        ctx->state[STATE_MIPI_SWITCH_OFF]) {
+        devm_pinctrl_put(ctx->pinctrl);
+        ctx->pinctrl = NULL;
+    }
+
+    /*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+    if (ctx->support_explorer_aon_fl == 1 && ctx->idx == IMGSENSOR_SENSOR_IDX_SUB) {
+        dev_info(ctx->dev, "In adaptor_hw_power_off:Start to release the supply and clk resource for front camera.\n");
+        /* clocks */
+        for (i = 0; i < CLK_MAXCNT; i++) {
+            if (ctx->clk[i] != NULL) {
+                devm_clk_put(ctx->dev, ctx->clk[i]);
+                ctx->clk[i] = NULL;
+                dev_dbg(ctx->dev, "In %s:Release clk:%s ok.\n", __func__, clk_names[i]);
+            }
+        }
+        /* supplies */
+        for (i = 0; i < REGULATOR_MAXCNT; i++) {
+            if (ctx->regulator[i] != NULL) {
+                devm_regulator_put(ctx->regulator[i]);
+                ctx->regulator[i] = NULL;
+                dev_dbg(ctx->dev, "In %s:Release regulator:%s ok.\n", __func__, reg_names[i]);
+            }
+        }
+        /*pinctrl*/
+        if (ctx->pinctrl != NULL)
+            devm_pinctrl_put(ctx->pinctrl);
+        ctx->pinctrl = NULL;
+    }
+
+    sg_aon_power_status = false;
+    dev_info(ctx->dev, "[%s]-\n", __func__);
+    return 0;
+}
+
+#endif
 int do_hw_power_on(struct adaptor_ctx *ctx)
 {
 	int i;
 	const struct subdrv_pw_seq_entry *ent;
 	struct adaptor_hw_ops *op;
-	struct adaptor_profile_tv tv;
-	struct adaptor_log_buf buf;
-	struct subdrv_ctx *subctx;
-	u64 time_boot_begin = 0;
 
-	adaptor_logd(ctx, "E!\n");
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	/*Added by nielinxin@CamDrv, update cam status, 20230721*/
+	mutex_lock(&ctx->hw_mutex);
+	if (sg_aon_power_status) {
+		dev_info(ctx->dev,
+			 "[%s] cam(%d)/aon(%d) already powered powerdown aon\n",
+			 __func__, sg_cam_power_status, sg_aon_power_status);
+		adaptor_hw_aon_power_off(ctx);
 	}
+#endif
 
-	if (ctx->sensor_ws) {
-		if (ctx->aov_pm_ops_flag == 0) {
-			ctx->aov_pm_ops_flag = 1;
-			__pm_stay_awake(ctx->sensor_ws);
-		}
-	} else
-		adaptor_logi(ctx, "__pm_stay_awake(fail)\n");
-
-	adaptor_log_buf_init(&buf, ADAPTOR_LOG_BUF_SZ);
-
+	if (ctx->sensor_ws)
+		__pm_stay_awake(ctx->sensor_ws);
+	else
+		dev_dbg(ctx->dev, "%s fail to __pm_stay_awake\n",
+			__func__);
 	/* may be released for mipi switch */
 	if (!ctx->pinctrl)
 		reinit_pinctrl(ctx);
-
-	subctx = &ctx->subctx;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+	if (ctx->support_explorer_aon_fl == 1 && ctx->idx == IMGSENSOR_SENSOR_IDX_SUB) {
+		dev_info(ctx->dev, "In %s:start to reinit supply and clk for front sensor.\n", __func__);
+		/*reinit the supply*/
+		reinit_supply(ctx);
+		/*reinit the clk*/
+		reinit_clk(ctx);
+	}
+#endif
 	op = &ctx->hw_ops[HW_ID_MIPI_SWITCH];
 	if (op->set)
 		op->set(ctx, op->data, 0);
 
-	if (subctx->power_on_profile_en)
-		time_boot_begin = ktime_get_boottime_ns();
-
 	for (i = 0; i < ctx->subdrv->pw_seq_cnt; i++) {
-		if (ctx->ctx_pw_seq)
-			ent = &ctx->ctx_pw_seq[i]; // use ctx pw seq
-		else
-			ent = &ctx->subdrv->pw_seq[i];
+		ent = &ctx->subdrv->pw_seq[i];
 		op = &ctx->hw_ops[ent->id];
 		if (!op->set) {
-			adaptor_logd(ctx,
-				"cannot set comp:%d,val:%d\n", ent->id, ent->val);
+			dev_dbg(ctx->dev, "cannot set comp %d val %d\n",
+				ent->id, ent->val);
 			continue;
 		}
-
-		ADAPTOR_PROFILE_BEGIN(&tv);
 		op->set(ctx, op->data, ent->val);
-		ADAPTOR_PROFILE_END(&tv);
-
-		{
-			static const char * const hw_id_names[] = {
-				HW_ID_NAMES
-			};
-
-			if (ent->id >= 0 && ent->id < ARRAY_SIZE(hw_id_names)) {
-				adaptor_log_buf_gather(ctx, __func__, &buf, "[%s:%lldus]",
-						hw_id_names[ent->id],
-						(ADAPTOR_PROFILE_G_DIFF_NS(&tv) / 1000));
-			} else {
-				adaptor_log_buf_gather(ctx, __func__, &buf, "[hwid%d:%lldus]",
-						ent->id,
-						(ADAPTOR_PROFILE_G_DIFF_NS(&tv) / 1000));
-			}
-		}
-
-		adaptor_logd(ctx, "set comp:%d,val:%d\n", ent->id, ent->val);
-
 		if (ent->delay)
 			mdelay(ent->delay);
-	}
-
-	if (subctx->power_on_profile_en) {
-		subctx->sensor_pw_on_profile.hw_power_on_period =
-			ktime_get_boottime_ns() - time_boot_begin;
 	}
 
 	if (ctx->subdrv->ops->power_on)
 		subdrv_call(ctx, power_on, NULL);
 
-	adaptor_logd(ctx, "X!\n");
-
-	adaptor_log_buf_flush(ctx, __func__, &buf);
-	adaptor_log_buf_deinit(&buf);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	sg_cam_power_status = true;
+	mutex_unlock(&ctx->hw_mutex);
+#endif
+	//dev_dbg(ctx->dev, "%s\n", __func__);
 
 	return 0;
 }
 
 int adaptor_hw_power_on(struct adaptor_ctx *ctx)
 {
-	int ret = 0;
 
-	adaptor_logd(ctx, "E!\n");
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
 #ifndef IMGSENSOR_USE_PM_FRAMEWORK
-	adaptor_logd(ctx, "power ref cnt:%d\n", ctx->power_refcnt);
+	dev_dbg(ctx->dev, "%s power ref cnt = %d\n", __func__, ctx->power_refcnt);
 	ctx->power_refcnt++;
 	if (ctx->power_refcnt > 1) {
-		adaptor_logd(ctx, "already powered,cnt:%d\n", ctx->power_refcnt);
+		dev_dbg(ctx->dev, "%s already powered, cnt = %d\n", __func__, ctx->power_refcnt);
 		return 0;
 	}
 #endif
-
-	ret = do_hw_power_on(ctx);
-
-	adaptor_logd(ctx, "X!\n");
-
-	return ret;
+	return do_hw_power_on(ctx);
 }
 
 int do_hw_power_off(struct adaptor_ctx *ctx)
@@ -457,26 +542,14 @@ int do_hw_power_off(struct adaptor_ctx *ctx)
 	const struct subdrv_pw_seq_entry *ent;
 	struct adaptor_hw_ops *op;
 
-	adaptor_logd(ctx, "E!\n");
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	/*Added by nielinxin@CamDrv, update cam status, 20230721*/
+	mutex_lock(&ctx->hw_mutex);
+	sg_cam_power_status = false;
+#endif
 
 	/* call subdrv close function before pwr off */
 	subdrv_call(ctx, close);
-
-	if (ctx->subctx.s_ctx.mode &&
-		ctx->subctx.s_ctx.mode[ctx->subctx.current_scenario_id].rosc_mode) {
-		for (i = 0; i < ctx->mclk_refcnt; i++) {
-			// enable mclk
-			if (clk_prepare_enable(ctx->clk[CLK1_MCLK1]))
-				dev_info(ctx->dev,
-				"clk_prepare_enable CLK1_MCLK1(fail)\n");
-		}
-		dev_info(ctx->dev, "[%s] rosc_mode recover. enable aov mclk.\n", __func__);
-		ctx->mclk_refcnt = 0;
-	}
 
 	if (ctx->subdrv->ops->power_off)
 		subdrv_call(ctx, power_off, NULL);
@@ -494,10 +567,7 @@ int do_hw_power_off(struct adaptor_ctx *ctx)
 	} else {
 #endif
 		for (i = ctx->subdrv->pw_seq_cnt - 1; i >= 0; i--) {
-			if (ctx->ctx_pw_seq)
-				ent = &ctx->ctx_pw_seq[i]; // use ctx pw seq
-			else
-				ent = &ctx->subdrv->pw_seq[i];
+			ent = &ctx->subdrv->pw_seq[i];
 			op = &ctx->hw_ops[ent->id];
 			if (!op->unset)
 				continue;
@@ -513,66 +583,76 @@ int do_hw_power_off(struct adaptor_ctx *ctx)
 
 	/* the pins of mipi switch are shared. free it for another users */
 	if (ctx->state[STATE_MIPI_SWITCH_ON] ||
-		ctx->state[STATE_MIPI_SWITCH_OFF] ||
-		ctx->state[STATE_DOVDD_ON] ||
-		ctx->state[STATE_DOVDD_OFF]) {
+		ctx->state[STATE_MIPI_SWITCH_OFF]) {
 		devm_pinctrl_put(ctx->pinctrl);
 		ctx->pinctrl = NULL;
 	}
-
-	if (ctx->sensor_ws) {
-		if (ctx->aov_pm_ops_flag == 1) {
-			ctx->aov_pm_ops_flag = 0;
-			__pm_relax(ctx->sensor_ws);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+	if (ctx->support_explorer_aon_fl == 1 && ctx->idx == IMGSENSOR_SENSOR_IDX_SUB) {
+		dev_info(ctx->dev, "In adaptor_hw_power_off:Start to release the supply and clk resource for front camera.\n");
+		/* clocks */
+		for (i = 0; i < CLK_MAXCNT; i++) {
+			if (ctx->clk[i] != NULL) {
+				devm_clk_put(ctx->dev, ctx->clk[i]);
+				ctx->clk[i] = NULL;
+				dev_dbg(ctx->dev, "In %s:Release clk:%s ok.\n", __func__, clk_names[i]);
+			}
 		}
-	} else
-		adaptor_logi(ctx, "__pm_relax(fail)\n");
+		/* supplies */
+		for (i = 0; i < REGULATOR_MAXCNT; i++) {
+			if (ctx->regulator[i] != NULL) {
+				devm_regulator_put(ctx->regulator[i]);
+				ctx->regulator[i] = NULL;
+				dev_dbg(ctx->dev, "In %s:Release regulator:%s ok.\n", __func__, reg_names[i]);
+			}
+		}
+		/*pinctrl*/
+		devm_pinctrl_put(ctx->pinctrl);
+		ctx->pinctrl = NULL;
+	}
+#endif
 
-	adaptor_logd(ctx, "X!\n");
+	if (ctx->sensor_ws)
+		__pm_relax(ctx->sensor_ws);
+	else
+		dev_dbg(ctx->dev, "%s fail to __pm_relax\n",
+			__func__);
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	mutex_unlock(&ctx->hw_mutex);
+#endif
+	//dev_dbg(ctx->dev, "%s\n", __func__);
 	return 0;
+
 }
 int adaptor_hw_power_off(struct adaptor_ctx *ctx)
 {
-	int ret = 0;
 
-	adaptor_logd(ctx, "E!\n");
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
 #ifndef IMGSENSOR_USE_PM_FRAMEWORK
+
 	if (!ctx->power_refcnt) {
-		adaptor_logd(ctx,
-			"power ref cnt:%d,skip due to not power on yet\n",
-			ctx->power_refcnt);
+		dev_dbg(ctx->dev, "%s power ref cnt = %d, skip due to not power on yet\n",
+			__func__, ctx->power_refcnt);
 		return 0;
 	}
-	adaptor_logd(ctx, "power ref cnt:%d\n", ctx->power_refcnt);
+	dev_dbg(ctx->dev, "%s power ref cnt = %d\n", __func__, ctx->power_refcnt);
 	ctx->power_refcnt--;
 	if (ctx->power_refcnt > 0) {
-		adaptor_logd(ctx, "skip due to cnt:%d\n", ctx->power_refcnt);
+		dev_dbg(ctx->dev, "%s skip due to cnt = %d\n", __func__, ctx->power_refcnt);
 		return 0;
 	}
 	ctx->power_refcnt = 0;
 	ctx->is_sensor_inited = 0;
 	ctx->is_sensor_scenario_inited = 0;
-	ctx->is_streaming = 0;
 #endif
-
-	ret = do_hw_power_off(ctx);
-
-	adaptor_logd(ctx, "X!\n");
-
-	return ret;
+	return do_hw_power_off(ctx);
 }
 
 int adaptor_hw_init(struct adaptor_ctx *ctx)
 {
 	int i;
 	struct device *dev = ctx->dev;
-
-	adaptor_logd(ctx, "E!\n");
 
 	#ifdef OPLUS_FEATURE_CAMERA_COMMON
 	ctx->subctx.is_esd_enable = false;
@@ -583,7 +663,7 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 		ctx->clk[i] = devm_clk_get(dev, clk_names[i]);
 		if (IS_ERR(ctx->clk[i])) {
 			ctx->clk[i] = NULL;
-			dev_dbg(dev, "[%s] no clk %s\n", __func__, clk_names[i]);
+			dev_dbg(dev, "no clk %s\n", clk_names[i]);
 		}
 	}
 
@@ -593,14 +673,14 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 				dev, reg_names[i]);
 		if (IS_ERR(ctx->regulator[i])) {
 			ctx->regulator[i] = NULL;
-			dev_dbg(dev, "[%s] no reg %s\n", __func__, reg_names[i]);
+			dev_dbg(dev, "no reg %s\n", reg_names[i]);
 		}
 	}
 
 	/* pinctrl */
 	ctx->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR(ctx->pinctrl)) {
-		dev_dbg(dev, "[%s] fail to get pinctrl\n", __func__);
+		dev_err(dev, "fail to get pinctrl\n");
 		return PTR_ERR(ctx->pinctrl);
 	}
 
@@ -610,15 +690,13 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 				ctx->pinctrl, state_names[i]);
 		if (IS_ERR(ctx->state[i])) {
 			ctx->state[i] = NULL;
-			dev_dbg(dev, "[%s] no state %s\n", __func__, state_names[i]);
+			dev_dbg(dev, "no state %s\n", state_names[i]);
 		}
 	}
 
 	/* install operations */
 
 	INST_OPS(ctx, clk, CLK_MCLK, HW_ID_MCLK, set_mclk, unset_mclk);
-
-	INST_OPS(ctx, clk, CLK1_MCLK1, HW_ID_MCLK1, set_mclk, unset_mclk);
 
 	INST_OPS(ctx, regulator, REGULATOR_AVDD, HW_ID_AVDD,
 			set_reg, unset_reg);
@@ -632,34 +710,7 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 	INST_OPS(ctx, regulator, REGULATOR_AFVDD, HW_ID_AFVDD,
 			set_reg, unset_reg);
 
-	INST_OPS(ctx, regulator, REGULATOR_AFVDD1, HW_ID_AFVDD1,
-			set_reg, unset_reg);
-
 	INST_OPS(ctx, regulator, REGULATOR_AVDD1, HW_ID_AVDD1,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_AVDD2, HW_ID_AVDD2,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_AVDD3, HW_ID_AVDD3,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_AVDD4, HW_ID_AVDD4,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_DVDD1, HW_ID_DVDD1,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_DVDD2, HW_ID_DVDD2,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_OISVDD, HW_ID_OISVDD,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_OISEN, HW_ID_OISEN,
-			set_reg, unset_reg);
-
-	INST_OPS(ctx, regulator, REGULATOR_RST, HW_ID_RST,
 			set_reg, unset_reg);
 
 	if (ctx->state[STATE_MIPI_SWITCH_ON])
@@ -669,9 +720,6 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 		ctx->hw_ops[HW_ID_MIPI_SWITCH].unset = unset_state_mipi_switch;
 
 	INST_OPS(ctx, state, STATE_MCLK_OFF, HW_ID_MCLK_DRIVING_CURRENT,
-			set_state_div2, unset_state);
-
-	INST_OPS(ctx, state, STATE_MCLK1_OFF, HW_ID_MCLK1_DRIVING_CURRENT,
 			set_state_div2, unset_state);
 
 	INST_OPS(ctx, state, STATE_RST_LOW, HW_ID_RST,
@@ -692,47 +740,8 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 	INST_OPS(ctx, state, STATE_AFVDD_OFF, HW_ID_AFVDD,
 			set_state_boolean, unset_state);
 
-	INST_OPS(ctx, state, STATE_AFVDD1_OFF, HW_ID_AFVDD1,
-			set_state_boolean, unset_state);
-
 	INST_OPS(ctx, state, STATE_AVDD1_OFF, HW_ID_AVDD1,
 			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_AVDD2_OFF, HW_ID_AVDD2,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_AVDD3_OFF, HW_ID_AVDD3,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_AVDD4_OFF, HW_ID_AVDD4,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_DVDD1_OFF, HW_ID_DVDD1,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_OISVDD_OFF, HW_ID_OISVDD,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_OISEN_OFF, HW_ID_OISEN,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_DVDD2_OFF, HW_ID_DVDD2,
-			set_state_boolean, unset_state);
-
-	INST_OPS(ctx, state, STATE_RST1_LOW, HW_ID_RST1,
-			set_state, unset_state);
-
-	INST_OPS(ctx, state, STATE_PONV_LOW, HW_ID_PONV,
-			set_state, unset_state);
-
-	INST_OPS(ctx, state, STATE_SCL_AP, HW_ID_SCL,
-			set_state, unset_state);
-
-	INST_OPS(ctx, state, STATE_SDA_AP, HW_ID_SDA,
-			set_state, unset_state);
-
-	INST_OPS(ctx, state, STATE_EINT, HW_ID_EINT,
-		 set_state, unset_state);
 
 	/* the pins of mipi switch are shared. free it for another users */
 	if (ctx->state[STATE_MIPI_SWITCH_ON] ||
@@ -740,23 +749,42 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 		devm_pinctrl_put(ctx->pinctrl);
 		ctx->pinctrl = NULL;
 	}
-
-	adaptor_logd(ctx, "X!\n");
-
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+/*Added by rentianzhi@CamDrv, release the hw resource for Explorer AON driver, 20220124*/
+	if (ctx->support_explorer_aon_fl == 1 && ctx->idx == IMGSENSOR_SENSOR_IDX_SUB) {
+		dev_info(ctx->dev, "In adaptor_hw_power_off:Start to release the supply and clk resource for front camera.\n");
+		/* clocks */
+		for (i = 0; i < CLK_MAXCNT; i++) {
+			if (ctx->clk[i] != NULL) {
+				devm_clk_put(ctx->dev, ctx->clk[i]);
+				ctx->clk[i] = NULL;
+				dev_dbg(ctx->dev, "In %s:Release clk:%s ok.\n", __func__, clk_names[i]);
+			}
+		}
+		/* supplies */
+		for (i = 0; i < REGULATOR_MAXCNT; i++) {
+			if (ctx->regulator[i] != NULL) {
+				devm_regulator_put(ctx->regulator[i]);
+				ctx->regulator[i] = NULL;
+				dev_dbg(ctx->dev, "In %s:Release regulator:%s ok.\n", __func__, reg_names[i]);
+			}
+		}
+		/*pinctrl*/
+		devm_pinctrl_put(ctx->pinctrl);
+		ctx->pinctrl = NULL;
+	}
+	sg_cam_power_status = false;
+#endif
 	return 0;
 }
 
 int adaptor_hw_sensor_reset(struct adaptor_ctx *ctx)
 {
-	adaptor_logd(ctx,
-		"E! %d|%d|%d\n",
+	dev_info(ctx->dev, "%s %d|%d|%d\n",
+		__func__,
 		ctx->is_streaming,
 		ctx->is_sensor_inited,
 		ctx->power_refcnt);
-	if (!ctx || !(ctx->subdrv)) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
 
 	if (ctx->is_streaming == 1 &&
 		ctx->is_sensor_inited == 1 &&
@@ -771,8 +799,8 @@ int adaptor_hw_sensor_reset(struct adaptor_ctx *ctx)
 
 		return 0;
 	}
-	adaptor_logd(ctx,
-		"X! skip to reset due to either integration or else\n");
+	dev_info(ctx->dev, "%s skip to reset due to either integration or else\n",
+		__func__);
 
 	return -1;
 }

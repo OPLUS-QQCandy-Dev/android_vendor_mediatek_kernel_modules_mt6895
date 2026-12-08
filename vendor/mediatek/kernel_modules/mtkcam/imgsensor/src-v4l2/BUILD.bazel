@@ -21,17 +21,18 @@ filegroup(
 ## ddk ko
 
 # driver list to included
-config_cust_kernel_imgsensor = "s5khp9sp_mipi_raw s5k4h7sub_mipi_raw s5k4h7_mipi_raw imx06a_mipi_raw imx06c_mipi_raw imx858_mipi_raw imx858dual_mipi_raw imx758_mipi_raw imx758lite_mipi_raw imx598_mipi_raw imx598lite_mipi_raw imx866rgb_mipi_raw s5kjd1_mipi_raw imx686_mipi_raw imx519_mipi_raw s5k2t7sp_mipi_raw s5k2p7_mipi_raw ov8856_mipi_raw imx386_mipi_raw imx398_mipi_raw s5k2l7_mipi_raw imx586_mipi_raw imx576_mipi_raw imx481_mipi_raw s5khp3sp_mipi_raw s5k3m5sx_mipi_raw ov48b_mipi_raw ov50d_mipi_raw ov50ddual_mipi_raw ov64b_mipi_raw imx766_mipi_raw s5k3p9sp_mipi_raw imx766dual_mipi_raw imx766o_mipi_raw imx709o_mipi_raw imx766dualo_mipi_raw s5k3m5sxo_mipi_raw imx499_mipi_raw imx709_mipi_raw imx866_mipi_raw imx800_mipi_raw s5kgd2_mipi_raw imx6632x_mipi_raw hi847_mipi_raw fake_mipi_raw omegac2main_mipi_raw_23081 omegac2front_mipi_raw_23081 omegac2wide_mipi_raw_23081 omegac2tele_mipi_raw_23081 imx882_mipi_raw_23021 imx709_mipi_raw_23021 imx355_mipi_raw_23021 imx709tele_mipi_raw_23021 imx890_mipi_raw_23251"
+config_cust_kernel_imgsensor = "s5khp9sp_mipi_raw s5k4h7sub_mipi_raw s5k4h7_mipi_raw imx06a_mipi_raw imx06c_mipi_raw imx858_mipi_raw imx858dual_mipi_raw imx758_mipi_raw imx758lite_mipi_raw imx598_mipi_raw imx598lite_mipi_raw imx866rgb_mipi_raw s5kjd1_mipi_raw imx686_mipi_raw imx519_mipi_raw s5k2t7sp_mipi_raw s5k2p7_mipi_raw ov8856_mipi_raw imx386_mipi_raw imx398_mipi_raw s5k2l7_mipi_raw imx586_mipi_raw imx576_mipi_raw imx481_mipi_raw s5khp3sp_mipi_raw s5k3m5sx_mipi_raw ov48b_mipi_raw ov50d_mipi_raw ov50ddual_mipi_raw ov64b_mipi_raw imx766_mipi_raw s5k3p9sp_mipi_raw imx766dual_mipi_raw imx766o_mipi_raw imx709o_mipi_raw imx766dualo_mipi_raw s5k3m5sxo_mipi_raw imx499_mipi_raw imx709_mipi_raw imx866_mipi_raw imx800_mipi_raw s5kgd2_mipi_raw imx6632x_mipi_raw hi847_mipi_raw fake_mipi_raw omegac2main_mipi_raw_23081 omegac2front_mipi_raw_23081 omegac2wide_mipi_raw_23081 omegac2tele_mipi_raw_23081 imx882_mipi_raw_23021 imx709_mipi_raw_23021 imx355_mipi_raw_23021 imx709tele_mipi_raw_23021 imx890_mipi_raw_23251 ov64b_mipi_raw_22801 s5k3p9sp_mipi_raw_21143 imx355_mipi_raw_21143 gc02m1_mipi_raw_21143"
 
 config_subdrvs = config_cust_kernel_imgsensor.split(" ")
 
 # common
 common_subdrvs = glob([
     "common/**/Makefile",
+    "common/**/subdrv.mk",
 ])
-common_subdrvs_split = [
+common_subdrvs_split = depset([
     subdrv.split("/")[-2] for subdrv in common_subdrvs
-]
+]).to_list()
 intersect_comm_drvs = [item for item in common_subdrvs_split if item in config_subdrvs]  # get intersection
 
 # ifdef OPLUS_FEATURE_CAMERA_COMMON
@@ -124,6 +125,7 @@ define_mgk_ddk_ko(
     copts = [
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat",
         "-I$(srctree)/drivers/thermal",
+        "-Wno-format",
     ],
     includes = [
         ".",

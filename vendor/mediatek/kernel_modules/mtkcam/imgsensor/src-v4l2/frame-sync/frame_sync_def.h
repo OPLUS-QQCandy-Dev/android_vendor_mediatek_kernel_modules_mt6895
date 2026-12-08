@@ -9,14 +9,10 @@
 #ifdef FS_UT
 #include <string.h>
 #include <stdlib.h>         /* Needed by memory allocate */
-
-#include "fs-ut-test/ut_fs_tsrec.h"
 #else
 /* INSTEAD of using stdio.h, you have to use the following include */
 #include <linux/slab.h>     /* Needed by memory allocate */
 #include <linux/string.h>
-
-#include "imgsensor-user.h"
 #endif // FS_UT
 
 
@@ -30,27 +26,22 @@
 
 #define FS_TOLERANCE 1000
 
-// #define FS_FL_AUTO_RESTORE_DISABLE
-#define FS_FL_AUTO_RESTORE_TH 1000
-
 #define ALGO_AUTO_LISTEN_VSYNC 0
 
+#if !defined(FS_UT)
+#define TWO_STAGE_FS 1
+#if defined(TWO_STAGE_FS)
+#define QUERY_CCU_TS_AT_SOF 1
+#endif // TWO_STAGE_FS
+#endif // FS_UT
 
-/******************************************************************************/
-// timestamp source HW / timestamp data type
-/******************************************************************************/
+
 /*
- * (choose ONE) timestamp by using bellow method.
- * e.g. CCU / N3D / TSREC (default) / etc.
+ * get timestamp by using bellow method
+ * e.g. CCU / N3D / TSREC / etc.
  */
-enum fs_timestamp_src_type {
-	FS_TS_SRC_UNKNOWN = 0,
-	FS_TS_SRC_CCU,
-	FS_TS_SRC_TSREC,
-};
-
-#define SUPPORT_USING_CCU
-#ifdef SUPPORT_USING_CCU
+#define USING_CCU
+#ifdef USING_CCU
 /*
  * delay power ON/OFF and operate CCU to fs_set_sync()
  *
@@ -59,29 +50,9 @@ enum fs_timestamp_src_type {
  *      after seninf being config compeleted.
  */
 #define DELAY_CCU_OP
-#endif
+#endif // USING_CCU
 
-#define USING_TSREC
-#ifdef USING_TSREC
-/*
- * ISP7s  : 32-bits;
- * ISP7s+ : if use global timer => 64-bits timestamp
- *          if use local timer => 32-bits timestamp
- */
-// #define TS_TICK_64_BITS // for using global timer => 64-bits timestamp
-#endif
-#define TSREC_1ST_EXP_ID 0
-
-
-/*
- * timestamp data type define macro
- */
-#if defined(TS_TICK_64_BITS)
-#define fs_timestamp_t unsigned long long
-#else
-#define fs_timestamp_t unsigned int
-#endif
-/******************************************************************************/
+// #define USING_N3D
 
 
 #define SUPPORT_FS_NEW_METHOD
@@ -99,6 +70,7 @@ enum fs_timestamp_src_type {
 
 #endif // SUPPORT_FS_NEW_METHOD
 
+#if defined(SUPPORT_FS_NEW_METHOD)
 #ifdef FS_UT
 #include <stdatomic.h>
 #define FS_Atomic_T atomic_int
@@ -108,7 +80,6 @@ enum fs_timestamp_src_type {
 #define FS_ATOMIC_FETCH_OR(n, p)  (atomic_fetch_or((p), (n)))
 #define FS_ATOMIC_FETCH_AND(n, p) (atomic_fetch_and((p), (n)))
 #define FS_ATOMIC_XCHG(n, p)      (atomic_exchange((p), (n)))
-#define FS_ATOMIC_CMPXCHG(n, m, p) (atomic_compare_exchange_weak((p), &(n), (m)))
 #else
 #include <linux/atomic.h>
 #define FS_Atomic_T atomic_t
@@ -118,8 +89,8 @@ enum fs_timestamp_src_type {
 #define FS_ATOMIC_FETCH_OR(n, p)  (atomic_fetch_or((n), (p)))
 #define FS_ATOMIC_FETCH_AND(n, p) (atomic_fetch_and((n), (p)))
 #define FS_ATOMIC_XCHG(n, p)      (atomic_xchg((p), (n)))
-#define FS_ATOMIC_CMPXCHG(n, m, p) (atomic_cmpxchg((p), (n), (m)) == (n))
 #endif // FS_UT
+#endif // SUPPORT_FS_NEW_METHOD
 
 
 /*
@@ -129,59 +100,29 @@ enum fs_timestamp_src_type {
 #define likely(x)          (__builtin_expect((x), 1))
 #define unlikely(x)        (__builtin_expect((x), 0))
 #define FS_POPCOUNT(n)     (__builtin_popcount(n))
-#define fs_spin_init(p)
-#define fs_spin_lock(p)
-#define fs_spin_unlock(p)
-#define fs_mutex_lock(p)
-#define fs_mutex_unlock(p)
+#define FS_MUTEX_LOCK(p)   (pthread_mutex_lock(p))
+#define FS_MUTEX_UNLOCK(p) (pthread_mutex_unlock(p))
 #define FS_CALLOC(LEN, T)  (calloc((LEN), (T)))
-#define FS_DEV_ZALLOC(dev, T)    (calloc((1), (T)))
-#define FS_DEV_CALLOC(dev, n, T) (calloc((n), (T)))
 #define FS_FREE(buf)       (free(buf))
-
-#define __same_type(a, b)  (__builtin_types_compatible_p(typeof(a), typeof(b)))
-#define __must_be_array(a) (BUILD_BUG_ON_ZERO(__same_type((a), &(a)[0])))
-#define ARRAY_SIZE(arr)    (sizeof(arr) / sizeof((arr)[0]) + __must_be_array(arr))
-
-#define do_div(n, base)    ({\
-	unsigned int __base = (base);\
-	unsigned int __rem;\
-	__rem = ((unsigned long long)(n)) % __base;\
-	(n) = ((unsigned long long)(n)) / __base;\
-	__rem;\
-})
-
 #else
-
 #define FS_POPCOUNT(n)     (hweight32(n))
-#define fs_spin_init(p)    (spin_lock_init(p))
-#define fs_spin_lock(p)    (spin_lock(p))
-#define fs_spin_unlock(p)  (spin_unlock(p))
-#define fs_mutex_lock(p)   (mutex_lock(p))
-#define fs_mutex_unlock(p) (mutex_unlock(p))
-#define FS_CALLOC(LEN, T)  (kcalloc((LEN), (T), (GFP_ATOMIC)))
-#define FS_DEV_ZALLOC(dev, T)    (devm_kzalloc((dev), (T), GFP_ATOMIC))
-#define FS_DEV_CALLOC(dev, n, T) (devm_kcalloc((dev), (n), (T), GFP_ATOMIC))
+#define FS_MUTEX_LOCK(p)   (mutex_lock(p))
+#define FS_MUTEX_UNLOCK(p) (mutex_unlock(p))
+#define FS_CALLOC(LEN, T)  (kcalloc((LEN), (T), (GFP_KERNEL)))
 #define FS_FREE(buf)       (kfree(buf))
 #endif // FS_UT
-
 
 #define FS_CHECK_BIT(n, p)    (check_bit_atomic((n), (p)))
 #define FS_WRITE_BIT(n, i, p) (write_bit_atomic((n), (i), (p)))
 #define FS_READ_BITS(p)       (FS_ATOMIC_READ((p)))
 
 
-#define FS_RING_BACK(x, base, n)    (((x) + ((base)-((n)%(base)))) & ((base)-1))
-#define FS_RING_FORWARD(x, base, n) (((x) + ((n)%(base))) & ((base)-1))
-
-
-/*  Implement ceiling, floor functions.  */
-#define FS_CEIL(n, d)   (((n) < 0) ? (-((-(n))/(d))) : (n)/(d) + ((n)%(d) != 0))
-#define FS_FLOOR(n, d)  (((n) < 0) ? (-((-(n))/(d))) - ((n)%(d) != 0) : (n)/(d))
-
-
 /* using v4l2_ctrl_request_setup */
 #define USING_V4L2_CTRL_REQUEST_SETUP
+
+
+/* for (FrameSync + Sensor Driver + CCU) Single Cam IT using */
+// #define FS_SENSOR_CCU_IT
 
 
 /*
@@ -201,5 +142,15 @@ enum fs_timestamp_src_type {
 #include <linux/device.h>  /* for device structure */
 #endif // FS_UT
 /******************************************************************************/
+
+
+/******************************************************************************/
+// frame_record_st (record shutter and framelength settings)
+/******************************************************************************/
+#define RECORDER_DEPTH 4
+struct frame_record_st {
+	unsigned int *framelength_lc;
+	unsigned int *shutter_lc;
+};
 
 #endif

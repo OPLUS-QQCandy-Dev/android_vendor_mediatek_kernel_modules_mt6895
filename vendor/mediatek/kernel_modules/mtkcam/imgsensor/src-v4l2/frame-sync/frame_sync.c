@@ -5,17 +5,14 @@
 
 #if !defined(FS_UT)
 #include <linux/init.h>
-#include <linux/delay.h>        /* for get ktime */
 #include <linux/module.h>
 #include <linux/kernel.h>
 #endif // FS_UT
 
-#include "frame_sync_trace.h"
 #include "frame_sync.h"
 #include "frame_sync_camsys.h"
 #include "frame_sync_algo.h"
 #include "frame_monitor.h"
-#include "sensor_recorder.h"
 
 #include "hw_sensor_sync_algo.h"
 
@@ -31,7 +28,6 @@
 
 #define REDUCE_FS_DRV_LOG
 #define PFX "FrameSync"
-#define FS_LOG_DBG_DEF_CAT LOG_FS
 /******************************************************************************/
 
 
@@ -39,15 +35,8 @@
 
 
 /******************************************************************************/
-// Frame Sync Mgr structure / enum
+// Frame Sync Mgr Structure (private structure)
 /******************************************************************************/
-enum FS_STATUS {
-	FS_NONE = 0,
-	FS_INITIALIZED = 1,
-	FS_WAIT_FOR_SYNCFRAME_START = 2,
-	FS_START_TO_GET_PERFRAME_CTRL = 3,
-	FS_STATUS_UNKNOWN
-};
 
 //------------------------ fs preset perframe st -----------------------------//
 struct fs_preset_perframe_st {
@@ -67,7 +56,28 @@ struct fs_seamless_ctrl_st {
 //----------------------------------------------------------------------------//
 
 
+//---------------------------- frame recorder --------------------------------//
+struct FrameRecord {
+	unsigned int shutter_lc;
+	unsigned int framelength_lc;
+};
+
+struct FrameRecorder {
+	/* init: 0 => recorder need input default framelength. */
+	unsigned int init;
+	unsigned int depthIdx;
+	struct FrameRecord frame_recs[RECORDER_DEPTH];
+};
+//----------------------------------------------------------------------------//
+
+
 //------------------------ fs mgr register sensor-----------------------------//
+struct SensorInfo {
+	unsigned int sensor_id;         // imx586 -> 0x0586; s5k3m5sx -> 0x30D5
+	unsigned int sensor_idx;        // main1 -> 0; sub1 -> 1;
+					// main2 -> 2; sub2 -> 3; main3 -> 4;
+};
+
 struct SensorTable {
 	FS_Atomic_T reg_cnt;
 	struct SensorInfo sensors[SENSOR_MAX_NUM];
@@ -76,10 +86,10 @@ struct SensorTable {
 
 
 //------------------------ call back function data ---------------------------//
-struct callback_info_st {
+struct callback_st {
 	void *p_ctx;
 	unsigned int cmd_id;
-	callback_func_set_fl_info func_ptr;
+	callback_set_framelength func_ptr;
 };
 //----------------------------------------------------------------------------//
 
@@ -97,12 +107,8 @@ struct FrameSyncMgr {
 	FS_Atomic_T enSync_bits;
 	FS_Atomic_T validSync_bits;
 	FS_Atomic_T pf_ctrl_bits;
-	FS_Atomic_T fl_restore_ctrl_bits;
 	FS_Atomic_T setup_complete_bits;
 	FS_Atomic_T seamless_bits;  // notify which sensor is doing seamless switch
-
-	/* sync to readout center; otherwise vsync */
-	FS_Atomic_T rout_center_en_bits;
 
 	unsigned int last_pf_ctrl_bits;
 	unsigned int last_setup_complete_bits;
@@ -118,12 +124,12 @@ struct FrameSyncMgr {
 	unsigned int act_cnt[FS_HW_SYNC_GROUP_ID_MAX];
 
 	/* For keeping things before register/streaming on */
-	FS_Atomic_T set_sync_idx_table[SENSOR_MAX_NUM];
+	FS_Atomic_T set_sync_sidx_table[SENSOR_MAX_NUM];
 
 
-#ifdef SUPPORT_USING_CCU
+#ifdef USING_CCU
 	FS_Atomic_T power_on_ccu_bits;
-#endif
+#endif // USING_CCU
 
 
 	/* for different fps sync sensor sync together */
@@ -138,9 +144,6 @@ struct FrameSyncMgr {
 	/* keep for supporting trigger by ext vsync */
 	struct fs_perframe_st pf_ctrl[SENSOR_MAX_NUM];
 
-	/* for FL auto restore */
-	struct fs_fl_restore_info_st *fl_restore_info[SENSOR_MAX_NUM];
-
 
 	/* for set ae ctrl before streaming on */
 	struct fs_preset_perframe_st preset_ctrl[SENSOR_MAX_NUM];
@@ -149,8 +152,12 @@ struct FrameSyncMgr {
 	struct fs_seamless_ctrl_st seamless_ctrl[SENSOR_MAX_NUM];
 
 
+	/* Frame Settings Recorder */
+	struct FrameRecorder frm_recorder[SENSOR_MAX_NUM];
+
+
 	/* call back */
-	struct callback_info_st cb_info[SENSOR_MAX_NUM];
+	struct callback_st cb_data[SENSOR_MAX_NUM];
 
 
 #ifdef SUPPORT_FS_NEW_METHOD
@@ -163,24 +170,25 @@ struct FrameSyncMgr {
 	FS_Atomic_T master_idx;                 // SA master idx
 	FS_Atomic_T async_mode_bits;            // SA async mode bits
 	FS_Atomic_T async_master_idx;           // SA async mode m_idx
-
-	/* optional flags */
-	FS_Atomic_T auto_clr_async_mode_bits;   // SA async mode auto clr bits
-#endif
+#endif // SUPPORT_FS_NEW_METHOD
 
 
 	unsigned int sof_cnt_arr[SENSOR_MAX_NUM];   // debug, from p1 sof cnt
-	/* for checking receive ctrl timing */
-	unsigned int notify_vsync_sof_cnt_arr[SENSOR_MAX_NUM];
-
-
-#ifndef FS_UT
-	/* Lock */
-	spinlock_t fl_restore_info_update_spinlock[SENSOR_MAX_NUM];
-#endif
 };
 static struct FrameSyncMgr fs_mgr;
 //----------------------------------------------------------------------------//
+
+
+#ifdef FS_SENSOR_CCU_IT
+/* (IT using) Set FL regularly to observe the sensor's response */
+#define FL_TABLE_SIZE 8
+static unsigned int fl_table[FL_TABLE_SIZE] = {
+	40000, 45000, 50000, 55000, 60000, 65000, 70000, 75000};
+
+static unsigned int fl_table_idxs[SENSOR_MAX_NUM] = {0, 1, 2, 3, 4};
+#endif // FS_SENSOR_CCU_IT
+
+
 /******************************************************************************/
 
 
@@ -222,16 +230,73 @@ static enum FS_STATUS get_fs_status(void)
 }
 
 
+/*
+ * return: (0/1) for (non-valid/valid)
+ */
+static inline unsigned int check_idx_valid(const unsigned int sensor_idx)
+{
+	return (likely(sensor_idx < SENSOR_MAX_NUM)) ? 1 : 0;
+}
+
+
 #if defined(SUPPORT_FS_NEW_METHOD)
+/*
+ * return: (0/1) or 0xFFFFFFFF
+ *     0xFFFFFFFF: when check_idx_valid() return error
+ */
+static unsigned int check_bit_atomic(const unsigned int idx,
+	const FS_Atomic_T *p_fs_atomic_val)
+{
+	unsigned int ret = check_idx_valid(idx);
+	unsigned int result = 0;
+
+	if (unlikely(ret == 0))
+		return 0xFFFFFFFF;
+
+	result = FS_ATOMIC_READ(p_fs_atomic_val);
+	result = ((result >> idx) & 1UL);
+
+	return result;
+}
+
+
+/*
+ * return: 1 or 0xFFFFFFFF
+ *     0xFFFFFFFF: when check_idx_valid() return error
+ */
+static unsigned int write_bit_atomic(const unsigned int idx,
+	const unsigned int en, FS_Atomic_T *p_fs_atomic_val)
+{
+	unsigned int ret = check_idx_valid(idx);
+
+	if (unlikely(ret == 0))
+		return 0xFFFFFFFF;
+
+	/* en > 0 => set ; en == 0 => clear */
+	if (en > 0)
+		FS_ATOMIC_FETCH_OR((1UL << idx), p_fs_atomic_val);
+	else
+		FS_ATOMIC_FETCH_AND((~(1UL << idx)), p_fs_atomic_val);
+
+	return ret;
+}
+
+
+static inline void clear_all_bit_atomic(FS_Atomic_T *p_fs_atomic_val)
+{
+	FS_ATOMIC_SET(0, p_fs_atomic_val);
+}
+
+
 static inline unsigned int fs_user_sa_config(void)
 {
 #ifdef FORCE_USING_SA_MODE
 	return 1;
 #else
 	return fs_mgr.user_set_sa;
-#endif
+#endif // FORCE_USING_SA_MODE
 }
-#endif
+#endif // SUPPORT_FS_NEW_METHOD
 /******************************************************************************/
 
 
@@ -244,94 +309,114 @@ static inline unsigned int fs_user_sa_config(void)
 static void fs_dump_status(const int idx, const int flag, const char *caller,
 	const char *msg)
 {
-	const unsigned int log_str_len = 1024;
+	const enum FS_STATUS status = get_fs_status();
+	const unsigned int cnt =
+		FS_POPCOUNT(FS_ATOMIC_READ(&fs_mgr.validSync_bits));
 	char *log_buf = NULL;
-	int len = 0, ret;
+	int ret = 0;
 
-	ret = alloc_log_buf(log_str_len, &log_buf);
-	if (unlikely(ret != 0)) {
+	log_buf = FS_CALLOC(LOG_BUF_STR_LEN, sizeof(char));
+	if (unlikely(log_buf == NULL)) {
 		LOG_MUST(
 			"[%s]: ERROR: [%u] flag:%u, log_buf allocate memory failed\n",
 			caller, idx, flag);
 		return;
 	}
 
-	FS_SNPRF(log_str_len, log_buf, len,
-		"[%s:%d/%d %s]: stat:%u, stream:%#x/enSync:%#x(%#x/%#x/%#x/%#x/%#x/%#x)/valid:%#x/routCenter:%#x",
+	log_buf[0] = '\0';
+	ret = snprintf(log_buf + strlen(log_buf),
+		LOG_BUF_STR_LEN - strlen(log_buf),
+		"[%s:%d/%d %s]: stat:%u, ready:%u, stream:%d, enSync:%d(%d/%d/%d/%d/%d/%d), valid:%d, hw_sync:%d(%d)(%d/%d/%d/%d/%d/%d), trigger:%u, pf_ctrl:%d(%u), complete:%d(%u)(hw:%d/%d/%d/%d/%d/%d), act(%u/%u/%u/%u/%u/%u), hdr_ft_mode(%u/%u/%u/%u/%u/%u), seamless:%#x, SA(%d/%d/%d, %d, async(%d, m_sidx:%d(%d)))",
 		caller, idx, flag, msg,
-		get_fs_status(),
+		status,
+		cnt,
 		FS_ATOMIC_READ(&fs_mgr.streaming_bits),
 		FS_ATOMIC_READ(&fs_mgr.enSync_bits),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[0]),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[1]),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[2]),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[3]),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[4]),
-		FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[5]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[0]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[1]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[2]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[3]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[4]),
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[5]),
 		FS_ATOMIC_READ(&fs_mgr.validSync_bits),
-		FS_ATOMIC_READ(&fs_mgr.rout_center_en_bits));
-
-	/* has sensor in HW sync mode ==> add more info */
-	if (FS_POPCOUNT(FS_ATOMIC_READ(&fs_mgr.hw_sync_bits))) {
-		FS_SNPRF(log_str_len, log_buf, len,
-			", hw_sync:%#x(%#x)(%#x/%#x/%#x/%#x/%#x/%#x), trigger:%#x, pf_ctrl:%#x(%#x), complete:%#x(%#x)(hw:%#x/%#x/%#x/%#x/%#x/%#x), act(%u/%u/%u/%u/%u/%u)",
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_bits),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_non_valid_group_bits),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_0]),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_1]),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_2]),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_3]),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_4]),
-			FS_ATOMIC_READ(&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_5]),
-			fs_mgr.trigger_ctrl_bits,
-			FS_ATOMIC_READ(&fs_mgr.pf_ctrl_bits),
-			fs_mgr.last_pf_ctrl_bits,
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_bits),
-			fs_mgr.last_setup_complete_bits,
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_0]),
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_1]),
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_2]),
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_3]),
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_4]),
-			FS_ATOMIC_READ(&fs_mgr.setup_complete_hw_group_bits[FS_HW_SYNC_GROUP_ID_5]),
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_0],
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_1],
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_2],
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_3],
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_4],
-			fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_5]);
-	}
-
-	FS_SNPRF(log_str_len, log_buf, len,
-		", SA(%d):(%#x/m_idx:%d, async(%#x(auto_clr:%#x), m_idx:%d(sidx:%d))), seamless:%#x, hdr_ft_mode(%u/%u/%u/%u/%u/%u)",
-		FS_ATOMIC_READ(&fs_mgr.using_sa_ver),
-		FS_ATOMIC_READ(&fs_mgr.sa_bits),
-		FS_ATOMIC_READ(&fs_mgr.master_idx),
-		FS_ATOMIC_READ(&fs_mgr.async_mode_bits),
-		FS_ATOMIC_READ(&fs_mgr.auto_clr_async_mode_bits),
-		FS_ATOMIC_READ(&fs_mgr.async_master_idx),
-		FS_ATOMIC_READ(&fs_mgr.user_async_master_sidx),
-		FS_ATOMIC_READ(&fs_mgr.seamless_bits),
+		FS_ATOMIC_READ(&fs_mgr.hw_sync_bits),
+		FS_ATOMIC_READ(&fs_mgr.hw_sync_non_valid_group_bits),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_0]),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_1]),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_2]),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_3]),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_4]),
+		FS_ATOMIC_READ(
+			&fs_mgr.hw_sync_group_bits[FS_HW_SYNC_GROUP_ID_5]),
+		fs_mgr.trigger_ctrl_bits,
+		FS_ATOMIC_READ(&fs_mgr.pf_ctrl_bits),
+		fs_mgr.last_pf_ctrl_bits,
+		FS_ATOMIC_READ(&fs_mgr.setup_complete_bits),
+		fs_mgr.last_setup_complete_bits,
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_0]),
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_1]),
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_2]),
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_3]),
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_4]),
+		FS_ATOMIC_READ(
+			&fs_mgr.setup_complete_hw_group_bits[
+				FS_HW_SYNC_GROUP_ID_5]),
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_0],
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_1],
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_2],
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_3],
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_4],
+		fs_mgr.act_cnt[FS_HW_SYNC_GROUP_ID_5],
 		fs_mgr.hdr_ft_mode[0],
 		fs_mgr.hdr_ft_mode[1],
 		fs_mgr.hdr_ft_mode[2],
 		fs_mgr.hdr_ft_mode[3],
 		fs_mgr.hdr_ft_mode[4],
-		fs_mgr.hdr_ft_mode[5]);
+		fs_mgr.hdr_ft_mode[5],
+		FS_ATOMIC_READ(&fs_mgr.seamless_bits),
+		FS_ATOMIC_READ(&fs_mgr.using_sa_ver),
+		fs_user_sa_config(),
+		FS_ATOMIC_READ(&fs_mgr.sa_bits),
+		FS_ATOMIC_READ(&fs_mgr.master_idx),
+		FS_ATOMIC_READ(&fs_mgr.async_mode_bits),
+		FS_ATOMIC_READ(&fs_mgr.user_async_master_sidx),
+		FS_ATOMIC_READ(&fs_mgr.async_master_idx));
 
-	FS_SNPRF(log_str_len, log_buf, len,
-		", ts_src_type:%d(0:unknown/1:CCU/2:TSREC)",
-		frm_get_ts_src_type());
+	if (unlikely(ret < 0))
+		LOG_MUST("ERROR: LOG encoding error, ret:%d\n", ret);
 
-#if defined(SUPPORT_USING_CCU)
-	FS_SNPRF(log_str_len, log_buf, len,
-		", pw_ccu:%#x(cnt:%d)",
+
+#if defined(USING_CCU)
+	ret = snprintf(log_buf + strlen(log_buf),
+		LOG_BUF_STR_LEN - strlen(log_buf),
+		", pw_ccu:%d(cnt:%d)",
 		FS_ATOMIC_READ(&fs_mgr.power_on_ccu_bits),
 		frm_get_ccu_pwn_cnt());
-#endif
 
-	LOG_MUST_LOCK("%s\n", log_buf);
-	FS_TRACE_PR_LOG_INF("%s", log_buf);
+	if (unlikely(ret < 0)) {
+		LOG_MUST(
+			"ERROR: LOG encoding error (add USING_CCU part), ret:%d\n",
+			ret);
+	}
+#endif // USING_CCU
+
+
+	LOG_MUST("%s\n", log_buf);
 
 	FS_FREE(log_buf);
 }
@@ -360,113 +445,33 @@ static inline unsigned int compare_sensor_idx(
 }
 
 
-static inline unsigned int check_sensor_info(
-	const struct SensorInfo *info1, const struct SensorInfo *info2,
+static unsigned int check_sensor_info(
+	const struct SensorInfo (*info1),
+	const struct SensorInfo (*info2),
 	const enum CHECK_SENSOR_INFO_METHOD method)
 {
 	switch (method) {
 	case BY_SENSOR_ID:
 		return compare_sensor_id(info1->sensor_id, info2->sensor_id);
+
 	case BY_SENSOR_IDX:
+		return compare_sensor_idx(info1->sensor_idx, info2->sensor_idx);
+
 	default:
 		return compare_sensor_idx(info1->sensor_idx, info2->sensor_idx);
 	}
 }
 
 
-static inline unsigned int fs_get_reg_sensor_ident(
-	const unsigned int sid, const unsigned int sidx)
-{
-	unsigned int ident = 0;
-
-	switch (REGISTER_METHOD) {
-	case BY_SENSOR_ID:
-		ident = sid;
-		break;
-	case BY_SENSOR_IDX:
-	default:
-		ident = sidx;
-		break;
-	}
-
-	return ident;
-}
-
-
-unsigned int fs_get_reg_sensor_id(const unsigned int idx)
+static inline unsigned int fs_get_reg_sensor_id(const unsigned int idx)
 {
 	return fs_mgr.reg_table.sensors[idx].sensor_id;
 }
 
 
-unsigned int fs_get_reg_sensor_idx(const unsigned int idx)
+static inline unsigned int fs_get_reg_sensor_idx(const unsigned int idx)
 {
 	return fs_mgr.reg_table.sensors[idx].sensor_idx;
-}
-
-
-unsigned int fs_get_reg_sensor_inf_idx(const unsigned int idx)
-{
-	return fs_mgr.reg_table.sensors[idx].seninf_idx;
-}
-
-
-void fs_dump_all_registered_sensor_info(const char *caller)
-{
-	const unsigned int log_str_len = 512;
-	const int reg_cnt = FS_ATOMIC_READ(&fs_mgr.reg_table.reg_cnt);
-	unsigned int i;
-	int len = 0, ret;
-	char *log_buf = NULL;
-
-	ret = alloc_log_buf(log_str_len, &log_buf);
-	if (unlikely(ret != 0)) {
-		LOG_MUST(
-			"[%s]: ERROR: log_buf allocate memory failed\n",
-			caller);
-		return;
-	}
-
-	FS_SNPRF(log_str_len, log_buf, len,
-		"[%s] sensor registered cnt:%d, sensor info:(",
-		caller, reg_cnt);
-	for (i = 0; i < reg_cnt; ++i) {
-		FS_SNPRF(log_str_len, log_buf, len,
-			"[%u] ID:%#x(sidx:%u/inf:%u)/",
-			i,
-			fs_get_reg_sensor_id(i),
-			fs_get_reg_sensor_idx(i),
-			fs_get_reg_sensor_inf_idx(i));
-	}
-	FS_SNPRF(log_str_len, log_buf, len, ")");
-
-	LOG_MUST("%s\n", log_buf);
-	FS_FREE(log_buf);
-}
-
-
-void fs_setup_sensor_info_st_by_fs_streaming_st(
-	const struct fs_streaming_st *streaming_info, struct SensorInfo *info)
-{
-	memset(info, 0, sizeof(*info));
-
-	info->sensor_id = streaming_info->sensor_id;
-	info->sensor_idx = streaming_info->sensor_idx;
-	// info->seninf_idx = streaming_info->seninf_idx;
-}
-
-
-static void fs_notify_alloc_mem_data(const unsigned int idx, void *dev)
-{
-	/* !!! call every object that need to allocate memory !!! */
-	frec_alloc_mem_data(idx, dev);
-}
-
-
-static void fs_notify_free_mem_data(const unsigned int idx, void *dev)
-{
-	/* !!! call every object that need to free memory !!! */
-	frec_free_mem_data(idx, dev);
 }
 
 
@@ -475,7 +480,8 @@ static void fs_notify_free_mem_data(const unsigned int idx, void *dev)
  *     uint_t: array position for the registered sensor save in.
  *     0xffffffff: not found this sensor ID in "SensorTable".
  */
-static unsigned int fs_search_reg_sensors(const struct SensorInfo *sensor_info,
+static unsigned int fs_search_reg_sensors(
+	const struct SensorInfo (*sensor_info),
 	const enum CHECK_SENSOR_INFO_METHOD method)
 {
 	unsigned int i = 0;
@@ -499,7 +505,7 @@ static unsigned int fs_search_reg_sensors(const struct SensorInfo *sensor_info,
  *
  * !!! You have check the return idx before using it. !!!
  */
-static unsigned int fs_push_sensor(const struct SensorInfo *sensor_info)
+static unsigned int fs_push_sensor(const struct SensorInfo (*sensor_info))
 {
 	struct SensorTable (*pSensorTable) = &fs_mgr.reg_table;
 	FS_Atomic_T *p_fs_atomic_val = &fs_mgr.reg_table.reg_cnt;
@@ -512,7 +518,12 @@ static unsigned int fs_push_sensor(const struct SensorInfo *sensor_info)
 		/* boundary check and check if reach maximum capacity */
 		if (!((cnt_now >= 0) && (cnt_now < SENSOR_MAX_NUM)))
 			return 0xFFFFFFFF;
-	} while (FS_ATOMIC_CMPXCHG(cnt_now, cnt_new, p_fs_atomic_val) == 0);
+#ifdef FS_UT
+	} while (!atomic_compare_exchange_weak(
+			p_fs_atomic_val, &cnt_now, cnt_new));
+#else
+	} while (atomic_cmpxchg(p_fs_atomic_val, cnt_now, cnt_new) != cnt_now);
+#endif // FS_UT
 
 	/* => cnt_now is correct and avalible */
 	pSensorTable->sensors[(unsigned int)cnt_now] = *sensor_info;
@@ -529,146 +540,123 @@ static unsigned int fs_push_sensor(const struct SensorInfo *sensor_info)
  *
  * !!! You have better to check the return idx before using it. !!!
  */
-unsigned int fs_register_sensor(const struct SensorInfo *sensor_info,
+static unsigned int fs_register_sensor(const struct SensorInfo (*sensor_info),
 	const enum CHECK_SENSOR_INFO_METHOD method)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* check invalid sensor id */
+	/* 1. check error sensor id */
 	if (unlikely(method == BY_SENSOR_ID && sensor_info->sensor_id == 0)) {
-		LOG_MUST(
-			"ERROR: ID:%#x(sidx:%u/inf:%u), method:%s(%d)(N:0/ID:1/IDX:2), but sensor ID is %#x\n",
-			sensor_info->sensor_id,
-			sensor_info->sensor_idx,
-			sensor_info->seninf_idx,
-			REG_INFO, method,
-			sensor_info->sensor_id);
+		LOG_PR_WARN("ERROR: sensor ID is %#x\n", sensor_info->sensor_id);
 		return 0xffffffff;
 	}
 
-	/* search registered sensors */
+	/* 2. search registered sensors */
 	idx = fs_search_reg_sensors(sensor_info, method);
-	if (likely(idx == 0xffffffff)) {
+	if (idx == 0xffffffff) {
 		/* 2-1. add / push this sensor, regitser it */
 		/*      two results: */
 		/*          1. register successfully; */
 		/*          2. can't register */
 		idx = fs_push_sensor(sensor_info);
-		fs_dump_all_registered_sensor_info(__func__);
-		if (unlikely(!check_idx_valid(idx))) {
-			LOG_MUST(
-				"ERROR: Reach max sensor capacity:%u\n",
-				SENSOR_MAX_NUM);
+		if (unlikely(check_idx_valid(idx) == 0)) {
+			LOG_PR_WARN("ERROR: Reach max sensor capacity\n");
 			return idx;
 		}
+
+#if !defined(REDUCE_FS_DRV_LOG)
+		LOG_INF(
+			"ID:%#x(sidx:%u), register it (idx:%u), method:%s\n",
+			sensor_info->sensor_id,
+			sensor_info->sensor_idx,
+			idx,
+			REG_INFO);
+#endif // REDUCE_FS_DRV_LOG
+
 	} else {
 		/* 2-2. this sensor has been registered, do nothing */
-		LOG_INF(
-			"[%u] ID:%#x(sidx:%u/inf:%u), method:%s(%d)(N:0/ID:1/IDX:2), already registered\n",
-			idx,
+#if !defined(REDUCE_FS_DRV_LOG)
+		LOG_INF("ID:%#x(sidx:%u), idx:%u, method:%s, already registered\n",
 			fs_get_reg_sensor_id(idx),
 			fs_get_reg_sensor_idx(idx),
-			fs_get_reg_sensor_inf_idx(idx),
-			REG_INFO, method);
+			idx,
+			REG_INFO);
+#endif // REDUCE_FS_DRV_LOG
 
-		if (likely(method == BY_SENSOR_IDX)) {
-			if (unlikely(fs_mgr.reg_table.sensors[idx].sensor_id !=
-				sensor_info->sensor_id)) {
+		if (method == BY_SENSOR_IDX) {
+			if (fs_mgr.reg_table.sensors[idx].sensor_id !=
+				sensor_info->sensor_id) {
 
-				LOG_MUST(
-					"OVERWRITE: [%u] ID:%#x(sidx:%u/inf:%u), method:%s(%d)(N:0/ID:1/IDX:2)\n",
+				LOG_INF(
+					"Overwrite to... [%u] ID:%#x(sidx:%u), method:%s\n",
 					idx,
 					sensor_info->sensor_id,
 					sensor_info->sensor_idx,
-					sensor_info->seninf_idx,
-					REG_INFO, method);
+					REG_INFO);
 
 				fs_mgr.reg_table.sensors[idx].sensor_id =
 					sensor_info->sensor_id;
-				fs_mgr.reg_table.sensors[idx].seninf_idx =
-					sensor_info->seninf_idx;
 			}
 		}
 	}
-
-	/* allocate memory anyway, callee func. handle really allocate or not */
-	fs_notify_alloc_mem_data(idx, sensor_info->dev);
 
 	return idx;
 }
 
 
-void fs_unregister_sensor(const struct SensorInfo *sensor_info,
-	const enum CHECK_SENSOR_INFO_METHOD method)
-{
-	unsigned int idx;
-
-	/* check invalid sensor id */
-	if (unlikely(method == BY_SENSOR_ID && sensor_info->sensor_id == 0)) {
-		LOG_MUST(
-			"ERROR: ID:%#x(sidx:%u/inf:%u), method:%s(%d)(N:0/ID:1/IDX:2), but sensor ID is %#x\n",
-			sensor_info->sensor_id,
-			sensor_info->sensor_idx,
-			sensor_info->seninf_idx,
-			REG_INFO, method,
-			sensor_info->sensor_id);
-		return;
-	}
-
-	/* search registered sensors */
-	idx = fs_search_reg_sensors(sensor_info, method);
-	if (unlikely(idx == 0xffffffff)) {
-		LOG_MUST(
-			"ERROR: [%d] ID:%#x(sidx:%u/inf:%u), method:%s(%d)(N:0/ID:1/IDX:2), but sensor is not found, return\n",
-			idx,
-			sensor_info->sensor_id,
-			sensor_info->sensor_idx,
-			sensor_info->seninf_idx,
-			REG_INFO, method);
-		return;
-	}
-
-	/* !!!! ONLY call free mem that allocated at registered sensor !!!! */
-	fs_notify_free_mem_data(idx, sensor_info->dev);
-}
-
-
-/* return: 0 => found idx; non-0 => not found. */
-static unsigned int fs_g_registered_idx_by_ident(const unsigned int ident,
-	unsigned int *p_idx, const char *caller)
+/*
+ * return: uint_t or 0xffffffff
+ *     uint_t: array position for the registered sensor save in.
+ *     0xffffffff: not found this sensor idx in "SensorTable".
+ *
+ * input:
+ *     ident: sensor ID / sensor idx
+ */
+static unsigned int fs_get_reg_sensor_pos(const unsigned int ident)
 {
 	struct SensorInfo info = {0};
+	unsigned int idx = 0;
 
 	switch (REGISTER_METHOD) {
 	case BY_SENSOR_ID:
 		info.sensor_id = ident;
 		break;
+
 	case BY_SENSOR_IDX:
+		info.sensor_idx = ident;
+		break;
+
 	default:
 		info.sensor_idx = ident;
 		break;
 	}
 
-	*p_idx = fs_search_reg_sensors(&info, REGISTER_METHOD);
-	if (unlikely(!check_idx_valid(*p_idx))) {
-		LOG_MUST(
-			"[%s] ERROR: [%d] %s(%d)(N:0/ID:1/IDX:2) is not register, input ident:%u, return\n",
-			caller, *p_idx, REG_INFO, REGISTER_METHOD, ident);
-		return 1;
-	}
+	idx = fs_search_reg_sensors(&info, REGISTER_METHOD);
 
-	return 0;
+	return idx;
 }
 
 
-/* return: 0 => found idx; non-0 => not found. */
-static unsigned int fs_g_registered_idx(
-	const unsigned int sid, const unsigned int sidx,
-	unsigned int *p_idx, const char *caller)
+static inline unsigned int fs_get_reg_sensor_ident(
+	const unsigned int sid, const unsigned int sidx)
 {
-	const unsigned int ident = fs_get_reg_sensor_ident(sid, sidx);
+	unsigned int ident = 0;
 
-	return fs_g_registered_idx_by_ident(ident, p_idx, caller);
+	switch (REGISTER_METHOD) {
+	case BY_SENSOR_ID:
+		ident = sid;
+		break;
+
+	case BY_SENSOR_IDX:
+		ident = sidx;
+		break;
+
+	default:
+		ident = sidx;
+		break;
+	}
+
+	return ident;
 }
 /******************************************************************************/
 
@@ -679,27 +667,319 @@ static unsigned int fs_g_registered_idx(
 /******************************************************************************/
 // call back struct data operation
 /******************************************************************************/
-static inline void fs_reset_cb_info(const unsigned int idx)
+static inline void fs_reset_cb_data(const unsigned int idx)
 {
-	memset(&fs_mgr.cb_info[idx], 0, sizeof(fs_mgr.cb_info[idx]));
+	fs_mgr.cb_data[idx].func_ptr = NULL;
+	fs_mgr.cb_data[idx].p_ctx = NULL;
+	fs_mgr.cb_data[idx].cmd_id = 0;
 }
 
 
-static inline void fs_init_cb_info(const unsigned int idx,
-	void *p_ctx, const callback_func_set_fl_info func_ptr)
+static inline void fs_init_cb_data(const unsigned int idx,
+	void *p_ctx, const callback_set_framelength func_ptr)
 {
-	fs_mgr.cb_info[idx].func_ptr = func_ptr;
-	fs_mgr.cb_info[idx].p_ctx = p_ctx;
+	fs_mgr.cb_data[idx].func_ptr = func_ptr;
+	fs_mgr.cb_data[idx].p_ctx = p_ctx;
+	fs_mgr.cb_data[idx].cmd_id = 0;
 }
 
 
 static inline void fs_set_cb_cmd_id(const unsigned int idx,
 	const unsigned int cmd_id)
 {
-	fs_mgr.cb_info[idx].cmd_id = cmd_id;
+	fs_mgr.cb_data[idx].cmd_id = cmd_id;
 }
 
 
+/******************************************************************************/
+
+
+
+
+
+/******************************************************************************/
+// Frame Recorder function
+/******************************************************************************/
+static inline unsigned int frec_chk_depthIdx_valid(const unsigned int depthIdx)
+{
+	return (likely(depthIdx < RECORDER_DEPTH)) ? 1 : 0;
+}
+
+
+static void frec_dump_recorder(const unsigned int idx, const char *caller)
+{
+	struct FrameRecorder (*pFrameRecord) = &fs_mgr.frm_recorder[idx];
+
+	LOG_MUST(
+		"[%s]: [%u] ID:%#x(sidx:%u), recs:(ref at:%u) (0:%u/%u), (1:%u/%u), (2:%u/%u), (3:%u/%u) (fl_lc/shut_lc), init:%u, depthIdx:%u\n",
+		caller,
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+
+		/* ring back */
+		(pFrameRecord->depthIdx + (RECORDER_DEPTH-1)) % RECORDER_DEPTH,
+
+		pFrameRecord->frame_recs[0].framelength_lc,
+		pFrameRecord->frame_recs[0].shutter_lc,
+		pFrameRecord->frame_recs[1].framelength_lc,
+		pFrameRecord->frame_recs[1].shutter_lc,
+		pFrameRecord->frame_recs[2].framelength_lc,
+		pFrameRecord->frame_recs[2].shutter_lc,
+		pFrameRecord->frame_recs[3].framelength_lc,
+		pFrameRecord->frame_recs[3].shutter_lc,
+		pFrameRecord->init,
+		pFrameRecord->depthIdx);
+}
+
+
+static void frec_reset_recorder(const unsigned int idx)
+{
+	unsigned int i = 0;
+	struct FrameRecord clear_st = {0};
+	struct FrameRecorder (*pFrameRecord) = &fs_mgr.frm_recorder[idx];
+
+	/* all FrameRecorder member variables set to 0 */
+	pFrameRecord->init = 0;
+	pFrameRecord->depthIdx = 0;
+
+	for (i = 0; i < RECORDER_DEPTH; ++i)
+		pFrameRecord->frame_recs[i] = clear_st;
+
+#if defined(TRACE_FS_FREC_LOG)
+	frec_dump_recorder(idx, __func__);
+#endif
+}
+
+
+/*
+ * Notify fs algo and frame monitor the data in the frame recorder have been
+ * updated
+ *
+ * This function should be call after having any frame recorder operation
+ *
+ *
+ * description:
+ *     fs algo will use these information to predict current and
+ *     next framelength when calculating vsync diff.
+ */
+static void frec_notify_setting_frame_record_st_data(const unsigned int idx)
+{
+	struct frame_record_st recs[RECORDER_DEPTH];
+	struct FrameRecorder *pFrameRecord = &fs_mgr.frm_recorder[idx];
+	unsigned int depthIdx = pFrameRecord->depthIdx;
+	unsigned int i = 0;
+
+	/* 1. prepare frame settings in the recorder */
+	/*    => 0:newest, 1:second, 2:third */
+	for (i = 0; i < RECORDER_DEPTH; ++i) {
+		/* 1-1. ring back depthIdx */
+		depthIdx = (depthIdx + (RECORDER_DEPTH-1)) % (RECORDER_DEPTH);
+
+
+		/* 1-2. map the settings to frame record structure */
+		recs[i].framelength_lc =
+			&pFrameRecord->frame_recs[depthIdx].framelength_lc;
+
+		recs[i].shutter_lc =
+			&pFrameRecord->frame_recs[depthIdx].shutter_lc;
+	}
+
+	/* 2. call fs alg set frame record data */
+	fs_alg_set_frame_record_st_data(idx, recs);
+}
+
+
+static void frec_push_def_shutter_fl_lc(const unsigned int idx,
+	const unsigned int shutter_lc, const unsigned int fl_lc)
+{
+	struct FrameRecorder *pFrameRecord = &fs_mgr.frm_recorder[idx];
+	unsigned int i = 0;
+
+	/* case handling */
+	if (unlikely(pFrameRecord->init)) {
+		LOG_MUST(
+			"NOTICE: [%u] frec was initialized:%u, auto return [get %u/%u (fl_lc/shut_lc)]\n",
+			idx,
+			pFrameRecord->init,
+			fl_lc, shutter_lc);
+
+		frec_dump_recorder(idx, __func__);
+		return;
+	}
+
+	/* init all frec value to default shutter and framelength */
+	pFrameRecord->init = 1;
+	for (i = 0; i < RECORDER_DEPTH; ++i) {
+		pFrameRecord->frame_recs[i].shutter_lc = shutter_lc;
+		pFrameRecord->frame_recs[i].framelength_lc = fl_lc;
+	}
+
+#if defined(TRACE_FS_FREC_LOG)
+	frec_dump_recorder(idx, __func__);
+#endif
+
+	/* set the results to fs algo and frame monitor */
+	frec_notify_setting_frame_record_st_data(idx);
+}
+
+
+/*
+ * description:
+ *     update / frec data for next calculation/calibration
+ *
+ * input:
+ *     idx: sensor register position in sensor table.
+ *     shutter_lc: shutter lc you want to update to frec (> 0 will update)
+ *     fl_lc: frame length lc you want to update to frec (> 0 will update)
+ */
+static void frec_update_shutter_fl_lc(const unsigned int idx,
+	const unsigned int shutter_lc, const unsigned int fl_lc)
+{
+	struct FrameRecorder *pFrameRecord = &fs_mgr.frm_recorder[idx];
+	unsigned int curr_depth = pFrameRecord->depthIdx;
+
+	/* ring back to point to current data records */
+	curr_depth = ((curr_depth + (RECORDER_DEPTH-1)) % (RECORDER_DEPTH));
+
+	/* set / update shutter/framelength lc */
+	if (shutter_lc > 0)
+		pFrameRecord->frame_recs[curr_depth].shutter_lc = shutter_lc;
+
+	if (fl_lc > 0)
+		pFrameRecord->frame_recs[curr_depth].framelength_lc = fl_lc;
+
+	if (unlikely((shutter_lc == 0) && (fl_lc == 0))) {
+		LOG_MUST(
+			"WARNING: [%u] ID:%#x(sidx:%u) get: %u/%u => recs[*%u] = *%u/%u (fl_lc/shut_lc), don't update frec data\n",
+			idx,
+			fs_get_reg_sensor_id(idx),
+			fs_get_reg_sensor_idx(idx),
+			fl_lc,
+			shutter_lc,
+			curr_depth,
+			pFrameRecord->frame_recs[curr_depth].framelength_lc,
+			pFrameRecord->frame_recs[curr_depth].shutter_lc);
+
+		frec_dump_recorder(idx, __func__);
+	}
+
+#if defined(TRACE_FS_FREC_LOG)
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u) get:(%u/%u) => curr at recs[%u]=(%u/%u) [recs:(at %u) (0:%u/%u), (1:%u/%u), (2:%u/%u), (3:%u/%u)] (fl_lc/shut_lc)\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		fl_lc,
+		shutter_lc,
+		curr_depth,
+		pFrameRecord->frame_recs[curr_depth].framelength_lc,
+		pFrameRecord->frame_recs[curr_depth].shutter_lc,
+		(pFrameRecord->depthIdx + (RECORDER_DEPTH-1)) % (RECORDER_DEPTH),
+		pFrameRecord->frame_recs[0].framelength_lc,
+		pFrameRecord->frame_recs[0].shutter_lc,
+		pFrameRecord->frame_recs[1].framelength_lc,
+		pFrameRecord->frame_recs[1].shutter_lc,
+		pFrameRecord->frame_recs[2].framelength_lc,
+		pFrameRecord->frame_recs[2].shutter_lc,
+		pFrameRecord->frame_recs[3].framelength_lc,
+		pFrameRecord->frame_recs[3].shutter_lc);
+#endif
+
+	/* set the results to fs algo and frame monitor */
+	frec_notify_setting_frame_record_st_data(idx);
+}
+
+
+static void frec_push_shutter_fl_lc(const unsigned int idx,
+	const unsigned int shutter_lc, const unsigned int fl_lc)
+{
+	struct FrameRecorder *pFrameRecord = &fs_mgr.frm_recorder[idx];
+	unsigned int *pDepthIdx = &pFrameRecord->depthIdx;
+
+#if defined(TRACE_FS_FREC_LOG)
+	unsigned int bufDepthIdx = *pDepthIdx;
+#endif
+
+	/* case handling */
+	if (unlikely(!frec_chk_depthIdx_valid(*pDepthIdx))) {
+		LOG_MUST(
+			"ERROR: detect invalid frec depthIdx:%u (RECORDER_DEPTH:%u), return\n",
+			*pDepthIdx, RECORDER_DEPTH);
+		return;
+	}
+
+	/* push shutter_lc and framelength_lc if are not equal to 0 */
+	if (shutter_lc > 0)
+		pFrameRecord->frame_recs[*pDepthIdx].shutter_lc = shutter_lc;
+	if (fl_lc > 0)
+		pFrameRecord->frame_recs[*pDepthIdx].framelength_lc = fl_lc;
+
+	/* depth idx ring forward */
+	(*pDepthIdx) = (((*pDepthIdx) + 1) % RECORDER_DEPTH);
+
+#if defined(TRACE_FS_FREC_LOG)
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u) get:(%u/%u) => curr at recs[%u]=(%u/%u), depthIdx update to %u [recs:(at %u) (0:%u/%u), (1:%u/%u), (2:%u/%u), (3:%u/%u)] (fl_lc/shut_lc)\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		fl_lc, shutter_lc,
+		bufDepthIdx,
+		pFrameRecord->frame_recs[bufDepthIdx].framelength_lc,
+		pFrameRecord->frame_recs[bufDepthIdx].shutter_lc,
+		(*pDepthIdx),
+		(pFrameRecord->depthIdx + (RECORDER_DEPTH-1)) % (RECORDER_DEPTH),
+		pFrameRecord->frame_recs[0].framelength_lc,
+		pFrameRecord->frame_recs[0].shutter_lc,
+		pFrameRecord->frame_recs[1].framelength_lc,
+		pFrameRecord->frame_recs[1].shutter_lc,
+		pFrameRecord->frame_recs[2].framelength_lc,
+		pFrameRecord->frame_recs[2].shutter_lc,
+		pFrameRecord->frame_recs[3].framelength_lc,
+		pFrameRecord->frame_recs[3].shutter_lc);
+#endif
+
+	/* set the results to fs algo and frame monitor */
+	frec_notify_setting_frame_record_st_data(idx);
+}
+
+
+static void frec_push_record(const unsigned int idx,
+	const unsigned int shutter_lc, const unsigned int framelength_lc)
+{
+	/* unexpected case handling */
+	if (unlikely(fs_mgr.frm_recorder[idx].init == 0)) {
+		// TODO : add error handle ?
+		LOG_INF(
+			"NOTICE: [%u] ID:%#x(sidx:%u) push shutter, fl before initialized recorder\n",
+			idx,
+			fs_get_reg_sensor_id(idx),
+			fs_get_reg_sensor_idx(idx));
+	}
+
+	frec_push_shutter_fl_lc(idx, shutter_lc, framelength_lc);
+}
+
+
+#if defined(QUERY_CCU_TS_AT_SOF)
+/*
+ * be careful:
+ *    only call this API after all frame settings/info are be done!
+ *    owning to this API will push a frame settings into recorder.
+ *
+ *    e.g. call this API after doing bellow processing
+ *       setup frame monitor frame measurement,
+ *       dump fs algo info, ..., etc
+ */
+static void frec_notify_vsync(const unsigned int idx)
+{
+	/* push previous frame settings into frame recorder */
+	frec_push_record(idx,
+		fs_mgr.pf_ctrl[idx].shutter_lc,
+		fs_mgr.pf_ctrl[idx].out_fl_lc);
+}
+#endif // QUERY_CCU_TS_AT_SOF
 /******************************************************************************/
 
 
@@ -709,98 +989,69 @@ static inline void fs_set_cb_cmd_id(const unsigned int idx,
 /******************************************************************************/
 // preset perframe structure functions
 /******************************************************************************/
-static void fs_reset_preset_perframe_data(const unsigned int idx)
+static void fs_reset_preset_perframe_data(const unsigned int sidx)
 {
+	struct fs_perframe_st clear_st = {0};
+
+	/* unexpected case */
+	if (unlikely(check_idx_valid(sidx) == 0)) {
+		LOG_MUST(
+			"ERROR: get invalid sidx:%u, return\n",
+			sidx);
+		return;
+	}
+
 	/* reset/clear data */
-	memset(&fs_mgr.preset_ctrl[idx], 0, sizeof(fs_mgr.preset_ctrl[idx]));
+	fs_mgr.preset_ctrl[sidx].is_valid = 0;
+	fs_mgr.preset_ctrl[sidx].is_streaming = 0;
+	fs_mgr.preset_ctrl[sidx].preset_pf_ctrl = clear_st;
 }
 
 
-static void fs_try_setup_preset_perframe_data(const unsigned int idx,
+static void fs_set_preset_perframe_data(const unsigned int sidx,
 	const struct fs_perframe_st *p_pf_ctrl)
 {
+	/* unexpected case */
+	if (unlikely(check_idx_valid(sidx) == 0)) {
+		LOG_MUST(
+			"ERROR: get invalid sidx:%u, return\n",
+			sidx);
+		return;
+	}
+
 	/* only copy pf_ctrl data when sensor is streaming OFF */
-	if (fs_mgr.preset_ctrl[idx].is_streaming)
+	if (fs_mgr.preset_ctrl[sidx].is_streaming)
 		return;
 
 	/* keep preset pf_ctrl data */
-	fs_mgr.preset_ctrl[idx].is_valid = 1;
-	fs_mgr.preset_ctrl[idx].preset_pf_ctrl = *p_pf_ctrl;
+	fs_mgr.preset_ctrl[sidx].is_valid = 1;
+	fs_mgr.preset_ctrl[sidx].preset_pf_ctrl = *p_pf_ctrl;
 }
 
 
-static unsigned int fs_get_preset_perframe_data(const unsigned int idx,
-	struct fs_perframe_st **p_p_pf_ctrl)
+static unsigned int fs_get_preset_perframe_data(const unsigned int sidx,
+	struct fs_perframe_st *p_pf_ctrl)
 {
 	unsigned int ret = 0;
 
-	/* notify streaming ON */
-	fs_mgr.preset_ctrl[idx].is_streaming = 1;
+	/* unexpected case */
+	if (unlikely(check_idx_valid(sidx) == 0)) {
+		LOG_MUST(
+			"ERROR: get invalid sidx:%u, return\n",
+			sidx);
+		return 0;
+	}
 
-	if (fs_mgr.preset_ctrl[idx].is_valid) {
+	/* notify streaming ON */
+	fs_mgr.preset_ctrl[sidx].is_streaming = 1;
+
+	if (fs_mgr.preset_ctrl[sidx].is_valid) {
 		/* copy preset pf_ctrl data */
-		*p_p_pf_ctrl = &fs_mgr.preset_ctrl[idx].preset_pf_ctrl;
+		*p_pf_ctrl = fs_mgr.preset_ctrl[sidx].preset_pf_ctrl;
 		ret = 1;
 	}
 
 	return ret;
-}
-/******************************************************************************/
-
-
-
-
-
-/******************************************************************************/
-// preset/overwrite set sync operation functions (set_sync_idx_table)
-/******************************************************************************/
-static inline void fs_update_set_sync_idx_table(const unsigned int idx,
-	const unsigned int flag)
-{
-	FS_ATOMIC_SET(flag, &fs_mgr.set_sync_idx_table[idx]);
-}
-
-
-static inline int fs_g_set_sync_idx_table_val(const unsigned int idx)
-{
-	int ret = -1;
-
-	ret = FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[idx]);
-	return ret;
-}
-
-
-static unsigned int fs_chk_con_user_ovwr_set_sync_op(const unsigned int idx,
-	unsigned int *p_flag, const char *caller)
-{
-#if !defined(FS_UT)
-	const unsigned int sidx = fs_get_reg_sensor_idx(idx);
-	unsigned int owr_flag = *p_flag;
-
-	/* user cmd force disable frame-sync set_sync */
-	if (unlikely(fs_con_chk_force_to_ignore_set_sync())) {
-		LOG_MUST(
-			"[%s] WARNING: [%u] ID:%#x(sidx:%u), USER set force ignoring set sync op, return 0\n",
-			caller, idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx));
-		return 0;
-	}
-
-	/* user cmd overwrite set sync flag */
-	if (unlikely(fs_con_chk_en_overwrite_set_sync(sidx, &owr_flag))) {
-		LOG_MUST(
-			"[%s] NOTICE: [%u] ID:%#x(sidx:%u), USER set overwrite set sync value:(%u -> %u), return 2\n",
-			caller, idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			*p_flag, owr_flag);
-		*p_flag = owr_flag;
-		return 2;
-	}
-#endif
-
-	return 1;
 }
 /******************************************************************************/
 
@@ -822,11 +1073,8 @@ static void fs_init_members(void)
 	FS_ATOMIC_INIT(0, &fs_mgr.enSync_bits);
 	FS_ATOMIC_INIT(0, &fs_mgr.validSync_bits);
 	FS_ATOMIC_INIT(0, &fs_mgr.pf_ctrl_bits);
-	FS_ATOMIC_INIT(0, &fs_mgr.fl_restore_ctrl_bits);
 	FS_ATOMIC_INIT(0, &fs_mgr.setup_complete_bits);
 	FS_ATOMIC_INIT(0, &fs_mgr.seamless_bits);
-
-	FS_ATOMIC_INIT(0, &fs_mgr.rout_center_en_bits);
 
 	FS_ATOMIC_INIT(0, &fs_mgr.hw_sync_bits);
 	for (i = 0; i < FS_HW_SYNC_GROUP_ID_MAX; ++i) {
@@ -836,14 +1084,14 @@ static void fs_init_members(void)
 	FS_ATOMIC_INIT(0, &fs_mgr.hw_sync_non_valid_group_bits);
 
 	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
-		FS_ATOMIC_INIT(0, &fs_mgr.set_sync_idx_table[i]);
+		FS_ATOMIC_INIT(0, &fs_mgr.set_sync_sidx_table[i]);
 
 		FS_ATOMIC_INIT(0, &fs_mgr.seamless_ctrl[i].wait_for_processing);
 	}
 
-#if defined(SUPPORT_USING_CCU)
+#if defined(USING_CCU)
 	FS_ATOMIC_INIT(0, &fs_mgr.power_on_ccu_bits);
-#endif
+#endif // USING_CCU
 
 	FS_ATOMIC_INIT(0, &fs_mgr.using_sa_ver);
 	FS_ATOMIC_INIT(0, &fs_mgr.sa_bits);
@@ -852,12 +1100,6 @@ static void fs_init_members(void)
 	FS_ATOMIC_INIT(0, &fs_mgr.async_mode_bits);
 	FS_ATOMIC_INIT(MASTER_IDX_NONE, &fs_mgr.user_async_master_sidx);
 	FS_ATOMIC_INIT(MASTER_IDX_NONE, &fs_mgr.async_master_idx);
-
-
-#ifndef FS_UT
-	for (i = 0; i < SENSOR_MAX_NUM; ++i)
-		spin_lock_init(&fs_mgr.fl_restore_info_update_spinlock[i]);
-#endif
 }
 #endif // SUPPORT_FS_NEW_METHOD
 
@@ -875,209 +1117,11 @@ static void fs_init(void)
 
 		change_fs_status(FS_INITIALIZED);
 
-		LOG_INF("FrameSync init. (User:%u)\n", fs_mgr.user_counter);
+		LOG_MUST("FrameSync init. (User:%u)\n", fs_mgr.user_counter);
 	} else if (status == FS_INITIALIZED)
-		LOG_INF("Initialized. (User:%u)\n", fs_mgr.user_counter);
+		LOG_MUST("Initialized. (User:%u)\n", fs_mgr.user_counter);
 
 	// else if () => for re-init.
-}
-
-
-/*----------------------------------------------------------------------------*/
-// functions --- for fl restore info struct/data
-/*----------------------------------------------------------------------------*/
-static void fs_clear_fl_restore_info(const unsigned int idx)
-{
-	struct fs_fl_restore_info_st *ptr = NULL;
-
-	fs_spin_lock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-
-	ptr = fs_mgr.fl_restore_info[idx];
-	if (ptr == NULL)
-		goto end_of_clear_fl_restore_info;
-
-	memset(ptr, 0, sizeof(*ptr));
-	FS_FREE(ptr);
-	fs_mgr.fl_restore_info[idx] = NULL;
-
-end_of_clear_fl_restore_info:
-	fs_spin_unlock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-}
-
-
-static void fs_setup_fl_restore_info(const unsigned int idx,
-	const struct fs_fl_restore_info_st *p_fl_restore_info)
-{
-	struct fs_fl_restore_info_st *ptr = NULL;
-
-	fs_spin_lock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-
-	ptr = fs_mgr.fl_restore_info[idx];
-	/* check case */
-	if (unlikely(ptr != NULL)) {
-		LOG_MUST(
-			"WARNING: [%u] ID:%#x(sidx:%u), detect previous FL restore info before overwrite it (setup FL restore info(%#x, #%u, req_id:%d, %u, %u/%u/%u/%u/%u))\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits),
-			ptr->magic_num,
-			ptr->req_id,
-			ptr->restored_fl_lc,
-			ptr->restored_fl_lc_arr[0],
-			ptr->restored_fl_lc_arr[1],
-			ptr->restored_fl_lc_arr[2],
-			ptr->restored_fl_lc_arr[3],
-			ptr->restored_fl_lc_arr[4]);
-	} else {
-		struct fs_fl_restore_info_st *ptr_new = NULL;
-
-		/* alloc a mem */
-		ptr_new = FS_CALLOC(1, sizeof(*ptr_new));
-		if (unlikely(ptr_new == NULL)) {
-			LOG_MUST(
-				"ERROR: [%u] ID:%#x(sidx:%u), FL restore info struct allocate memory failed\n",
-				idx,
-				fs_get_reg_sensor_id(idx),
-				fs_get_reg_sensor_idx(idx));
-			goto end_of_set_fl_restore_info;
-		}
-		/* sync new mem address */
-		fs_mgr.fl_restore_info[idx] = ptr_new;
-		ptr = fs_mgr.fl_restore_info[idx];
-	}
-	memcpy(ptr, p_fl_restore_info, sizeof(*ptr));
-
-end_of_set_fl_restore_info:
-	fs_spin_unlock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-}
-
-
-static void fs_get_fl_restore_info(const unsigned int idx,
-	struct fs_fl_restore_info_st *p_fl_restore_info)
-{
-	struct fs_fl_restore_info_st *ptr = NULL;
-
-	fs_spin_lock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-
-	ptr = fs_mgr.fl_restore_info[idx];
-	/* error handling */
-	if (unlikely(ptr == NULL)) {
-		LOG_MUST(
-			"ERROR: [%u] ID:%#x(sidx:%u), fl_restore_ctrl_bits:%#x, but FL restore info is nullptr, return\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits));
-		goto end_of_get_fl_restore_info;
-	}
-	/* copy info */
-	memcpy(p_fl_restore_info, ptr, sizeof(*p_fl_restore_info));
-
-end_of_get_fl_restore_info:
-	fs_spin_unlock(&fs_mgr.fl_restore_info_update_spinlock[idx]);
-}
-
-
-static void fs_reset_fl_restore_status(const unsigned int idx)
-{
-	if (likely(chk_xchg_bit_atomic(idx, 0, &fs_mgr.fl_restore_ctrl_bits) == 0))
-		return;
-
-	fs_clear_fl_restore_info(idx);
-
-	LOG_INF(
-		"NOTICE: [%u] ID:%#x(sidx:%u), clear FL restore info, (%#x, info:%p)\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits),
-		fs_mgr.fl_restore_info[idx]);
-}
-
-
-void fs_setup_fl_restore_status(const unsigned int idx,
-	const struct fs_fl_restore_info_st *p_fl_restore_info)
-{
-	fs_setup_fl_restore_info(idx, p_fl_restore_info);
-	write_bit_atomic(idx, 1, &fs_mgr.fl_restore_ctrl_bits);
-
-	LOG_INF(
-		"[%u] ID:%#x(sidx:%u), setup FL restore info(%#x, #%u, req_id:%d, %u, %u/%u/%u/%u/%u)\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits),
-		fs_mgr.fl_restore_info[idx]->magic_num,
-		fs_mgr.fl_restore_info[idx]->req_id,
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc,
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc_arr[0],
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc_arr[1],
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc_arr[2],
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc_arr[3],
-		fs_mgr.fl_restore_info[idx]->restored_fl_lc_arr[4]);
-}
-/*----------------------------------------------------------------------------*/
-
-
-static void fs_chk_fl_info_updated_from_drv(const unsigned int idx,
-	const struct fs_perframe_st *update_ctrl, const char *caller)
-{
-	const struct fs_perframe_st *output_ctrl = &fs_mgr.pf_ctrl[idx];
-	const unsigned int chk_diff_th = 32; // lines count
-	unsigned int chk_diff;
-	unsigned int i;
-
-	if (unlikely(output_ctrl->out_fl_lc == 0)) {
-		LOG_PF_INF(
-			"[%s] NOTICE: [%u] ID:%#x(sidx:%u), (%d/%u), out_fl_lc(FS:%u/drv:%u), skip check since out_fl_lc:0\n",
-			caller,
-			idx,
-			output_ctrl->sensor_id,
-			output_ctrl->sensor_idx,
-			output_ctrl->req_id,
-			fs_mgr.sof_cnt_arr[idx],
-			output_ctrl->out_fl_lc,
-			update_ctrl->out_fl_lc);
-		return;
-	}
-
-	chk_diff = (update_ctrl->out_fl_lc >= output_ctrl->out_fl_lc)
-		? (update_ctrl->out_fl_lc - output_ctrl->out_fl_lc)
-		: (output_ctrl->out_fl_lc - update_ctrl->out_fl_lc);
-	if (unlikely(chk_diff >= chk_diff_th)) {
-		LOG_MUST(
-			"[%s] ERROR: [%u] ID:%#x(sidx:%u), (%d/%u), out_fl_lc(FS:%u/drv:%u), diff(%u/th:%u), FL value set by sensor drv seems to not match the value output by Frame-Sync\n",
-			caller,
-			idx,
-			output_ctrl->sensor_id,
-			output_ctrl->sensor_idx,
-			output_ctrl->req_id,
-			fs_mgr.sof_cnt_arr[idx],
-			output_ctrl->out_fl_lc,
-			update_ctrl->out_fl_lc,
-			chk_diff, chk_diff_th);
-	}
-
-	for (i = 0; i < FS_HDR_MAX; ++i) {
-		chk_diff = (update_ctrl->hdr_exp.fl_lc[i] >= output_ctrl->hdr_exp.fl_lc[i])
-			? (update_ctrl->hdr_exp.fl_lc[i] - output_ctrl->hdr_exp.fl_lc[i])
-			: (output_ctrl->hdr_exp.fl_lc[i] - update_ctrl->hdr_exp.fl_lc[i]);
-		if (unlikely(chk_diff >= chk_diff_th)) {
-			LOG_MUST(
-				"[%s] ERROR: [%u] ID:%#x(sidx:%u), (%d/%u), hdr_exp.fl_lc[%u](FS:%u/drv:%u), diff(%u/th:%u), FL value set by sensor drv seems to not match the value output by Frame-Sync\n",
-				caller,
-				idx,
-				output_ctrl->sensor_id,
-				output_ctrl->sensor_idx,
-				output_ctrl->req_id,
-				fs_mgr.sof_cnt_arr[idx],
-				i,
-				output_ctrl->hdr_exp.fl_lc[i],
-				update_ctrl->hdr_exp.fl_lc[i],
-				chk_diff, chk_diff_th);
-		}
-	}
 }
 
 
@@ -1093,18 +1137,36 @@ void fs_set_using_sa_mode(const unsigned int en)
 
 unsigned int fs_is_hw_sync(const unsigned int ident)
 {
-	unsigned int idx;
+	unsigned int idx = 0, result = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		LOG_MUST(
+			"WARNING: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return 0;
+	}
 
-	return FS_CHECK_BIT(idx, &fs_mgr.hw_sync_bits);
+	result = FS_CHECK_BIT(idx, &fs_mgr.hw_sync_bits);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_INF("%u [%u] ID:%#x(sidx:%u)   [hw_sync_bits:%d]\n",
+		result,
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		FS_READ_BITS(&fs_mgr.hw_sync_bits));
+#endif // REDUCE_FS_DRV_LOG
+
+	return result;
 }
 
 
-static void fs_set_hw_sync_info(const unsigned int idx, const unsigned int flag,
-	const unsigned int hw_sync_mode, const unsigned int hw_sync_group_id)
+static void fs_set_hw_sync_info(
+	const unsigned int idx,
+	const unsigned int flag,
+	const unsigned int hw_sync_mode,
+	const unsigned int hw_sync_group_id)
 {
 	/* means no using HW solution */
 	/* hw sync mode equal to 0 (means using SW solution) */
@@ -1321,7 +1383,7 @@ static void fs_clr_seamless_switch_info(const unsigned int idx)
 
 	memset(&fs_mgr.seamless_ctrl[idx], 0, sizeof(fs_mgr.seamless_ctrl[idx]));
 
-	LOG_INF(
+	LOG_MUST(
 		"[%u] ID:%#x(sidx:%u), seamless:%#x, seamless_sof_cnt:%u (cleared), SA(m_idx:%d)\n",
 		idx,
 		fs_get_reg_sensor_id(idx),
@@ -1376,7 +1438,7 @@ static void fs_set_seamless_switch_info(const unsigned int idx,
 		fs_mgr.seamless_ctrl[idx].seamless_sof_cnt,
 		FS_ATOMIC_READ(&fs_mgr.seamless_ctrl[idx].wait_for_processing),
 		FS_ATOMIC_READ(&fs_mgr.master_idx),
-		fs_mgr.seamless_ctrl[idx].seamless_info.prop.orig_readout_time_us);
+		fs_mgr.seamless_ctrl[idx].seamless_info.orig_readout_time_us);
 }
 
 
@@ -1385,7 +1447,6 @@ static void fs_do_seamless_switch_proc(const unsigned int idx,
 {
 	struct fs_seamless_st *p_seamless_info = NULL;
 	struct fs_perframe_st *p_seamless_ctrl = NULL;
-	struct frec_seamless_st seamless_rec = {0};
 
 	/* error handling (unexpected case) */
 	if (unlikely(check_idx_valid(idx) == 0)) {
@@ -1410,13 +1471,11 @@ static void fs_do_seamless_switch_proc(const unsigned int idx,
 	p_seamless_info = &fs_mgr.seamless_ctrl[idx].seamless_info;
 	p_seamless_ctrl = &fs_mgr.seamless_ctrl[idx].seamless_info.seamless_pf_ctrl;
 
-	frec_setup_seamless_rec_by_fs_seamless_st(
-		&seamless_rec, p_seamless_info);
-	frec_seamless_switch(idx,
-		p_seamless_ctrl->min_fl_lc, p_seamless_info->fl_active_delay,
-		&seamless_rec);
+	frec_reset_recorder(idx);
+	frec_push_def_shutter_fl_lc(idx,
+		p_seamless_ctrl->shutter_lc, p_seamless_ctrl->out_fl_lc);
+	// frec_dump_recorder(idx, __func__);
 
-	fs_alg_set_perframe_st_data(idx, &p_seamless_info->seamless_pf_ctrl);
 	fs_alg_seamless_switch(idx, p_seamless_info, p_sa_cfg);
 }
 /*---------------------------------------------------------------------------*/
@@ -1557,7 +1616,8 @@ static void fs_sa_update_async_master_idx(const unsigned int idx,
 	/* case handling */
 	/* --- check user input value is valid or not */
 	if (unlikely((user_async_m_sidx != MASTER_IDX_NONE)
-			&& (user_async_m_sidx < 0))) {
+		&& (user_async_m_sidx < 0
+			|| user_async_m_sidx >= SENSOR_MAX_NUM))) {
 		LOG_MUST(
 			"[%u] ERROR: ID:%#x(sidx:%u), invalid user_async_master_sidx:%d value, return\n",
 			idx,
@@ -1580,7 +1640,7 @@ static void fs_sa_update_async_master_idx(const unsigned int idx,
 		FS_ATOMIC_SET(MASTER_IDX_NONE, &fs_mgr.async_master_idx);
 	}
 
-	LOG_INF(
+	LOG_MUST(
 		"[%u] ID:%#x(sidx:%u), flag:%u, async_master(user_sidx:%d/curr_idx:%d->%d) [streaming:%d/enSync:%d/validSync:%d]\n",
 		idx,
 		fs_get_reg_sensor_id(idx),
@@ -1598,11 +1658,7 @@ static void fs_sa_update_async_master_idx(const unsigned int idx,
 void fs_sa_set_user_async_master(const unsigned int sidx,
 	const unsigned int flag)
 {
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(sidx, &idx, __func__)))
-		return;
+	unsigned int idx = fs_get_reg_sensor_pos(sidx);
 
 	if (flag > 0)
 		FS_ATOMIC_SET(sidx, &fs_mgr.user_async_master_sidx);
@@ -1618,6 +1674,15 @@ void fs_sa_set_user_async_master(const unsigned int sidx,
 		/* log info can be see by above function */
 		return;
 	}
+
+	LOG_MUST(
+		"[%d] sidx:%u, flag:%u, user_async_master_sidx:%d, streaming:%d, enSync:%d, validSync:%d, async_master_idx:%u\n",
+		(int)idx, sidx, flag,
+		FS_ATOMIC_READ(&fs_mgr.user_async_master_sidx),
+		FS_ATOMIC_READ(&fs_mgr.streaming_bits),
+		FS_ATOMIC_READ(&fs_mgr.enSync_bits),
+		FS_ATOMIC_READ(&fs_mgr.validSync_bits),
+		FS_ATOMIC_READ(&fs_mgr.async_master_idx));
 }
 
 
@@ -1625,81 +1690,132 @@ static inline void fs_sa_set_async_info(const unsigned int idx,
 	const unsigned int flag)
 {
 	const unsigned int async_en = (flag & FS_SYNC_TYPE_ASYNC_MODE);
-	const unsigned int auto_clr_async_en =
-		(flag & FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT);
 
 	FS_WRITE_BIT(idx, async_en, &fs_mgr.async_mode_bits);
-	FS_WRITE_BIT(idx, auto_clr_async_en, &fs_mgr.auto_clr_async_mode_bits);
 }
 #endif // SUPPORT_FS_NEW_METHOD
 
 
-/**
- * sync type:
- *     'vsync', 'readout_center', 'readout_center and exposure_center'.
- *
- * for the type that once setup, all sensor should apply the same configuration.
- */
-static void fs_update_sync_type_config(const unsigned int idx,
-	const unsigned int flag)
-{
-	/* check if need to use readout center */
-	if (flag & FS_SYNC_TYPE_READOUT_CENTER)
-		FS_WRITE_BIT(idx, 1, &fs_mgr.rout_center_en_bits);
-	else
-		FS_WRITE_BIT(idx, 0, &fs_mgr.rout_center_en_bits);
-}
-
-
-static void fs_set_sync_status(const unsigned int idx, const unsigned int flag)
+static void fs_set_sync_status(unsigned int idx, unsigned int flag)
 {
 	/* unset sync => reset pf_ctrl_bits data of this idx */
+	/* TODO: add a API for doing this */
 	if (flag == 0) {
 		FS_WRITE_BIT(idx, 0, &fs_mgr.pf_ctrl_bits);
 		FS_WRITE_BIT(idx, 0, &fs_mgr.setup_complete_bits);
-	}
 
-#if defined(SUPPORT_USING_CCU) && defined(DELAY_CCU_OP)
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		if (flag == 0) {
-			if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits) == 1) {
-				FS_WRITE_BIT(idx, 0, &fs_mgr.power_on_ccu_bits);
 
-				/* power off CCU and disable vsync INTR */
-				frm_reset_ccu_vsync_timestamp(idx, 0);
-				frm_power_on_ccu(0);
+#if defined(USING_CCU) && defined(DELAY_CCU_OP)
+		if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits) == 1) {
+			FS_WRITE_BIT(idx, 0, &fs_mgr.power_on_ccu_bits);
 
-				fs_alg_reset_vsync_data(idx);
-			}
-		} else {
-			if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits) == 0) {
-				FS_WRITE_BIT(idx, 1, &fs_mgr.power_on_ccu_bits);
+#if !defined(REDUCE_FS_DRV_LOG)
+			LOG_INF("[%u] ID:%#x(sidx:%u), pw_ccu:%d (OFF)\n",
+				idx,
+				fs_get_reg_sensor_id(idx),
+				fs_get_reg_sensor_idx(idx),
+				FS_READ_BITS(&fs_mgr.power_on_ccu_bits));
+#endif // REDUCE_FS_DRV_LOG
 
-				fs_alg_reset_vsync_data(idx);
+			frm_reset_ccu_vsync_timestamp(idx, 0);
 
-				/* power on CCU and enable vsync INTR */
-				frm_power_on_ccu(1);
-				frm_reset_ccu_vsync_timestamp(idx, 1);
-			}
+			/* power off CCU */
+			frm_power_on_ccu(0);
+
+			fs_alg_reset_vsync_data(idx);
 		}
+#endif // USING_CCU && DELAY_CCU_OP
 	}
-#endif
 
-	/* update enSync info */
+
+#if defined(USING_CCU) && defined(DELAY_CCU_OP)
+	if (flag > 0 && FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits) == 0) {
+		FS_WRITE_BIT(idx, 1, &fs_mgr.power_on_ccu_bits);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+		LOG_INF("[%u] ID:%#x(sidx:%u), pw_ccu:%d (ON)\n",
+			idx,
+			fs_get_reg_sensor_id(idx),
+			fs_get_reg_sensor_idx(idx),
+			FS_READ_BITS(&fs_mgr.power_on_ccu_bits));
+#endif // REDUCE_FS_DRV_LOG
+
+		fs_alg_reset_vsync_data(idx);
+
+		/* power on CCU and get device handle */
+		frm_power_on_ccu(1);
+
+		frm_reset_ccu_vsync_timestamp(idx, 1);
+	}
+#endif // USING_CCU && DELAY_CCU_OP
+
+
 	fs_set_status_bits(idx, flag, &fs_mgr.enSync_bits);
+
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_INF("en:%u [%u] ID:%#x(sidx:%u)   [enSync_bits:%d]\n",
+		flag,
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		FS_READ_BITS(&fs_mgr.enSync_bits));
+#endif // REDUCE_FS_DRV_LOG
+
 }
 
 
-static inline void fs_set_sync_idx(const unsigned int idx,
+static void fs_update_set_sync_sidx_table(const unsigned int sidx,
 	const unsigned int flag)
 {
-	fs_set_sync_status(idx, flag);        // setup enSync & other process
+	if (unlikely(check_idx_valid(sidx) == 0)) {
+		LOG_MUST(
+			"ERROR: get invalid sidx:%u, return\n",
+			sidx);
 
-	fs_alg_set_sync_type(idx, flag);      // sync/copy flag for fs algo
+		return;
+	}
 
-	fs_update_sync_type_config(idx, flag);
+	FS_ATOMIC_SET(flag, &fs_mgr.set_sync_sidx_table[sidx]);
 
-	fs_sa_set_async_info(idx, flag);      // setup async mode related info
+	LOG_INF(
+		"sidx:%u, flag:%u, => set_sync_sidx_table[%u]:%d\n",
+		sidx, flag, sidx,
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[sidx]));
+}
+
+
+static int fs_check_set_sync_sidx_table(const unsigned int sidx)
+{
+	int ret = -1;
+
+	if (unlikely(check_idx_valid(sidx) == 0)) {
+		LOG_MUST(
+			"ERROR: get invalid sidx:%u, return (-1)\n",
+			sidx);
+
+		return -1;
+	}
+
+	ret = FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[sidx]);
+
+	LOG_INF(
+		"sidx:%u, set_sync_sidx_table[%u]:%d, => ret:%d\n",
+		sidx, sidx,
+		FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[sidx]),
+		ret);
+
+	return ret;
+}
+
+
+static void fs_set_sync_idx(unsigned int idx, unsigned int flag)
+{
+	fs_set_sync_status(idx, flag);
+
+	fs_alg_set_sync_type(idx, flag);
+
+	fs_sa_set_async_info(idx, flag);
 
 #if defined(FS_UT)
 	fs_reset_ft_mode_data(idx, flag);
@@ -1715,161 +1831,127 @@ static inline void fs_set_sync_idx(const unsigned int idx,
 }
 
 
-void fs_set_sync(const unsigned int ident, unsigned int flag)
+void fs_set_sync(unsigned int ident, unsigned int flag)
 {
-	unsigned int idx;
+	unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (unlikely(!fs_chk_con_user_ovwr_set_sync_op(idx, &flag, __func__)))
-		return;
+#if !defined(FS_UT)
+	unsigned int owr_flag = flag;
 
-	fs_update_set_sync_idx_table(idx, flag);
+	/* user cmd force disable frame-sync set_sync */
+	if (unlikely(fs_con_chk_force_to_ignore_set_sync())) {
+		LOG_MUST(
+			"WARNING: [%u] ident:%u(%s), USER set frame-sync force to ignore set sync, return\n",
+			idx, ident, REG_INFO);
+		return;
+	}
+
+	/* user cmd overwrite set sync flag */
+	if (unlikely(fs_con_chk_en_overwrite_set_sync(ident, &owr_flag))) {
+		LOG_MUST(
+			"NOTICE: [%u] ident:%u(%s), USER set overwrite set sync value:(%u -> %u)\n",
+			idx, ident, REG_INFO,
+			flag, owr_flag);
+		flag = owr_flag;
+	}
+#endif // FS_UT
+
+	fs_update_set_sync_sidx_table(ident, flag);
+
+	if (check_idx_valid(idx) == 0) {
+		LOG_MUST(
+			"NOTICE: [%u] ident:%u(%s) is not register, only update set_sync_sidx_table[%u]:%d\n value",
+			idx, ident, REG_INFO, ident,
+			FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[ident]));
+		return;
+	}
+
 	fs_set_sync_idx(idx, flag);
 }
 
 
-unsigned int fs_is_set_sync(const unsigned int ident)
+unsigned int fs_is_set_sync(unsigned int ident)
 {
-	unsigned int idx;
+	unsigned int idx = 0, result = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return 0;
+	}
 
-	return FS_CHECK_BIT(idx, &fs_mgr.enSync_bits);
+	result = FS_CHECK_BIT(idx, &fs_mgr.enSync_bits);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_INF("%u [%u] ID:%#x(sidx:%u)   [enSync_bits:%d]\n",
+		result,
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		FS_READ_BITS(&fs_mgr.enSync_bits));
+#endif // REDUCE_FS_DRV_LOG
+
+	return result;
 }
 
 
-static void fs_set_sync_extra_ctrl_handle(const unsigned int idx,
-	const unsigned int result, const unsigned int flag)
+static void fs_set_sensor_driver_framelength_lc(
+	unsigned int idx, unsigned int fl_lc)
 {
-	int sync_type = fs_g_set_sync_idx_table_val(idx);
+	int ret = 0;
+	struct callback_st *p_cb = &fs_mgr.cb_data[idx];
+	callback_set_framelength cb_func = p_cb->func_ptr;
 
-	/* for keeping enSync is ON (0:off / > 0:on) */
-	sync_type |= 0x1;
+	/* callback sensor driver to set framelength lc */
+	if (p_cb->func_ptr != NULL) {
+		if (fl_lc != 0)
+			ret = cb_func(p_cb->p_ctx, p_cb->cmd_id, fl_lc);
 
-	/* !!! check optional flags !!! */
-	if (flag & FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT) {
-		unsigned int clr_bits = 0;
-
-		if (likely(!(sync_type & FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT)))
-			return;
-		if (unlikely(result != 0))    // <= solve FL ends unexpectedly.
-			return;
-
-		/* setup clr bit for changing sync type */
-		clr_bits = (FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT)
-			| (FS_SYNC_TYPE_ASYNC_MODE);
-
-		/* change sync type value */
-		sync_type &= (~(clr_bits));
-	}
-
-	/* apply/update the final sync type settings */
-	fs_update_set_sync_idx_table(idx, sync_type);
-	fs_set_sync_idx(idx, sync_type);
-}
-
-
-static void fs_cb_fsync_ctrl_to_set_fl_info(
-	const unsigned int idx, const unsigned int cmd_id,
-	const unsigned int fl_lc,
-	const unsigned int fl_lc_arr[], const unsigned int arr_len)
-{
-	const struct callback_info_st *cb_info = &fs_mgr.cb_info[idx];
-	int ret;
-
-	if (unlikely(cb_info->func_ptr == NULL)) {
-		LOG_MUST(
-			"ERROR: [%u] ID:%#x(sidx:%u), callback function pointer:%p is NULL\n",
+		if (ret != 0) {
+			LOG_PR_WARN(
+				"ERROR: [%u] ID:%#x(sidx:%u), set fl_lc:%u failed, p_ctx:%p\n",
+				idx,
+				fs_get_reg_sensor_id(idx),
+				fs_get_reg_sensor_idx(idx),
+				fl_lc,
+				fs_mgr.cb_data[idx].p_ctx);
+		}
+	} else
+		LOG_PR_WARN("ERROR: [%u] ID:%#x(sidx:%u), func_ptr is NULL\n",
 			idx,
 			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			cb_info->func_ptr);
-		return;
-	}
-
-	/* use callback function to call to sensor driver for setup fl info */
-	ret = cb_info->func_ptr(cb_info->p_ctx, cmd_id, &fs_mgr.pf_ctrl[idx],
-		fl_lc, fl_lc_arr, FS_HDR_MAX);
-
-	if (unlikely(ret != 0)) {
-		LOG_MUST(
-			"ERROR: [%u] ID:%#x(sidx:%u), ret:%d, p_ctx:%p, cmd_id:%u(NONE:%u/shutter_with_FL:%u/FL:%u), &pf_info:%p, fl_lc:%u, fl_lc_arr:(%u/%u/%u/%u/%u), arr_len:%u\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			ret,
-			cb_info->p_ctx,
-			cmd_id,
-			FSYNC_CTRL_FL_CMD_ID_NONE,
-			FSYNC_CTRL_FL_CMD_ID_EXP_WITH_FL,
-			FSYNC_CTRL_FL_CMD_ID_FL,
-			&fs_mgr.pf_ctrl[idx],
-			fl_lc,
-			fl_lc_arr[0],
-			fl_lc_arr[1],
-			fl_lc_arr[2],
-			fl_lc_arr[3],
-			fl_lc_arr[4],
-			FS_HDR_MAX);
-	}
+			fs_get_reg_sensor_idx(idx));
 }
 
 
 /*
- * set shutter w/ frame length register operation must use this API
- * SW Frame-Sync default should be:
- *     FSYNC_CTRL_FL_CMD_ID_EXP_WITH_FL corresponds to
- *     SENSOR_FEATURE_SET_MULTI_SHUTTER_FRAME_TIME
+ * all framelength operation must use this API
  */
-static void fs_set_framelength_lc(const unsigned int idx,
-	const unsigned int fl_lc)
+static inline void fs_set_framelength_lc(unsigned int idx, unsigned int fl_lc)
 {
-	const unsigned int cmd_id = fs_mgr.cb_info[idx].cmd_id;
-	unsigned int out_fl_lc = 0;
-	unsigned int fl_lc_arr[FS_HDR_MAX] = {0};
+#if !defined(TWO_STAGE_FS) //|| defined(QUERY_CCU_TS_AT_SOF)
+	/* 0. update frame recorder data */
+	frec_update_shutter_fl_lc(idx, 0, fl_lc);
 
-	/* get fs algo output fl info and sync results */
-	fs_alg_get_out_fl_info(idx, &out_fl_lc, fl_lc_arr, FS_HDR_MAX);
-
-	/* update to pf ctrl */
-	fs_mgr.pf_ctrl[idx].out_fl_lc = out_fl_lc;
-	memcpy(fs_mgr.pf_ctrl[idx].hdr_exp.fl_lc, fl_lc_arr,
-		(sizeof(unsigned int) * FS_HDR_MAX));
-
-	fs_cb_fsync_ctrl_to_set_fl_info(idx, cmd_id,
-		fl_lc, fl_lc_arr, FS_HDR_MAX);
-
-#ifdef FS_UT
+	/* after all settings are updated, */
+	/* setup frame monitor fmeas data before calling fs_alg_get_vsync_data */
 	fs_alg_setup_frame_monitor_fmeas_data(idx);
-#endif
-}
+#endif // TWO_STAGE_FS
 
 
-static void fs_reject_frame_length_ctrl(const unsigned int idx)
-{
-	const unsigned int cmd_id = fs_mgr.cb_info[idx].cmd_id;
-	const unsigned int fl_drv_handle_val = 0;
-	const unsigned int fl_lc_arr[FS_HDR_MAX] = {fl_drv_handle_val};
+#ifndef REDUCE_FS_DRV_LOG
+	frec_dump_recorder(idx, __func__);
+#endif //REDUCE_FS_DRV_LOG
 
-	/* let fl to drv self ctrl => set value to 0 */
-	fs_cb_fsync_ctrl_to_set_fl_info(idx, cmd_id,
-		fl_drv_handle_val, fl_lc_arr, FS_HDR_MAX);
 
-	LOG_MUST(
-		"NOTICE: [%u] ID:%#x(sidx:%u), let FL be controlled by sensor drv, set FL:(%u, %u/%u/%u/%u/%u)\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fl_drv_handle_val,
-		fl_lc_arr[0],
-		fl_lc_arr[1],
-		fl_lc_arr[2],
-		fl_lc_arr[3],
-		fl_lc_arr[4]);
+	/* 1. using callback function to set framelength */
+	fs_set_sensor_driver_framelength_lc(idx, fl_lc);
+
+
+	/* 2. set the results to fs algo and frame monitor */
+	// frec_notify_setting_frame_record_st_data(idx);
 }
 
 
@@ -1940,7 +2022,7 @@ static inline void fs_check_n_1_status_extra_ctrl(unsigned int idx)
 }
 
 
-static inline void fs_feature_status_extra_ctrl(const unsigned int idx)
+static inline void fs_feature_status_extra_ctrl(unsigned int idx)
 {
 	fs_check_n_1_status_extra_ctrl(idx);
 }
@@ -2065,13 +2147,23 @@ static inline void fs_sa_setup_perframe_cfg_info(const unsigned int idx,
 	p_sa_cfg->valid_sync_bits = FS_READ_BITS(&fs_mgr.validSync_bits);
 	p_sa_cfg->async_m_idx = fs_get_valid_async_master_instance_idx(idx);
 	p_sa_cfg->async_s_bits = FS_READ_BITS(&fs_mgr.async_mode_bits);
-	p_sa_cfg->rout_center_en_bits = FS_READ_BITS(&fs_mgr.rout_center_en_bits);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_MUST(
+		"[%u] idx:%u, sa_mthod:%u, m_idx:%d, valid_sync_bits:%#x, async_m_idx:%d, async_s_bits:%#x\n",
+		idx,
+		p_sa_cfg->idx,
+		p_sa_cfg->sa_method,
+		p_sa_cfg->m_idx,
+		p_sa_cfg->valid_sync_bits,
+		p_sa_cfg->async_m_idx,
+		p_sa_cfg->async_s_bits);
+#endif
 }
 
 
 static void fs_try_trigger_frame_sync_sa(const unsigned int idx)
 {
-	const unsigned int flag = FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT;
 	struct fs_sa_cfg sa_cfg = {0};
 	unsigned int fl_lc = 0;
 	unsigned int ret = 0;
@@ -2097,11 +2189,18 @@ static void fs_try_trigger_frame_sync_sa(const unsigned int idx)
 	fs_sa_setup_perframe_cfg_info(idx, &sa_cfg);
 	ret = fs_alg_solve_frame_length_sa(&sa_cfg, &fl_lc);
 
+	if (ret != 0) { // !0 => had error
+		LOG_INF(
+			"ERROR: [%u] ID:%#x(sidx:%u), fs_alg_solve_frame_length_sa return error:%u, auto set fl_lc:%u to min_fl_lc for sensor driver",
+			idx,
+			fs_get_reg_sensor_id(idx),
+			fs_get_reg_sensor_idx(idx),
+			ret,
+			fl_lc);
+	}
+
 	/* set framelength (all FL operation must use this API) */
 	fs_set_framelength_lc(idx, fl_lc);
-
-	/* check if current sync type need to handle extra ctrl */
-	fs_set_sync_extra_ctrl_handle(idx, ret, flag);
 
 	/* check/change feature mode status */
 	fs_feature_status_extra_ctrl(idx);
@@ -2146,20 +2245,41 @@ static inline void fs_try_set_auto_frame_tag(unsigned int idx)
 
 void fs_set_frame_tag(unsigned int ident, unsigned int f_tag)
 {
-	unsigned int idx;
+#if defined(TWO_STAGE_FS) && !defined(QUERY_CCU_TS_AT_SOF)
+	unsigned int f_cell;
+#endif // TWO_STAGE_FS && !QUERY_CCU_TS_AT_SOF
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	unsigned int idx = fs_get_reg_sensor_pos(ident);
+
+	if (check_idx_valid(idx) == 0) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, f_tag:%u, return\n",
+			idx, REG_INFO, ident, f_tag);
 		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0)
-		return;
+	}
 
 
 	if ((fs_mgr.hdr_ft_mode[idx] & FS_HDR_FT_MODE_ASSIGN_FRAME_TAG)
 		&& (fs_mgr.hdr_ft_mode[idx] & FS_HDR_FT_MODE_FRAME_TAG)) {
 		/* M-Stream case */
+#if !defined(TWO_STAGE_FS) || defined(QUERY_CCU_TS_AT_SOF)
 		fs_mgr.frame_tag[idx] = f_tag;
+#else // TWO_STAGE_FS
+		f_cell = fs_mgr.frame_cell_size[idx];
+
+		if (f_cell != 0)
+			fs_mgr.frame_tag[idx] = (f_tag + 1) % f_cell;
+		else {
+			fs_mgr.frame_tag[idx] = 0;
+
+			LOG_MUST(
+				"WARNING: [%u] input f_tag:%u, re-set to %u, because f_cell:%u (TWO_STAGE_FS)\n",
+				idx, f_tag, fs_mgr.frame_tag[idx], f_cell);
+		}
+#endif // !TWO_STAGE_FS || QUERY_CCU_TS_AT_SOF
+
 		fs_alg_set_frame_tag(idx, fs_mgr.frame_tag[idx]);
+
 	} else {
 		LOG_MUST(
 			"WARNING: [%u] call set frame_tag:%u, but feature_mode:%u not allow\n",
@@ -2173,11 +2293,15 @@ void fs_set_frame_tag(unsigned int ident, unsigned int f_tag)
 
 void fs_n_1_en(unsigned int ident, unsigned int n, unsigned int en)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, n:%u, en:%u, return\n",
+			idx, REG_INFO, ident, n, en);
 		return;
+	}
 
 	if (fs_check_n_1_status_ctrl(idx, en) == 0) {
 		/* feature mode status is non valid for this ctrl */
@@ -2210,6 +2334,7 @@ void fs_n_1_en(unsigned int ident, unsigned int n, unsigned int en)
 
 
 	/* reset frame tag cnt */
+	// fs_set_frame_tag(idx, 0);
 	fs_reset_frame_tag(idx);
 
 
@@ -2234,11 +2359,15 @@ void fs_n_1_en(unsigned int ident, unsigned int n, unsigned int en)
 
 void fs_mstream_en(unsigned int ident, unsigned int en)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, en:%u, return\n",
+			idx, REG_INFO, ident, en);
 		return;
+	}
 
 	fs_n_1_en(ident, 2, en);
 
@@ -2265,11 +2394,14 @@ void fs_mstream_en(unsigned int ident, unsigned int en)
 void fs_set_extend_framelength(
 	unsigned int ident, unsigned int ext_fl_lc, unsigned int ext_fl_us)
 {
-	unsigned int idx;
+	unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, ext_fl(lc:%u/us:%u), return\n",
+			idx, REG_INFO, ident, ext_fl_lc, ext_fl_us);
 		return;
+	}
 
 	fs_alg_set_extend_framelength(idx, ext_fl_lc, ext_fl_us);
 }
@@ -2277,18 +2409,21 @@ void fs_set_extend_framelength(
 
 void fs_chk_exit_seamless_switch_frame(const unsigned int ident)
 {
-	unsigned int idx;
+	const unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	/* error handling (unexpected case) */
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
+	}
 
 	/* check if new vsync sof cnt been updated and is NOT match to seamless sof cnt */
 	/* because it is the next frame that after seamless switch frame */
 	/* if yes, clear/reset seamless ctrl data */
 	if (fs_chk_seamless_switch_status(idx)) {
-		if (fs_mgr.seamless_ctrl[idx].seamless_sof_cnt
-				!= fs_mgr.sof_cnt_arr[idx]
+		if (fs_mgr.seamless_ctrl[idx].seamless_sof_cnt != fs_mgr.sof_cnt_arr[idx]
 			|| (FS_ATOMIC_READ(&fs_mgr.seamless_ctrl[idx].wait_for_processing) == 0)) {
 			LOG_MUST(
 				"NOTICE: [%u] ID:%#x(sidx:%u), wait_for_processing:%d or (current sof cnt:%u)/(seamelss sof cnt:%u) is different => It is NOT seamless switch frame => enter to NORMAL frame => clear seamless ctrl that keep before\n",
@@ -2308,30 +2443,20 @@ void fs_chk_exit_seamless_switch_frame(const unsigned int ident)
 void fs_chk_valid_for_doing_seamless_switch(const unsigned int ident)
 {
 	struct fs_sa_cfg sa_cfg = {0};
-	unsigned int idx;
+	const unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	/* error handling (unexpected case) */
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
+	}
 
 	/* check if new vsync sof cnt been updated and is match to seamless sof cnt */
 	/* if not, keep seamless ctrl for vsync notify using. */
 	if (fs_chk_seamless_switch_status(idx)) {
-		if (FS_ATOMIC_READ(&fs_mgr.seamless_ctrl[idx].wait_for_processing) == 0) {
-			LOG_PF_INF(
-				"NOTICE: [%u] ID:%#x(sidx:%u), seamless:%#x, wait_for_processing:%d, through (current sof cnt:%u)/(seamelss sof cnt:%u) is same, SA(m_idx:%d), keep this seamless ctrl timing\n",
-				idx,
-				fs_mgr.seamless_ctrl[idx].seamless_info.seamless_pf_ctrl.sensor_id,
-				fs_mgr.seamless_ctrl[idx].seamless_info.seamless_pf_ctrl.sensor_idx,
-				FS_ATOMIC_READ(&fs_mgr.seamless_bits),
-				FS_ATOMIC_READ(&fs_mgr.seamless_ctrl[idx].wait_for_processing),
-				fs_mgr.sof_cnt_arr[idx],
-				fs_mgr.seamless_ctrl[idx].seamless_sof_cnt,
-				FS_ATOMIC_READ(&fs_mgr.master_idx));
-			return;
-		}
-		if (fs_mgr.seamless_ctrl[idx].seamless_sof_cnt
-				!= fs_mgr.sof_cnt_arr[idx]) {
+		if (fs_mgr.seamless_ctrl[idx].seamless_sof_cnt != fs_mgr.sof_cnt_arr[idx]) {
 			LOG_MUST(
 				"NOTICE: [%u] ID:%#x(sidx:%u), seamless:%#x, wait_for_processing:%d, (current sof cnt:%u)/(seamelss sof cnt:%u) is different, SA(m_idx:%d), keep this seamless ctrl\n",
 				idx,
@@ -2342,6 +2467,7 @@ void fs_chk_valid_for_doing_seamless_switch(const unsigned int ident)
 				fs_mgr.sof_cnt_arr[idx],
 				fs_mgr.seamless_ctrl[idx].seamless_sof_cnt,
 				FS_ATOMIC_READ(&fs_mgr.master_idx));
+
 			return;
 		}
 
@@ -2374,11 +2500,15 @@ void fs_seamless_switch(const unsigned int ident,
 	struct fs_seamless_st *p_seamless_info,
 	const unsigned int seamless_sof_cnt)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
+	}
 
 	fs_set_seamless_switch_info(idx, p_seamless_info, seamless_sof_cnt);
 
@@ -2390,37 +2520,58 @@ void fs_seamless_switch(const unsigned int ident,
  * update fs_streaming_st data
  *     (for cam_mux switch & sensor stream on before cam mux setup)
  */
-void fs_update_tg(const unsigned int ident, unsigned int tg)
+void fs_update_tg(unsigned int ident, unsigned int tg)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
-
-#ifdef SUPPORT_USING_CCU
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* check ccu pwr ON, and disable vsync INT(previous tg) */
-		if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
-			frm_reset_ccu_vsync_timestamp(idx, 0);
 	}
-#endif
 
-	/* convert cammux id to ccu tg id */
+#ifdef USING_CCU
+	/* 0. check ccu pwr ON, and disable INT(previous tg) */
+	if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
+		frm_reset_ccu_vsync_timestamp(idx, 0);
+#endif // USING_CCU
+
+	/* 0-1 convert cammux id to ccu tg id */
+	// tg = frm_convert_cammux_tg_to_ccu_tg(tg);
 	tg = frm_convert_cammux_id_to_ccu_tg_id(tg);
 
-	/* update the fs_streaming_st data */
+
+	/* 1. update the fs_streaming_st data */
 	fs_alg_update_tg(idx, tg);
 	frm_update_tg(idx, tg);
 
-#ifdef SUPPORT_USING_CCU
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* on the fly change cam_mux/tg */
-		/* ==> reset/re-init frame info data for after using */
-		if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
-			frm_reset_ccu_vsync_timestamp(idx, 1);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u), updated tg:%u (fs_alg, frm)\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		tg
+	);
+#endif // REDUCE_FS_DRV_LOG
+
+
+#ifdef USING_CCU
+	/* 2. on the fly change cam_mux/tg */
+	/*    => reset/re-init frame info data for after using */
+	if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits)) {
+		// frm_reset_frame_info(idx);
+
+		// frm_init_frame_info_st_data(idx,
+		//	info.sensor_id, info.sensor_idx,
+		//	tg);
+
+		frm_reset_ccu_vsync_timestamp(idx, 1);
 	}
-#endif
+#endif // USING_CCU
 }
 
 
@@ -2432,36 +2583,74 @@ void fs_update_tg(const unsigned int ident, unsigned int tg)
 void fs_update_target_tg(const unsigned int ident,
 	const unsigned int target_tg)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
-
-#ifdef SUPPORT_USING_CCU
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* check ccu pwr ON, and disable INT(previous tg) */
-		if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
-			frm_reset_ccu_vsync_timestamp(idx, 0);
 	}
+
+#ifdef USING_CCU
+	/* 0. check ccu pwr ON, and disable INT(previous tg) */
+	if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
+		frm_reset_ccu_vsync_timestamp(idx, 0);
 #endif
 
-	/* update the fs_streaming_st data */
+
+	/* 1. update the fs_streaming_st data */
 	fs_alg_update_tg(idx, target_tg);
 	frm_update_tg(idx, target_tg);
 
-#ifdef SUPPORT_USING_CCU
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* on the fly change cam_mux/tg */
-		/* ==> reset/re-init frame info data for after using */
-		if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits))
-			frm_reset_ccu_vsync_timestamp(idx, 1);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u), updated target_tg:%u (fs_alg, frm)\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		target_tg);
+#endif
+
+
+#ifdef USING_CCU
+	/* 2. on the fly change cam_mux/tg */
+	/*    => reset/re-init frame info data for after using */
+	if (FS_CHECK_BIT(idx, &fs_mgr.power_on_ccu_bits)) {
+		// frm_reset_frame_info(idx);
+
+		// frm_init_frame_info_st_data(idx,
+		//	info.sensor_id, info.sensor_idx,
+		//	tg);
+
+		frm_reset_ccu_vsync_timestamp(idx, 1);
 	}
 #endif
 }
 
+static unsigned int fs_chk_and_get_tg_value(
+	const unsigned int cammux_id, const unsigned int target_tg)
+{
+	unsigned int tg = CAMMUX_ID_INVALID;
 
-static void fs_reset_idx_ctx(const unsigned int idx)
+	if ((cammux_id != 0) && (cammux_id != CAMMUX_ID_INVALID))
+		tg = frm_convert_cammux_id_to_ccu_tg_id(cammux_id);
+
+	if ((target_tg != 0) && (target_tg != CAMMUX_ID_INVALID))
+		tg = target_tg;
+
+	LOG_MUST(
+		"get cammux_id:%u, target_tg:%u, => ret tg:%u\n",
+		cammux_id,
+		target_tg,
+		tg);
+
+	return tg;
+}
+
+static inline void fs_reset_idx_ctx(unsigned int idx)
 {
 	/* unset sync */
 	fs_set_sync_idx(idx, 0);
@@ -2473,7 +2662,7 @@ static void fs_reset_idx_ctx(const unsigned int idx)
 	fs_alg_reset_fs_inst(idx);
 
 	/* reset frame recorder data */
-	frec_reset_records(idx);
+	frec_reset_recorder(idx);
 
 	/* clear/reset perframe stage data */
 	fs_reset_perframe_stage_data(idx, 0);
@@ -2482,23 +2671,37 @@ static void fs_reset_idx_ctx(const unsigned int idx)
 	fs_set_stream(idx, 0);
 
 	/* clear/reset callback function pointer */
-	fs_reset_cb_info(idx);
+	fs_reset_cb_data(idx);
 }
 
 
-static void fs_streaming_chk_restore_preset_set_sync_status(
-	const unsigned int idx, const struct fs_streaming_st *sensor_info)
+/*
+ * return: (0/uint_t) for (no error/error)
+ *     P.S: 1 -> register failed
+ *
+ * input:
+ *     flag: "non 0" -> stream on; "0" -> stream off;
+ *     sensor_info: struct fs_streaming_st*
+ */
+unsigned int fs_streaming(const unsigned int flag,
+	struct fs_streaming_st (*sensor_info))
 {
-	int ret;
+	struct fs_perframe_st preset_pf_ctrl = {0};
+	struct SensorInfo info = {
+		.sensor_id = sensor_info->sensor_id,
+		.sensor_idx = sensor_info->sensor_idx,
+	};
+	unsigned int idx = 0;
+	int ret = 0;
 
 #if !defined(FS_UT)
 	unsigned int owr_flag = 1;
 
-	/* check streaming with enable set sync if user set it */
+	/* streaming with enable set sync if user set it */
 	if (unlikely(fs_con_chk_default_en_set_sync())) {
 		/* user cmd overwrite set sync flag */
-		if (fs_con_chk_en_overwrite_set_sync(
-				sensor_info->sensor_idx, &owr_flag)) {
+		if (fs_con_chk_en_overwrite_set_sync(sensor_info->sensor_idx,
+			&owr_flag)) {
 			LOG_MUST(
 				"NOTICE: ID:%#x(sidx:%u), USER set overwrite set sync value:(1 -> %u)\n",
 				sensor_info->sensor_id,
@@ -2506,116 +2709,94 @@ static void fs_streaming_chk_restore_preset_set_sync_status(
 				owr_flag);
 		}
 
-		fs_update_set_sync_idx_table(idx, owr_flag);
-
+		fs_update_set_sync_sidx_table(sensor_info->sensor_idx, owr_flag);
 		LOG_MUST(
-			"NOTICE: ID:%#x(sidx:%u), USER set frame-sync force enable set sync, set_sync_idx_table[%u]:%d\n",
+			"NOTICE: ID:%#x(sidx:%u), USER set frame-sync force enable set sync, set_sync_sidx_table[%u]:%d\n",
 			sensor_info->sensor_id,
 			sensor_info->sensor_idx,
 			sensor_info->sensor_idx,
-			FS_ATOMIC_READ(&fs_mgr.set_sync_idx_table[
+			FS_ATOMIC_READ(&fs_mgr.set_sync_sidx_table[
 				sensor_info->sensor_idx]));
 	}
-#endif
+#endif // !FS_UT
 
-	/* check if set sync before streaming on */
-	ret = fs_g_set_sync_idx_table_val(idx);
-	if (ret > 0) {
-		LOG_PF_INF(
-			"NOTICE: [%u] ID:%#x(sidx:%u), apply set sync procedure, due to set_sync_idx_table[%u]:%d\n",
-			idx,
-			sensor_info->sensor_id,
-			sensor_info->sensor_idx,
-			sensor_info->sensor_idx,
-			ret);
+	/* 1. register this sensor and check return idx/position value */
+	idx = fs_register_sensor(&info, REGISTER_METHOD);
+	if (check_idx_valid(idx) == 0) {
+		LOG_PR_WARN("ERROR: [idx:%u] ID:%#x(sidx:%u)\n",
+			idx, info.sensor_id, info.sensor_idx);
 
-		fs_set_sync_idx(idx, ret);
-	}
-}
-
-
-static void fs_streaming_setup_fs_streaming_st_data(const unsigned int idx,
-	struct fs_streaming_st *sensor_info)
-{
-	struct fs_perframe_st *p_preset_pf_ctrl = NULL;
-	int ret;
-
-	ret = fs_get_preset_perframe_data(idx, &p_preset_pf_ctrl);
-	if (ret)
-		fs_alg_set_preset_perframe_streaming_st_data(idx,
-			sensor_info, p_preset_pf_ctrl);
-	else
-		fs_alg_set_streaming_st_data(idx, sensor_info);
-
-	hw_fs_alg_set_streaming_st_data(idx, sensor_info);
-}
-
-
-unsigned int fs_streaming(const unsigned int flag,
-	struct fs_streaming_st *sensor_info)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx(
-			sensor_info->sensor_id, sensor_info->sensor_idx,
-			&idx, __func__)))
+		/* TODO: return a special error number ? */
 		return 1;
+	}
 
-	/* reset this idx item and reset CCU vsync timestamp */
+	/* 2. reset this idx item and reset CCU vsync timestamp */
 	fs_reset_idx_ctx(idx);
 
 	/* set/clear hw sensor sync info */
-	fs_set_hw_sync_info(idx, flag,
-		sensor_info->sync_mode, sensor_info->hw_sync_group_id);
+	fs_set_hw_sync_info(
+		idx, flag,
+		sensor_info->sync_mode,
+		sensor_info->hw_sync_group_id);
 
-	/* if streaming ON, set information of this idx correctlly */
+	/* 3. if fs_streaming on, set information of this idx correctlly */
 	if (flag > 0) {
-		struct FrameRecord frame_rec;
-
-		/* set/init callback data */
-		fs_init_cb_info(idx, sensor_info->p_ctx, sensor_info->func_ptr);
-
-		/* init/setup frame monitor info */
-		/* --- get tg value by check cammux_id and target_tg value */
-		/* --- overwrite sensor info's tg value */
-		sensor_info->tg = frm_chk_and_get_tg_value(
+		/* get tg by check cammux_id and target_tg value */
+		sensor_info->tg = fs_chk_and_get_tg_value(
 			sensor_info->cammux_id, sensor_info->target_tg);
+
+		/* set data to frm, fs algo, and frame recorder */
 		frm_init_frame_info_st_data(idx,
 			sensor_info->sensor_id, sensor_info->sensor_idx,
 			sensor_info->tg);
 
-		/* setup streaming info */
-		fs_streaming_setup_fs_streaming_st_data(
-			idx, sensor_info);
+		ret = fs_get_preset_perframe_data(sensor_info->sensor_idx,
+			&preset_pf_ctrl);
+		if (ret)
+			fs_alg_set_preset_perframe_streaming_st_data(idx,
+				sensor_info, &preset_pf_ctrl);
+		else
+			fs_alg_set_streaming_st_data(idx, sensor_info);
 
-		/* init/setup sensor recorder */
-		frec_setup_frame_rec_by_fs_streaming_st(
-			&frame_rec, sensor_info);
-		frec_init_recorder(idx, &frame_rec,
-			sensor_info->def_fl_lc, sensor_info->fl_active_delay);
+		hw_fs_alg_set_streaming_st_data(idx, sensor_info);
 
-		/* init/setup fs algo SA dynamic infos */
-		fs_alg_sa_update_dynamic_infos(idx, 0);
+		frec_push_def_shutter_fl_lc(idx,
+			sensor_info->def_shutter_lc,
+			sensor_info->def_fl_lc);
 
 		fs_set_stream(idx, 1);
-		fs_streaming_chk_restore_preset_set_sync_status(
-			idx, sensor_info);
+
+		/* set/init callback data */
+		fs_init_cb_data(idx, sensor_info->p_ctx, sensor_info->func_ptr);
+
+		/* check if set sync before streaming on */
+		ret = fs_check_set_sync_sidx_table(sensor_info->sensor_idx);
+		if (ret > 0) {
+			LOG_MUST(
+				"NOTICE: [%u] ID:%#x(sidx:%u), apply set sync procedure, due to set_sync_sidx_table[%u]:%d\n",
+				idx,
+				sensor_info->sensor_id,
+				sensor_info->sensor_idx,
+				sensor_info->sensor_idx,
+				ret);
+
+			fs_set_sync_idx(idx, ret);
+		}
+
 	} else {
-		fs_reset_fl_restore_status(idx);
 		fs_reset_ft_mode_data(idx, flag);
 
 		/* reset/clear set sync sidx table value */
-		fs_update_set_sync_idx_table(idx, 0);
-		fs_reset_preset_perframe_data(idx);
+		fs_update_set_sync_sidx_table(sensor_info->sensor_idx, 0);
+
+		fs_reset_preset_perframe_data(sensor_info->sensor_idx);
 	}
 
 	LOG_INF(
-		"[%u] ID:%#x(sidx:%u/inf:%u), flag:%u(ON:1/OFF:0)   [streaming_bits:%#x]\n",
+		"[%u] ID:%#x(sidx:%u), flag:%u(ON:1/OFF:0)   [streaming_bits:%d]\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fs_get_reg_sensor_inf_idx(idx),
+		info.sensor_id,
+		info.sensor_idx,
 		flag,
 		FS_READ_BITS(&fs_mgr.streaming_bits));
 
@@ -2694,14 +2875,28 @@ static void fs_notify_sensor_ctrl_setup_complete(unsigned int idx)
  */
 void fs_update_auto_flicker_mode(unsigned int ident, unsigned int en)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, en:%u, return\n",
+			idx, REG_INFO, ident, en);
 		return;
+	}
 
 	/* update the fs_perframe_st data in fs algo */
 	fs_alg_set_anti_flicker(idx, en);
+
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), updated flicker_en:%u\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		en
+	);
+#endif // REDUCE_FS_DRV_LOG
 }
 
 
@@ -2710,24 +2905,30 @@ void fs_update_auto_flicker_mode(unsigned int ident, unsigned int en)
  *     (for v4l2_ctrl_request_setup order)
  *     (set_max_framerate_by_scenario is called after set_shutter)
  */
-void fs_update_min_fl_lc(const unsigned int ident, const unsigned int min_fl_lc,
-	const unsigned int fl_lc,
-	const unsigned int fl_lc_arr[], const unsigned int arr_len)
+void fs_update_min_framelength_lc(unsigned int ident, unsigned int min_fl_lc)
 {
-	unsigned int idx;
+	unsigned int idx = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF(
+			"NOTICE: [%u] %s is not register, ident:%u, min_fl_lc:%u, return\n",
+			idx, REG_INFO, ident, min_fl_lc);
 		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0)
-		return;
+	}
 
 	/* update the fs_perframe_st data in fs algo */
 	fs_alg_update_min_fl_lc(idx, min_fl_lc);
 	hw_fs_alg_update_min_fl_lc(idx, min_fl_lc);
 
-	/* update sensor recorder fl settings */
-	frec_update_fl_info(idx, fl_lc, fl_lc_arr, arr_len);
+#if !defined(REDUCE_FS_DRV_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), updated min_fl_lc:%u\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		min_fl_lc);
+#endif // REDUCE_FS_DRV_LOG
 
 
 #ifndef USING_V4L2_CTRL_REQUEST_SETUP
@@ -3050,6 +3251,12 @@ static void fs_check_frame_sync_ctrl(
 		FS_WRITE_BIT(idx, 1, &fs_mgr.pf_ctrl_bits);
 
 		fs_set_cb_cmd_id(idx, pf_ctrl->cmd_id);
+
+
+#ifdef FS_SENSOR_CCU_IT
+		/* for frame-sync single cam IT */
+		fs_single_cam_IT(idx, pf_ctrl->lineTimeInNs);
+#endif // FS_SENSOR_CCU_IT
 	}
 
 
@@ -3069,17 +3276,32 @@ static void fs_check_frame_sync_ctrl(
  */
 void fs_set_shutter(struct fs_perframe_st (*pf_ctrl))
 {
-	struct FrameRecord frame_rec;
-	unsigned int idx;
+	unsigned int idx = 0;
+	unsigned int ident = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx(pf_ctrl->sensor_id, pf_ctrl->sensor_idx,
-			&idx, __func__)))
+	ident = fs_get_reg_sensor_ident(pf_ctrl->sensor_id, pf_ctrl->sensor_idx);
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF("NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
-	/* check case */
-	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0)
+	}
+
+	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0) {
+		/* not start frame sync, return */
 		return;
-	if (unlikely(fs_chk_seamless_switch_status(idx))) {
+	}
+
+	/* check streaming status, due to maybe calling by non-sync flow */
+	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0) {
+		LOG_INF("NOTICE: [%u] ID:%#x(sidx:%u) is NOT stream ON, return\n",
+			idx,
+			pf_ctrl->sensor_id,
+			pf_ctrl->sensor_idx);
+		return;
+	}
+
+	if (fs_chk_seamless_switch_status(idx)) {
 		LOG_MUST(
 			"NOTICE: [%u] ID:%#x(sidx:%u), (%d/%u), in seamless frame, seamless(%#x, sof_cnt:%u), skip/return\n",
 			idx,
@@ -3089,11 +3311,9 @@ void fs_set_shutter(struct fs_perframe_st (*pf_ctrl))
 			fs_mgr.sof_cnt_arr[idx],
 			FS_ATOMIC_READ(&fs_mgr.seamless_bits),
 			fs_mgr.seamless_ctrl[idx].seamless_sof_cnt);
-		fs_reject_frame_length_ctrl(idx);
 		return;
 	}
 
-	fs_reset_fl_restore_status(idx);
 
 	fs_mgr.pf_ctrl[idx] = *pf_ctrl;
 
@@ -3121,9 +3341,19 @@ void fs_set_shutter(struct fs_perframe_st (*pf_ctrl))
 	hw_fs_alg_set_perframe_st_data(idx, pf_ctrl);
 
 
+#ifdef FS_UT
+	pf_ctrl->out_fl_lc = fs_alg_write_shutter(idx);
+#endif // FS_UT
+
+
+#if !defined(QUERY_CCU_TS_AT_SOF)
+	/* 3. push frame settings into frame recorder */
+	frec_push_record(idx, pf_ctrl->shutter_lc, pf_ctrl->out_fl_lc);
+#else
 	/* 3. update frame recorder data */
-	frec_setup_frame_rec_by_fs_perframe_st(&frame_rec, pf_ctrl);
-	frec_update_record(idx, &frame_rec);
+	frec_update_shutter_fl_lc(idx,
+		pf_ctrl->shutter_lc, pf_ctrl->out_fl_lc);
+#endif // QUERY_CCU_TS_AT_SOF
 
 
 	/* 4. frame sync ctrl */
@@ -3139,20 +3369,34 @@ void fs_set_shutter(struct fs_perframe_st (*pf_ctrl))
 
 void fs_update_shutter(struct fs_perframe_st (*pf_ctrl))
 {
-	struct FrameRecord frame_rec;
-	unsigned int idx;
+	unsigned int idx = 0;
+	unsigned int ident = 0;
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx(pf_ctrl->sensor_id, pf_ctrl->sensor_idx,
-			&idx, __func__)))
+	fs_set_preset_perframe_data(pf_ctrl->sensor_idx, pf_ctrl);
+
+	ident = fs_get_reg_sensor_ident(pf_ctrl->sensor_id, pf_ctrl->sensor_idx);
+	idx = fs_get_reg_sensor_pos(ident);
+	if (check_idx_valid(idx) == 0) {
+		LOG_INF("NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
+	}
 
-	fs_try_setup_preset_perframe_data(idx, pf_ctrl);
-
-	/* check case */
-	if (unlikely(FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0))
+	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0) {
+		/* not start frame sync, return */
 		return;
-	if (unlikely(fs_chk_seamless_switch_status(idx))) {
+	}
+
+	/* check streaming status, due to maybe calling by non-sync flow */
+	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0) {
+		LOG_INF("NOTICE: [%u] ID:%#x(sidx:%u) is NOT stream ON, return\n",
+			idx,
+			pf_ctrl->sensor_id,
+			pf_ctrl->sensor_idx);
+		return;
+	}
+
+	if (fs_chk_seamless_switch_status(idx)) {
 		LOG_MUST(
 			"NOTICE: [%u] ID:%#x(sidx:%u), (%d/%u), in seamless frame, seamless(%#x, sof_cnt:%u), skip/return\n",
 			idx,
@@ -3164,287 +3408,123 @@ void fs_update_shutter(struct fs_perframe_st (*pf_ctrl))
 			fs_mgr.seamless_ctrl[idx].seamless_sof_cnt);
 		return;
 	}
-	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 1) {
-		/* check fl info drv set match Frame-Sync gave */
-		fs_chk_fl_info_updated_from_drv(idx, pf_ctrl, __func__);
-	}
 
-	/* update/overwrite fl info drv set */
-	fs_mgr.pf_ctrl[idx] = *pf_ctrl;
-
-	/* keep tracking per-frame settings even when NOT enable sync */
-	// if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0) {
-	//	fs_alg_set_perframe_st_data(idx, pf_ctrl);
-	//	fs_alg_sa_update_dynamic_infos(idx, 1);
-	// }
+	// fs_mgr.pf_ctrl[idx] = *pf_ctrl;
+	/* ONLY update frame length value (we care this value) */
+	/* Not modify other data that getting from set shutter API */
+	/* (HW sync flow will pass in data that almost 0, except FL) */
+	fs_mgr.pf_ctrl[idx].out_fl_lc = pf_ctrl->out_fl_lc;
 
 	/* update frame recorder data */
-	frec_setup_frame_rec_by_fs_perframe_st(&frame_rec, pf_ctrl);
-	frec_update_record(idx, &frame_rec);
-}
-
-
-void fs_update_frame_length(const unsigned int ident,
-	const unsigned int fl_lc,
-	const unsigned int fl_lc_arr[], const unsigned int arr_len)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0)
-		return;
-
-	frec_update_fl_info(idx, fl_lc, fl_lc_arr, arr_len);
+	frec_update_shutter_fl_lc(idx, 0, pf_ctrl->out_fl_lc);
 }
 
 
 void fs_get_fl_record_info(const unsigned int ident,
 	unsigned int *p_target_min_fl_us, unsigned int *p_out_fl_us)
 {
-	unsigned int idx;
+	const unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	/* error handling (unexpected case) */
+	if (check_idx_valid(idx) == 0) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, ident:%u, return\n",
+			idx, REG_INFO, ident);
 		return;
+	}
 
 	fs_alg_get_fl_rec_st_info(idx, p_target_min_fl_us, p_out_fl_us);
 }
 
 
-void fs_clear_fl_restore_status_if_needed(const unsigned int ident)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (chk_xchg_bit_atomic(idx, 0, &fs_mgr.fl_restore_ctrl_bits) == 0)
-		return;
-
-	fs_clear_fl_restore_info(idx);
-
-	LOG_MUST(
-		"NOTICE: [%u] ID:%#x(sidx:%u), clear FL restore info, fl_restore_ctrl_bits:%#x\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits));
-}
-
-
-static void fs_do_fl_restore_proc_if_needed(const unsigned int idx)
-{
-	struct fs_fl_restore_info_st fl_restore_info = {0};
-	const unsigned int cmd_id = FSYNC_CTRL_FL_CMD_ID_FL;
-	unsigned long long curr_sys_ts = 0;
-
-	if (chk_xchg_bit_atomic(idx, 0, &fs_mgr.fl_restore_ctrl_bits) == 0)
-		return;
-
-	fs_get_fl_restore_info(idx, &fl_restore_info);
-
-#ifndef FS_UT
-	curr_sys_ts = ktime_get_boottime_ns();
-#endif
-
-	LOG_MUST(
-		"NOTICE: [%u] ID:%#x(sidx:%u), do FL restore, cmd_id:%u(NONE:%u/shutter_with_FL:%u/FL:%u), (%#x, #%u, req_id:%d, %u, %u/%u/%u/%u/%u), curr_sys_ts:%llu\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		cmd_id,
-		FSYNC_CTRL_FL_CMD_ID_NONE,
-		FSYNC_CTRL_FL_CMD_ID_EXP_WITH_FL,
-		FSYNC_CTRL_FL_CMD_ID_FL,
-		FS_ATOMIC_READ(&fs_mgr.fl_restore_ctrl_bits),
-		fl_restore_info.magic_num,
-		fl_restore_info.req_id,
-		fl_restore_info.restored_fl_lc,
-		fl_restore_info.restored_fl_lc_arr[0],
-		fl_restore_info.restored_fl_lc_arr[1],
-		fl_restore_info.restored_fl_lc_arr[2],
-		fl_restore_info.restored_fl_lc_arr[3],
-		fl_restore_info.restored_fl_lc_arr[4],
-		curr_sys_ts);
-
-	/* call back to set FL */
-	fs_cb_fsync_ctrl_to_set_fl_info(idx, cmd_id,
-		fl_restore_info.restored_fl_lc,
-		fl_restore_info.restored_fl_lc_arr, FS_HDR_MAX);
-
-	fs_clear_fl_restore_info(idx);
-}
-
-
+#if !defined(FS_UT)
 static void fs_debug_hw_sync(unsigned int idx)
 {
-#if !defined(FS_UT)
 	unsigned int arr[1] = {idx};
 
 	fs_alg_setup_frame_monitor_fmeas_data(idx);
 	frec_notify_vsync(idx);
 	fs_alg_get_vsync_data(arr, 1);
+	// fs_alg_sa_notify_vsync(idx);
+
 	hw_fs_dump_dynamic_para(idx);
-#endif
 }
-
-
-static void fs_update_notify_vsync_sof_cnt(const unsigned int idx)
-{
-	fs_mgr.notify_vsync_sof_cnt_arr[idx] = fs_mgr.sof_cnt_arr[idx];
-}
+#endif // !FS_UT
 
 
 void fs_set_debug_info_sof_cnt(const unsigned int ident,
 	const unsigned int sof_cnt)
 {
-	unsigned int idx;
+	unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+	/* error handling (unexpected case) */
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		LOG_MUST(
+			"NOTICE: [%u] %s is not register, return\n",
+			idx, REG_INFO);
 		return;
+	}
 
-	/* update debug info --- p1 sof cnt immediately */
+	/* update debug info */
 	fs_mgr.sof_cnt_arr[idx] = sof_cnt;
 	fs_alg_set_debug_info_sof_cnt(idx, sof_cnt);
-
-#ifndef REDUCE_FS_DRV_LOG
-	LOG_MUST("NOTICE: [%u] ID:%#x(sidx:%u/inf:%u), get sof_cnt:%u\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fs_get_reg_sensor_inf_idx(idx),
-		sof_cnt);
-#endif
-
-	/* check special ctrl that using p1 sof cnt (e.g., seamless switch) */
-	fs_chk_exit_seamless_switch_frame(ident);
 }
 
 
-void fs_notify_vsync(const unsigned int ident)
+void fs_notify_vsync(const unsigned int ident, const unsigned int sof_cnt)
 {
-	unsigned int idx;
+#if !defined(FS_UT)
+	unsigned int listen_vsync_usr = fs_con_get_usr_listen_ext_vsync();
+	unsigned int listen_vsync_alg = fs_con_get_listen_vsync_alg_cfg();
+	unsigned int idx = fs_get_reg_sensor_pos(ident);
 
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
+
+	if (unlikely(check_idx_valid(idx) == 0)) {
+		/* not register/streaming on */
 		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0)
+	}
+
+	if (FS_CHECK_BIT(idx, &fs_mgr.validSync_bits) == 0) {
+		/* no start frame sync, return */
 		return;
+	}
+
 	if (FS_CHECK_BIT(idx, &fs_mgr.hw_sync_bits)) {
+		/* using hw sensor sync, not doing sw sync flow */
 		fs_debug_hw_sync(idx);
 		return;
 	}
-#if defined(SUPPORT_USING_CCU) || defined(FS_UT)
-	if (frm_get_ts_src_type() != FS_TS_SRC_CCU)
-		return;
 
-
-	/* !!! start here !!! */
-	fs_alg_sa_notify_setup_all_frame_info(idx);
-	frec_notify_vsync(idx);
-	fs_alg_sa_notify_vsync(idx);
-	frec_chk_fl_pr_match_act(idx);
-
-	if (unlikely(_FS_LOG_ENABLED(LOG_FS_PF)))
-		fs_alg_sa_dump_dynamic_para(idx);
-
-	fs_do_fl_restore_proc_if_needed(idx);
-
-	/* update ctrl's p1 sof cnt for checking ctrl timing */
-	fs_update_notify_vsync_sof_cnt(idx);
-
-	/* check special ctrl that using p1 sof cnt (e.g., seamless switch) */
-	fs_chk_valid_for_doing_seamless_switch(ident);
-#endif
-}
-
-
-void fs_notify_vsync_by_tsrec(const unsigned int ident)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0)
-		return;
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC)
-		return;
-
-
-	/* !!! start here !!! */
-	/* ==> warning / becareful */
-	/* ==> below flow make sure TSREC will guarantee the order */
-	/* ==> of ctrl (HW pre-latch by tsrec >> notify vsync by tsrec) */
-	/* update ctrl's p1 sof cnt for checking ctrl timing */
-	fs_update_notify_vsync_sof_cnt(idx);
-
-	/* check special ctrl that using p1 sof cnt (e.g., seamless switch) */
-	fs_chk_valid_for_doing_seamless_switch(ident);
-}
-
-
-void fs_notify_sensor_hw_pre_latch_by_tsrec(const unsigned int ident)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0)
-		return;
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC)
-		return;
-
-
-	/* !!! start here !!! */
-	/* below function using sensor recorder for replacement */
-	// fs_alg_sa_notify_setup_all_frame_info(idx);
-	frec_notify_vsync(idx); // sensor recorder hw pre-latch
-
-	fs_do_fl_restore_proc_if_needed(idx);
-}
-
-
-void fs_receive_tsrec_timestamp_info(const unsigned int ident,
-	const struct mtk_cam_seninf_tsrec_timestamp_info *ts_info)
-{
-	unsigned int idx;
-
-	/* get registered idx and check if it is valid */
-	if (unlikely(fs_g_registered_idx_by_ident(ident, &idx, __func__)))
-		return;
-	if (FS_CHECK_BIT(idx, &fs_mgr.streaming_bits) == 0)
-		return;
-	if (unlikely(ts_info == NULL)) {
-		LOG_MUST(
-			"ERROR: get non-valid input, ts_info:%p, return\n",
-			ts_info);
+	if (FS_CHECK_BIT(idx, &fs_mgr.hw_sync_bits)) {
+		/* using hw sensor sync, not doing sw sync flow */
+		fs_debug_hw_sync(idx);
 		return;
 	}
-	/* save tsrec timestamp info even if not using tsrec ts info */
-	frm_receive_tsrec_timestamp_info(idx, ts_info);
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC)
+
+	/* check listen to ext vysnc or not */
+	if (!(listen_vsync_usr || listen_vsync_alg))
 		return;
 
 
-	/* !!! start here !!! */
-	/* call this function after receive TSREC timestamp info */
+#if !defined(QUERY_CCU_TS_AT_SOF)
+	fs_set_shutter(&fs_mgr.pf_ctrl[idx]);
+#else
+	fs_alg_sa_notify_setup_all_frame_info(idx);
+
+	frec_notify_vsync(idx);
 	fs_alg_sa_notify_vsync(idx);
-	frec_chk_fl_pr_match_act(idx);
-
-	if (unlikely(_FS_LOG_ENABLED(LOG_FS_PF)))
-		if (FS_CHECK_BIT(idx, &fs_mgr.enSync_bits))
-			fs_alg_sa_dump_dynamic_para(idx);
-}
+#endif // QUERY_CCU_TS_AT_SOF
 
 
-unsigned int fs_is_ts_src_type_tsrec(void)
-{
-	return (frm_get_ts_src_type() == FS_TS_SRC_TSREC);
+	/* update debug info --- sof cnt */
+	fs_set_debug_info_sof_cnt(ident, sof_cnt);
+
+
+	/* check special ctrl (e.g., seamless switch) */
+	fs_chk_valid_for_doing_seamless_switch(ident);
+	fs_chk_exit_seamless_switch_frame(ident);
+
+#endif // !FS_UT
 }
 
 
@@ -3466,6 +3546,10 @@ unsigned int fs_is_ts_src_type_tsrec(void)
  */
 unsigned int fs_sync_frame(unsigned int flag)
 {
+#if defined(FS_UT)
+	unsigned int pf_log_tracer = 1;
+#endif
+
 	enum FS_STATUS status = get_fs_status();
 	int valid_sync = FS_ATOMIC_READ(&fs_mgr.validSync_bits);
 
@@ -3474,7 +3558,7 @@ unsigned int fs_sync_frame(unsigned int flag)
 	/* user cmd force disable frame-sync set_sync */
 	if (fs_con_chk_force_to_ignore_set_sync())
 		return 0;
-#endif
+#endif // FS_UT
 
 #ifdef SUPPORT_FS_NEW_METHOD
 	if (FS_READ_BITS(&fs_mgr.hw_sync_bits) == 0
@@ -3483,7 +3567,7 @@ unsigned int fs_sync_frame(unsigned int flag)
 		/* Only using SW soltuion and using SA algo for Frame-Sync */
 		return 0;
 	}
-#endif
+#endif // SUPPORT_FS_NEW_METHOD
 
 
 	/* check sync frame start/end */
@@ -3496,7 +3580,7 @@ unsigned int fs_sync_frame(unsigned int flag)
 			return 0;
 		}
 
-		if (unlikely(_FS_LOG_ENABLED(LOG_FS_PF)))
+		if (unlikely(pf_log_tracer))
 			fs_dump_status(-1, flag, __func__, "Start:1");
 
 		/* return the number of valid sync sensors */
@@ -3516,7 +3600,7 @@ unsigned int fs_sync_frame(unsigned int flag)
 
 		if (likely(fs_mgr.trigger_ctrl_bits)) {
 			/* framesync trigger DONE */
-			if (unlikely(_FS_LOG_ENABLED(LOG_FS_PF)))
+			if (pf_log_tracer)
 				fs_dump_status(-1, flag, __func__, "Start:0 DONE");
 		} else {
 			/* framesync trigger FAIL */
@@ -3536,24 +3620,67 @@ EXPORT_SYMBOL(fs_sync_frame);
 
 
 
+#ifdef FS_SENSOR_CCU_IT
+/******************************************************************************/
+// Frame Sync IT (FS_Drv + FRM + Adaptor + Sensor Driver + CCU) function
+/******************************************************************************/
+static void fs_single_cam_IT(unsigned int idx, unsigned int line_time_ns)
+{
+	unsigned int idxs[TG_MAX_NUM] = {0};
+	unsigned int fl_lc = 0;
+
+	/* 1. query timestamp from CCU */
+	idxs[0] = idx;
+
+	/* get Vsync data by calling fs_algo func to call Frame Monitor */
+	if (fs_alg_get_vsync_data(idxs, 1))
+		LOG_INF("[FS IT] ERROR: Get Vsync data ERROR\n");
+
+
+	/* 2. set FL regularly for testing */
+	fl_lc = fl_table[fl_table_idxs[idx]];
+	fl_lc = convert2LineCount(line_time_ns, fl_lc);
+
+	/* log print info */
+	LOG_INF("[FS IT] [%u] ID:%#x(sidx:%u) set FL:%u(%u), lineTimeInNs:%u\n",
+		idx,
+		fs_get_reg_sensor_id(idx),
+		fs_get_reg_sensor_idx(idx),
+		fl_table[fl_table_idxs[idx]],
+		fl_lc,
+		line_time_ns);
+
+	fl_table_idxs[idx] = (fl_table_idxs[idx] + 1) % FL_TABLE_SIZE;
+
+	/* all framelength operation must use this API */
+	fs_set_framelength_lc(idx, fl_lc);
+
+
+	/* 3. clear pf_ctrl_bits data of this idx */
+	fs_set_status_bits(idx, 0, &fs_mgr.pf_ctrl_bits);
+}
+#endif // FS_SENSOR_CCU_IT
+/******************************************************************************/
+
+
+
+
+
 /******************************************************************************/
 // Frame Sync entry function
 /******************************************************************************/
 // export some Frame Sync member function.
 static struct FrameSync frameSync = {
-	fs_register_sensor,
-	fs_unregister_sensor,
 	fs_streaming,
 	fs_set_sync,
 	fs_sa_set_user_async_master,
 	fs_sync_frame,
 	fs_set_shutter,
 	fs_update_shutter,
-	fs_update_frame_length,
 	fs_update_tg,
 	fs_update_target_tg,
 	fs_update_auto_flicker_mode,
-	fs_update_min_fl_lc,
+	fs_update_min_framelength_lc,
 	fs_set_extend_framelength,
 	fs_chk_exit_seamless_switch_frame,
 	fs_chk_valid_for_doing_seamless_switch,
@@ -3564,14 +3691,9 @@ static struct FrameSync frameSync = {
 	fs_mstream_en,
 	fs_set_debug_info_sof_cnt,
 	fs_notify_vsync,
-	fs_notify_vsync_by_tsrec,
-	fs_notify_sensor_hw_pre_latch_by_tsrec,
-	fs_receive_tsrec_timestamp_info,
 	fs_is_set_sync,
 	fs_is_hw_sync,
-	fs_get_fl_record_info,
-	fs_clear_fl_restore_status_if_needed,
-	fs_is_ts_src_type_tsrec,
+	fs_get_fl_record_info
 };
 
 
@@ -3585,26 +3707,28 @@ static struct FrameSync frameSync = {
  */
 #if !defined(FS_UT)
 unsigned int FrameSyncInit(struct FrameSync **pframeSync, struct device *dev)
-#else /* ==> FS_UT */
-unsigned int FrameSyncInit(struct FrameSync **pframeSync)
-#endif
+#else // FS_UT
+unsigned int FrameSyncInit(struct FrameSync (**pframeSync))
+#endif // FS_UT
 {
 	int ret = 0;
 
 	/* check NULL pointer */
-	if (unlikely(pframeSync == NULL)) {
-		LOG_MUST("ERROR: pframeSync is NULL, return 1");
-		return 1;
+	if (pframeSync == NULL) {
+		LOG_MUST(
+			"ERROR: pframeSync is NULL, return");
+		ret = 1;
+
+		return ret;
 	}
 
-	fs_init();
-	frm_init();
 
+	fs_init();
 	*pframeSync = &frameSync;
 
 #if !defined(FS_UT)
 	ret = fs_con_create_sysfs_file(dev);
-#endif
+#endif // FS_UT
 
 	return ret;
 }

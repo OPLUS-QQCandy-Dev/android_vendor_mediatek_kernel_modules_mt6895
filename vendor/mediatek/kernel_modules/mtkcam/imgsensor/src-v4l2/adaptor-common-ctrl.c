@@ -50,6 +50,35 @@ int g_stagger_info(struct adaptor_ctx *ctx,
 	return ret;
 }
 
+u32 g_scenario_exposure_cnt(struct adaptor_ctx *ctx, int scenario)
+{
+	u32 result = 1, len = 0;
+	union feature_para para;
+	struct mtk_stagger_info info = {0};
+	int ret = 0;
+
+	para.u64[0] = scenario;
+	para.u64[1] = 0;
+	subdrv_call(ctx, feature_control,
+		    SENSOR_FEATURE_GET_EXPOSURE_COUNT_BY_SCENARIO,
+		    para.u8, &len);
+	if (para.u64[1]) {
+		result = (u32) para.u64[1];
+		adaptor_logd(ctx, "scenario exp count = %u\n", result);
+		return result;
+	}
+	info.scenario_id = SENSOR_SCENARIO_ID_NONE;
+	ret = g_stagger_info(ctx, scenario, &info);
+	if (!ret) {
+		/* non-stagger mode, the info count would be 0, it's same as 1 */
+		if (info.count == 0)
+			info.count = 1;
+		result = info.count;
+	}
+	adaptor_logd(ctx, "exp count by stagger info = %u\n", result);
+	return result;
+}
+
 int g_stagger_scenario(struct adaptor_ctx *ctx,
 							  int scenario,
 							  struct mtk_stagger_target_scenario *info)
@@ -72,38 +101,6 @@ int g_stagger_scenario(struct adaptor_ctx *ctx,
 	info->target_scenario_id = (u32)para.u64[2];
 
 	return ret;
-}
-
-u32 g_scenario_exposure_cnt(struct adaptor_ctx *ctx, int scenario)
-{
-	u32 result = 1, len = 0;
-	union feature_para para;
-	struct mtk_stagger_info info = {0};
-	int ret = 0;
-
-	para.u64[0] = scenario;
-	para.u64[1] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_EXPOSURE_COUNT_BY_SCENARIO,
-		para.u8, &len);
-	if (para.u64[1]) {
-		result = (u32) para.u64[1];
-		adaptor_logd(ctx, "scenario exp count = %u\n", result);
-		return result;
-	}
-
-	info.scenario_id = SENSOR_SCENARIO_ID_NONE;
-	ret = g_stagger_info(ctx, scenario, &info);
-	if (!ret) {
-		/* non-stagger mode, the info count would be 0, it's same as 1 */
-		if (info.count == 0)
-			info.count = 1;
-		result = info.count;
-	}
-
-	adaptor_logd(ctx, "exp count by stagger info = %u\n", result);
-	return result;
 }
 
 int g_max_exposure(struct adaptor_ctx *ctx,
@@ -152,7 +149,6 @@ u32 g_sensor_margin(struct adaptor_ctx *ctx, unsigned int scenario)
 	struct mtk_stagger_info info = {0};
 	u32 len = 0;
 	u32 mode_exp_cnt = 1;
-	const struct subdrv_mode_struct *mode_st = NULL;
 
 	// para.u64[0] = ctx->cur_mode->id;
 	para.u64[0] = scenario;
@@ -163,47 +159,22 @@ u32 g_sensor_margin(struct adaptor_ctx *ctx, unsigned int scenario)
 		    para.u8, &len);
 	info.scenario_id = SENSOR_SCENARIO_ID_NONE;
 
-	if (unlikely(ctx->subctx.s_ctx.mode == NULL))
-		return para.u64[2];
+	// if (!g_stagger_info(ctx, ctx->cur_mode->id, &info))
+	if (!g_stagger_info(ctx, scenario, &info))
+		mode_exp_cnt = info.count;
 
-	/* get the mode's const pointer of the scenario_id */
-	mode_st = &ctx->subctx.s_ctx.mode[scenario];
+	/* no vc info case, it is 1 exposure */
+	if (mode_exp_cnt == 0)
+		mode_exp_cnt = 1;
 
-	switch (mode_st->hdr_mode) {
-	case HDR_RAW_STAGGER:
-		// if (!g_stagger_info(ctx, ctx->cur_mode->id, &info))
-		if (!g_stagger_info(ctx, scenario, &info))
-			mode_exp_cnt = info.count;
-
-		/* no vc info case, it is 1 exposure */
-		if (mode_exp_cnt == 0)
-			mode_exp_cnt = 1;
-
-		// XXX: para.u64[2] is single line and single exp based
-		// convert to multi line and multi exp based
-		return (para.u64[2] * mode_exp_cnt * mode_exp_cnt);
-	case HDR_RAW_LBMF:
-		// if (!g_stagger_info(ctx, ctx->cur_mode->id, &info))
-		if (!g_stagger_info(ctx, scenario, &info))
-			mode_exp_cnt = info.count;
-
-		/* no vc info case, it is 1 exposure */
-		if (mode_exp_cnt == 0)
-			mode_exp_cnt = 1;
-
-		// XXX: para.u64[2] is single line and single exp based
-		// convert to single line and multi exp based
-		return (para.u64[2] * mode_exp_cnt);
-	default:
-		return para.u64[2];
-	}
+	return (para.u64[2] * mode_exp_cnt);
 }
 
-int g_sensor_fine_integ_line(struct adaptor_ctx *ctx,
+u32 g_sensor_fine_integ_line(struct adaptor_ctx *ctx,
 	const unsigned int scenario)
 {
 	union feature_para para;
-	int fine_integ_line = 0;
+	u32 fine_integ_line = 0;
 	u32 len = 0;
 
 	// para.u64[0] = ctx->cur_mode->id;
@@ -215,84 +186,4 @@ int g_sensor_fine_integ_line(struct adaptor_ctx *ctx,
 		para.u8, &len);
 
 	return fine_integ_line;
-}
-
-u32 g_sensor_stagger_type(struct adaptor_ctx *ctx,
-	const u32 scenario_id, enum IMGSENSOR_HDR_SUPPORT_TYPE_ENUM *p_type)
-{
-	if (unlikely(!chk_is_valid_scenario_id(ctx, scenario_id, __func__)))
-		return 0;
-	if (unlikely(ctx->subctx.s_ctx.mode == NULL))
-		return 0;
-
-	/* check for stagger mode */
-	if (ctx->subctx.s_ctx.mode[scenario_id].hdr_mode != HDR_RAW_STAGGER)
-		return 0;
-	/* check for stagger type */
-	if (ctx->subctx.s_ctx.hdr_type & HDR_SUPPORT_STAGGER_FDOL)
-		*p_type = HDR_SUPPORT_STAGGER_FDOL;
-	else if (ctx->subctx.s_ctx.hdr_type & HDR_SUPPORT_STAGGER_DOL)
-		*p_type = HDR_SUPPORT_STAGGER_DOL;
-	else if (ctx->subctx.s_ctx.hdr_type & HDR_SUPPORT_STAGGER_NDOL)
-		*p_type = HDR_SUPPORT_STAGGER_NDOL;
-	else
-		return 0;
-
-	return 1;
-}
-
-u32 g_sensor_dcg_property(struct adaptor_ctx *ctx, const u32 scenario_id)
-{
-	const struct subdrv_mode_struct *mode_st = NULL;
-
-	if (unlikely(!chk_is_valid_scenario_id(ctx, scenario_id, __func__)))
-		return 0;
-	if (unlikely(ctx->subctx.s_ctx.mode == NULL))
-		return 0;
-
-	/* get the mode's const pointer of the scenario_id */
-	mode_st = &ctx->subctx.s_ctx.mode[scenario_id];
-
-	if (mode_st->dcg_info.dcg_mode == IMGSENSOR_DCG_NONE)
-		return 0;
-
-	return 1;
-}
-
-u32 g_sensor_lbmf_property(struct adaptor_ctx *ctx, const u32 scenario_id,
-	struct adaptor_sensor_lbmf_property_st *prop)
-{
-	const struct subdrv_mode_struct *mode_st = NULL;
-
-	if (unlikely(!chk_is_valid_scenario_id(ctx, scenario_id, __func__)))
-		return 0;
-	if (unlikely(ctx->subctx.s_ctx.mode == NULL))
-		return 0;
-
-	/* get the mode's const pointer of the scenario_id */
-	mode_st = &ctx->subctx.s_ctx.mode[scenario_id];
-
-	if (mode_st->hdr_mode != HDR_RAW_LBMF)
-		return 0;
-
-	/* fill in the lbmf property st */
-	prop->exp_cnt = g_scenario_exposure_cnt(ctx, scenario_id);
-	prop->exp_order = mode_st->exposure_order_in_lbmf;
-	prop->mode_type = mode_st->mode_type_in_lbmf;
-
-	/* checking property */
-	if (unlikely(prop->exp_order == IMGSENSOR_LBMF_EXPOSURE_ORDER_SUPPORT_NONE)) {
-		adaptor_logi(ctx,
-			"ERROR: s_ctx.mode[%u]:(hdr_mode:%u (HDR_RAW_LBMF:%u), but exposure_order_in_lbmf:%u (SUPPORT_NONE:%u/LE:%u/SE:%u)), return 0\n",
-			scenario_id,
-			mode_st->hdr_mode,
-			HDR_RAW_LBMF,
-			mode_st->exposure_order_in_lbmf,
-			IMGSENSOR_LBMF_EXPOSURE_ORDER_SUPPORT_NONE,
-			IMGSENSOR_LBMF_EXPOSURE_LE_FIRST,
-			IMGSENSOR_LBMF_EXPOSURE_SE_FIRST);
-		return 0;
-	}
-
-	return 1;
 }

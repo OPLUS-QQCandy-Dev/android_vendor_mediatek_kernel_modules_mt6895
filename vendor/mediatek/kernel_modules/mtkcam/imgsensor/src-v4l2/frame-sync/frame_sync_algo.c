@@ -11,17 +11,16 @@
 #include <linux/module.h>   /* Needed by all modules */
 #include <linux/kernel.h>   /* Needed for KERN_INFO */
 #include <linux/slab.h>     /* Needed by memory allocate */
-#include <linux/string.h>
-#endif
 
-#include "frame_sync_trace.h"
+#include <linux/string.h>
+#endif // FS_UT
+
 #include "frame_sync_algo.h"
 #include "frame_monitor.h"
-#include "sensor_recorder.h"
 
 #if !defined(FS_UT)
 #include "frame_sync_console.h"
-#endif
+#endif // FS_UT
 
 
 /******************************************************************************/
@@ -31,7 +30,6 @@
 
 #define REDUCE_FS_ALGO_LOG
 #define PFX "FrameSyncAlgo"
-#define FS_LOG_DBG_DEF_CAT LOG_FS_ALGO
 /******************************************************************************/
 
 
@@ -39,10 +37,12 @@
 /******************************************************************************/
 // Lock
 /******************************************************************************/
-#ifndef FS_UT
-#include <linux/spinlock.h>
-static DEFINE_SPINLOCK(fs_alg_sa_dynamic_para_op_lock);
-static DEFINE_SPINLOCK(fs_alg_sa_dynamic_fps_op_lock);
+#ifdef FS_UT
+#include <pthread.h>
+static pthread_mutex_t fs_algo_sa_proc_mutex_lock = PTHREAD_MUTEX_INITIALIZER;
+#else
+#include <linux/mutex.h>
+static DEFINE_MUTEX(fs_algo_sa_proc_mutex_lock);
 #endif // FS_UT
 /******************************************************************************/
 #endif // SUPPORT_FS_NEW_METHOD
@@ -55,49 +55,30 @@ static DEFINE_SPINLOCK(fs_alg_sa_dynamic_fps_op_lock);
 // Frame Sync Instance Structure (private structure)
 /******************************************************************************/
 #ifdef SUPPORT_FS_NEW_METHOD
-struct fs_dynamic_fps_record_st {
-	unsigned int magic_num;
-	int req_id;
-
-	unsigned int pure_min_fl_us;
-	unsigned int min_fl_us;
-	unsigned int target_min_fl_us;
-};
-
-
-/* structure for FrameSync StandAlone (SA) mode using */
+/*
+ * structure for FrameSync StandAlone (SA) mode using
+ */
 struct FrameSyncDynamicPara {
 	/* serial number for each dynamic paras */
 	unsigned int magic_num;
 
-	/* adjust diff info */
+	/* per-frame status variables */
 	int master_idx;
-	unsigned int ref_m_idx_magic_num;
+	int ref_m_idx_magic_num;
 	unsigned int ask_for_chg;       // if finally ask FS DRV switch to master
 	unsigned int chg_master;        // if request to change to master
-	unsigned int adj_or_not;
-	unsigned int need_auto_restore_fl;
 	long long adj_diff_m;
 	long long adj_diff_s;
-	long long adj_diff_final;
+	unsigned int adj_or_not;
 
-	/* frame length info */
-	/* ==> Frame-Sync view --- multiply by f_cell */
-	unsigned int pure_min_fl_lc;    // max((exp+margin),user-min_fl)
-	unsigned int pure_min_fl_us;    // max((exp+margin),user-min_fl)
-	unsigned int min_fl_us;         // max((exp+margin),user-min_fl)+flk
-	unsigned int target_min_fl_us;  // FPS sync result => a frame block size
-	unsigned int unstable_fps;
-	/* ==> sensor view --- output value for sensor */
-	unsigned int out_fl_us_init;    // FPS sync output / async min output
-	unsigned int out_fl_us;         // final output
-	unsigned int stable_fl_us;
+	/* for current pf ctrl, min suitable frame length for stable sync */
+	unsigned int pure_min_fl_us;    // max((exp+margin), user-cofig-min_fl)
+	unsigned int min_fl_us;         // max((exp+margin), user-cofig-min_fl)+flk
+	unsigned int target_min_fl_us;  // FPS sync result
+	unsigned int stable_fl_us;      // same as out_fl_us
 
 	/* predicted frame length (0:current / 1:next) */
 	unsigned int pred_fl_us[2];
-	unsigned int pred_next_exp_rd_offset_us[FS_HDR_MAX];
-	unsigned int pred_fl_err_chk_bits_m;
-	long long pred_fl_err_us_m;
 
 	/* sync target ts bias (for feature that sync to non-LE) */
 	unsigned int ts_bias_us;
@@ -109,18 +90,14 @@ struct FrameSyncDynamicPara {
 
 	/* total dalta (without adding timestamp diff) */
 	unsigned int delta;
-	unsigned int async_m_delta;
 
 	/* timestamp info */
-	unsigned long long cur_tick;    // current tick at querying data
-	unsigned long long last_ts;     // last timestamp at querying data
+	unsigned int cur_tick;          // current tick at querying data
+	unsigned int last_ts;           // last timestamp at querying data
 	unsigned int vsyncs;            // passed vsync counts
 
 	/* fs SA mode cfg */
 	struct fs_sa_cfg sa_cfg;
-
-	/* debug variables */
-	int req_id;                      // from mtk hdr ae structure
 };
 
 
@@ -133,12 +110,9 @@ struct FrameSyncStandAloneInst {
 	/* serial number for each dynamic paras */
 	unsigned int magic_num[SENSOR_MAX_NUM];
 
+
 	/* all sensor shared dynamic paras for FS SA mode */
 	struct FrameSyncDynamicPara dynamic_paras[SENSOR_MAX_NUM];
-
-	FS_Atomic_T unstable_fps_bits;
-	struct fs_dynamic_fps_record_st dynamic_fps_recs[SENSOR_MAX_NUM];
-	struct fs_dynamic_fps_record_st last_dynamic_fps_recs[SENSOR_MAX_NUM];
 };
 static struct FrameSyncStandAloneInst fs_sa_inst;
 #endif // SUPPORT_FS_NEW_METHOD
@@ -180,7 +154,7 @@ struct FrameSyncInst {
 //----------------------------------------------------------------------------//
 
 	/* IOCTRL CID ANTI_FLICKER */
-	unsigned int flicker_en;        // move to perframe_st
+	unsigned int flicker_en:1;      // move to perframe_st
 
 //---------------------------- fs_perframe_st --------------------------------//
 	/* IOCTRL CID SHUTTER_FRAME_LENGTH */
@@ -194,15 +168,14 @@ struct FrameSyncInst {
 
 	/* on-the-fly sensor mode change */
 	unsigned int margin_lc;
-	unsigned long long pclk;
+	unsigned int pclk;
 	unsigned int linelength;
 	unsigned int lineTimeInNs;      // ~= 10^9 * (linelength/pclk)
 	unsigned int readout_time_us;   // current mode read out time.
 
 	/* output frame length */
-	unsigned int output_fl_us;      // microsecond for algo using
 	unsigned int output_fl_lc;
-	unsigned int output_fl_lc_arr[FS_HDR_MAX];
+	unsigned int output_fl_us;      // microsecond for algo using
 //----------------------------------------------------------------------------//
 
 //---------------------------- private member --------------------------------//
@@ -234,17 +207,16 @@ struct FrameSyncInst {
 	unsigned int vsyncs_updated:1;
 
 	/* frame_record_st (record shutter and framelength settings) */
-	struct FrameRecord *p_frecs[RECORDER_DEPTH];
-	struct predicted_fl_info_st fl_info;
+	struct frame_record_st recs[RECORDER_DEPTH];
 
 	struct fs_fl_rec_st fl_rec[FS_FL_RECORD_DEPTH];
 
 
 	/* frame monitor data */
 	unsigned int vsyncs;
-	unsigned long long last_vts;
-	unsigned long long timestamps[VSYNCS_MAX];
-	unsigned long long cur_tick;
+	unsigned int last_vts;
+	unsigned int timestamps[VSYNCS_MAX];
+	unsigned int cur_tick;
 	unsigned int vdiff;
 
 	unsigned int is_nonvalid_ts:1;
@@ -263,73 +235,31 @@ static unsigned int target_min_fl_us;
 
 
 /* frame monitor data */
-static unsigned long long cur_tick;
+static unsigned int cur_tick;
 static unsigned int tick_factor;
 
 
 /* frame sync flicker table */
-#define FLK_TABLE_CNT 3
-#define FLK_TABLE_SIZE 8
-static unsigned int fs_flk_table[FLK_TABLE_CNT][FLK_TABLE_SIZE][2] = {
-	{ /* [0] => flicker_en == 1 */
-		/* 14.6 ~ 15.3 */
-		{68493, 65359},
+#define FLICKER_TABLE_SIZE 8
+static unsigned int fs_flicker_table[FLICKER_TABLE_SIZE][2] = {
 
-		/* 23.6 ~ 24.3 */
-		{42372, 41152},
+	/* 14.6 ~ 15.3 */
+	{68493, 65359},
 
-		/* 24.6 ~ 25.3 */
-		{40650, 39525},
+	/* 23.6 ~ 24.3 */
+	{42372, 41152},
 
-		/* 29.6 ~ 30.5 */
-		{33783, 32786},
+	/* 24.6 ~ 25.3 */
+	{40650, 39525},
 
-		/* 59.2 ~ 60.7 */
-		{16891, 16474},
+	/* 29.6 ~ 30.5 */
+	{33783, 32786},
 
-		/* END */
-		{0, 0}
-	},
+	/* 59.2 ~ 60.7 */
+	{16891, 16474},
 
-	{ /* [1] => flicker_en == 2 */
-		/* 14.6 ~ 15.3 */
-		{68493, 65359},
-
-		/* 23.6 ~ 24.3 */
-		{42372, 41152},
-
-		/* 24.6 ~ 25.3 */
-		{40650, 39525},
-
-		/* 29.9 ~ 30.5 */
-		{33445, 32786},
-
-		/* 59.2 ~ 60.7 */
-		{16891, 16474},
-
-		/* END */
-		{0, 0}
-	},
-
-	{ /* [2] => flicker_en == 3 */
-		/* 14.6 ~ 15.3 */
-		{68493, 65359},
-
-		/* 23.6 ~ 24.3 */
-		{42372, 41152},
-
-		/* 24.6 ~ 25.3 */
-		{40650, 39525},
-
-		/* 29.99 ~ 30.5 */
-		{33345, 32786},
-
-		/* 59.2 ~ 60.7 */
-		{16891, 16474},
-
-		/* END */
-		{0, 0}
-	}
+	/* END */
+	{0, 0}
 };
 /******************************************************************************/
 
@@ -340,127 +270,76 @@ static unsigned int fs_flk_table[FLK_TABLE_CNT][FLK_TABLE_SIZE][2] = {
 /******************************************************************************/
 // utility functions
 /******************************************************************************/
-void fs_alg_get_out_fl_info(const unsigned int idx,
-	unsigned int *p_out_fl_lc,
-	unsigned int p_out_fl_lc_arr[], const unsigned int arr_len)
+static inline unsigned int get_anti_flicker_fl(unsigned int framelength)
 {
-	if (unlikely((p_out_fl_lc == NULL) || (p_out_fl_lc_arr == NULL))) {
-		LOG_MUST(
-			"ERROR: [%u] ID:%#x(sidx:%u/inf:%u), #%u, (req:%d/%u), get nullptr of p_out_fl_lc:%p/p_out_fl_lc_arr:%p, return\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			fs_get_reg_sensor_inf_idx(idx),
-			fs_sa_inst.dynamic_paras[idx].magic_num,
-			fs_inst[idx].req_id,
-			fs_inst[idx].sof_cnt,
-			p_out_fl_lc,
-			p_out_fl_lc_arr);
-		return;
-	}
-
-	*p_out_fl_lc = fs_inst[idx].output_fl_lc;
-	memcpy(p_out_fl_lc_arr, &fs_inst[idx].output_fl_lc_arr,
-		(sizeof(unsigned int) * FS_HDR_MAX));
-}
+	unsigned int i = 0;
 
 
-static inline unsigned int chk_get_flk_en_type(const unsigned int flk_en_type,
-	const char *caller)
-{
-	/* flk_en_type: 0/1/2 */
-	unsigned int flk_en = flk_en_type;
-
-	/* error hanndling, for checking flk table boundary */
-	if (unlikely(flk_en_type > FLK_TABLE_CNT)) {
-		flk_en = 1;
-		LOG_MUST("[%s] get invalid flk_en:%u => assign to %u\n",
-			caller, flk_en_type, flk_en);
-	}
-
-	return flk_en;
-}
-
-
-static unsigned int get_anti_flicker_fl(const unsigned int flk_en_type,
-	unsigned int fl_us)
-{
-	unsigned int table_idx, flk_en;
-	unsigned int i;
-
-	/* unexpected case, call this function ONLY when FLK enable */
-	if (unlikely(flk_en_type == 0))
-		return fl_us;
-
-	flk_en = chk_get_flk_en_type(flk_en_type, __func__);
-	table_idx = flk_en - 1;
-
-	for (i = 0; i < FLK_TABLE_SIZE; ++i) {
-		if (fs_flk_table[table_idx][i][0] == 0)
+	for (i = 0; i < FLICKER_TABLE_SIZE; ++i) {
+		if (fs_flicker_table[i][0] == 0)
 			break;
-		if ((fs_flk_table[table_idx][i][0] > fl_us)
-				&& (fl_us >= fs_flk_table[table_idx][i][1])) {
-			fl_us = fs_flk_table[table_idx][i][0];
+
+		if ((fs_flicker_table[i][0] > framelength) &&
+			(framelength >= fs_flicker_table[i][1])) {
+
+			framelength = fs_flicker_table[i][0];
 			break;
 		}
 	}
 
-	return fl_us;
+
+	return framelength;
 }
 
 
-static void g_flk_fl_and_flk_diff(const unsigned int idx,
-	unsigned int *p_fl_us, unsigned int *p_flk_diff,
-	const unsigned int sync_flk_en)
+static inline unsigned int check_sync_flicker_en_status(unsigned int idx)
 {
-	const unsigned int fl_us_orig = *p_fl_us;
-	unsigned int fl_us = *p_fl_us, flk_diff = 0;
-	unsigned int i;
-
-	/* check flk EN on itself */
-	if (fs_inst[idx].flicker_en) {
-		fl_us = get_anti_flicker_fl(fs_inst[idx].flicker_en, fl_us_orig);
-		flk_diff = fl_us - fl_us_orig;
-	}
-
-	/* check flk EN on other sensors */
-	if (sync_flk_en) {
-		for (i = 0; i < SENSOR_MAX_NUM; ++i) {
-			const unsigned int flk_en = fs_inst[i].flicker_en;
-			unsigned int temp_fl_us;
-
-			if (flk_en == 0)
-				continue;
-
-			temp_fl_us = get_anti_flicker_fl(flk_en, fl_us_orig);
-			if (temp_fl_us > fl_us) {
-				fl_us = temp_fl_us;
-				flk_diff = fl_us - fl_us_orig;
-			}
-		}
-	}
-
-	/* copy/sync results */
-	*p_fl_us = fl_us;
-	*p_flk_diff = flk_diff;
-}
-
-
-/*static*/ unsigned int chk_if_need_to_sync_flk_en_status(const unsigned int idx)
-{
+	unsigned int i = 0;
 	unsigned int flk_en_fdelay = (0 - 1);
-	unsigned int i;
+
 
 	/* find out min fdelay of all flk_en */
 	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
 		if (fs_inst[i].flicker_en > 0) {
-			/* find out min. fdelay of flicker EN sensors */
 			if (fs_inst[i].fl_active_delay < flk_en_fdelay)
 				flk_en_fdelay = fs_inst[i].fl_active_delay;
 		}
 	}
 
+
 	return (fs_inst[idx].fl_active_delay < flk_en_fdelay) ? 0 : 1;
+}
+
+
+static inline void check_fl_boundary(unsigned int idx)
+{
+	unsigned int buf_fl_lc = 0, buf_fl_us = 0;
+
+
+	/* check framelength boundary */
+	if (fs_inst[idx].output_fl_lc > fs_inst[idx].max_fl_lc) {
+		buf_fl_lc = fs_inst[idx].output_fl_lc;
+		buf_fl_us = fs_inst[idx].output_fl_us;
+
+
+		/* reset fl_lc and fl_us to maximum value */
+		fs_inst[idx].output_fl_lc = fs_inst[idx].max_fl_lc;
+		fs_inst[idx].output_fl_us = convert2TotalTime(
+					fs_inst[idx].lineTimeInNs,
+					fs_inst[idx].output_fl_lc);
+
+
+		/* log warning (this case will break sync) */
+		LOG_PR_WARN(
+			"WARNING: [%u] ID:%#x(sidx:%u), set fl:%u(%u), but reaches max_fl:%u(%u)\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx,
+			buf_fl_us,
+			buf_fl_lc,
+			fs_inst[idx].output_fl_us,
+			fs_inst[idx].output_fl_lc);
+	}
 }
 
 
@@ -470,14 +349,28 @@ static inline unsigned int check_fs_inst_vsync_data_valid(
 	unsigned int i = 0;
 	unsigned int ret = 1; // valid -> 1 / non-valid -> 0
 
+
 	for (i = 0; i < len; ++i) {
 		unsigned int idx = solveIdxs[i];
 
+
 		/* valid -> ret = 1 (not be changed) */
 		/* non-valid -> ret = 0, and keep it being 0 */
-		if (fs_inst[idx].last_vts == 0)
+		if (fs_inst[idx].last_vts == 0) {
 			ret = 0;
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+			LOG_PR_ERR(
+				"ERROR: [%u] ID:%#x(sidx:%u), last vts:%u\n",
+				idx,
+				fs_inst[idx].sensor_id,
+				fs_inst[idx].sensor_idx,
+				fs_inst[idx].last_vts);
+#endif // REDUCE_FS_ALGO_LOG
+
+		}
 	}
+
 
 	return ret;
 }
@@ -496,91 +389,44 @@ static inline unsigned int get_valid_frame_cell_size(unsigned int idx)
 	return (fs_inst[idx].frame_cell_size > 1)
 		? (fs_inst[idx].frame_cell_size) : 1;
 }
-#endif
+#endif // SUPPORT_FS_NEW_METHOD
 
 
-static inline void chk_fl_boundary(const unsigned int idx,
-	unsigned int *p_fl_lc, const char *caller)
+/*
+ * all framelength operation must use this API
+ */
+static inline void set_fl_us(unsigned int idx, unsigned int us)
 {
-	if (unlikely(*p_fl_lc > fs_inst[idx].max_fl_lc)) {
-		LOG_MUST(
-			"[%s] ERROR: [%u] ID:%#x(sidx:%u), want to set fl:%u(%u), but reaches max_fl:%u(%u)\n",
-			caller,
-			idx,
-			fs_inst[idx].sensor_id,
-			fs_inst[idx].sensor_idx,
-			convert2TotalTime(
-				fs_inst[idx].lineTimeInNs,
-				*p_fl_lc),
-			*p_fl_lc,
-			convert2TotalTime(
-				fs_inst[idx].lineTimeInNs,
-				fs_inst[idx].max_fl_lc),
-			fs_inst[idx].max_fl_lc);
-
-		*p_fl_lc = fs_inst[idx].max_fl_lc;
-	}
-}
+	/* 1. set / update framelength value */
+	fs_inst[idx].output_fl_us = us;
+	fs_inst[idx].output_fl_lc = convert2LineCount(
+					fs_inst[idx].lineTimeInNs,
+					fs_inst[idx].output_fl_us);
 
 
-static void chk_fl_restriction(const unsigned int idx, unsigned int *p_fl_lc,
-	const char *caller)
-{
-	/* check extend frame length had been set */
-	if (unlikely(fs_inst[idx].extend_fl_lc != 0)) {
-		*p_fl_lc += fs_inst[idx].extend_fl_lc;
-		LOG_MUST(
-			"[%s] NOTICE: [%u] ID:%#x(sidx:%u), set fl to %u(%u) due to receive ext_fl:%u(%u))\n",
-			caller,
-			idx,
-			fs_inst[idx].sensor_id,
-			fs_inst[idx].sensor_idx,
-			convert2TotalTime(
-				fs_inst[idx].lineTimeInNs,
-				*p_fl_lc),
-			*p_fl_lc,
-			fs_inst[idx].extend_fl_us,
-			fs_inst[idx].extend_fl_lc);
-	}
-
-	/* check frame length register boundary (max) */
-	chk_fl_boundary(idx, p_fl_lc, __func__);
-}
+#ifndef REDUCE_FS_ALGO_LOG
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), set fl:%u(%u)\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		fs_inst[idx].output_fl_us,
+		fs_inst[idx].output_fl_lc);
+#endif // REDUCE_FS_ALGO_LOG
 
 
-static void get_valid_fl_lc_info(const unsigned int idx, unsigned int *p_fl_lc,
-	unsigned int fl_lc_arr[], const unsigned int arr_len)
-{
-	/* check frame length register boundary (max) */
-	chk_fl_boundary(idx, p_fl_lc, __func__);
-
-	/* ==> for LB-MF sensor */
-	if (fs_inst[idx].p_frecs[0]->m_exp_type == MULTI_EXP_TYPE_LBMF) {
-		frec_g_valid_min_fl_arr_val_for_lut(
-			idx, fs_inst[idx].p_frecs[0],
-			*p_fl_lc, fl_lc_arr, arr_len);
-	}
-}
+	/* 2. check framelength boundary */
+	check_fl_boundary(idx);
 
 
-static void set_fl_us(const unsigned int idx, const unsigned int us)
-{
-	const unsigned int line_time = fs_inst[idx].lineTimeInNs;
-	unsigned int fl_lc = convert2LineCount(line_time, us);
-	unsigned int fl_lc_arr[FS_HDR_MAX] = {0};
+	/* 3. update result to frame recorder for predicted fl used */
+	// *fs_inst[idx].recs[0].framelength_lc = fs_inst[idx].output_fl_lc;
 
-	get_valid_fl_lc_info(idx, &fl_lc, fl_lc_arr, FS_HDR_MAX);
-
-	/* setup out FL values */
-	fs_inst[idx].output_fl_lc = fl_lc;
-	fs_inst[idx].output_fl_us = convert2TotalTime(line_time, fl_lc);
-	/* ==> for LB-MF sensor */
-	memcpy(fs_inst[idx].output_fl_lc_arr, fl_lc_arr,
-		(sizeof(unsigned int) * FS_HDR_MAX));
 
 #ifdef FS_UT
-	frm_set_sensor_curr_fl_us(idx, fs_inst[idx].output_fl_us);
-#endif
+	/* N. set frame monitor sensor_curr_fl_us for FS_UT timestamp */
+	frm_set_sensor_curr_fl_us(idx, us);
+#endif // FS_UT
 }
 
 
@@ -595,17 +441,66 @@ static void set_fl_us(const unsigned int idx, const unsigned int us)
  *      could be "def_min_fl_lc" ( like sensor driver write_shutter() function )
  *      or "min_fl_lc" ( for frame sync dynamic FPS ).
  */
-static unsigned int calc_min_fl_lc(const unsigned int idx,
-	const unsigned int min_fl_lc, const enum predicted_fl_label label)
+static unsigned int calc_min_fl_lc(
+	unsigned int idx, unsigned int min_fl_lc)
 {
 	unsigned int output_fl_lc = 0;
+	unsigned int shutter_margin =
+			fs_inst[idx].shutter_lc + fs_inst[idx].margin_lc;
 
-	output_fl_lc =
-		frec_g_valid_min_fl_lc_for_shutters_by_frame_rec(
-			idx, fs_inst[idx].p_frecs[0],
-			min_fl_lc, label);
 
-	chk_fl_restriction(idx, &output_fl_lc, __func__);
+	/* calculate appropriate min framelength */
+	if (shutter_margin > min_fl_lc)
+		output_fl_lc = shutter_margin;
+	else
+		output_fl_lc = min_fl_lc;
+
+
+	if (fs_inst[idx].hdr_exp.mode_exp_cnt > 1) {
+		/* STG FLL constraints */
+		output_fl_lc =
+			(output_fl_lc > fs_inst[idx].readout_min_fl_lc)
+			? output_fl_lc : fs_inst[idx].readout_min_fl_lc;
+	}
+
+
+	/* check extend frame length had been set */
+	if (fs_inst[idx].extend_fl_lc != 0) {
+		output_fl_lc += fs_inst[idx].extend_fl_lc;
+
+		LOG_INF(
+			"[%u] ID:%#x(sidx:%u), set fl to %u(%u) due to ext_fl:%u(%u))\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx,
+			convert2TotalTime(
+				fs_inst[idx].lineTimeInNs,
+				output_fl_lc),
+			output_fl_lc,
+			fs_inst[idx].extend_fl_us,
+			fs_inst[idx].extend_fl_lc);
+	}
+
+
+	/* framelength boundary check */
+	if (output_fl_lc > fs_inst[idx].max_fl_lc) {
+		LOG_INF(
+			"WARNING: [%u] ID:%#x(sidx:%u), set fl:%u(%u), but reaches max_fl:%u(%u)\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx,
+			convert2TotalTime(
+				fs_inst[idx].lineTimeInNs,
+				output_fl_lc),
+			output_fl_lc,
+			convert2TotalTime(
+				fs_inst[idx].lineTimeInNs,
+				fs_inst[idx].max_fl_lc),
+			fs_inst[idx].max_fl_lc);
+
+		output_fl_lc = fs_inst[idx].max_fl_lc;
+	}
+
 
 	return output_fl_lc;
 }
@@ -632,8 +527,7 @@ unsigned int fs_alg_write_shutter(unsigned int idx)
 
 	/* get appropriate min framelength base on shutter */
 	fs_inst[idx].output_fl_lc =
-		// calc_min_fl_lc(idx, fs_inst[idx].def_min_fl_lc, PREDICT_STABLE_FL);
-		calc_min_fl_lc(idx, fs_inst[idx].min_fl_lc, PREDICT_STABLE_FL);
+		calc_min_fl_lc(idx, fs_inst[idx].def_min_fl_lc);
 
 	/* shutter boundary check, pass for UT */
 
@@ -675,29 +569,214 @@ unsigned int fs_alg_write_shutter(unsigned int idx)
 #endif // FS_UT
 
 
-static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
+static inline unsigned int check_valid_for_using_vsyncs_recs_data(
+	unsigned int idx)
 {
-	const enum FS_SYNC_TYPE sync_type = fs_inst[idx].sync_type;
-	unsigned int exp_bias_lc = 0, total_bias_lc = 0;
+	return (fs_inst[idx].vsyncs_updated) ? 1 : 0;
+}
 
-	if (sync_type & FS_SYNC_TYPE_LE) {
-		exp_bias_lc =
-			fs_inst[idx].fl_info.next_exp_rd_offset_lc[FS_HDR_LE];
+
+static inline void set_valid_for_using_vsyncs_recs_data(
+	unsigned int idx, unsigned int flag)
+{
+	fs_inst[idx].vsyncs_updated = flag;
+}
+
+
+/*
+ * predicted frame length ( current:0, next:1 )
+ *
+ * must ONLY be updated when
+ *    setting new frame recs data and after getting vsyncs data
+ *    otherwise the results will be not correct
+ */
+static void calc_predicted_frame_length(unsigned int idx)
+{
+	unsigned int i = 0;
+
+	unsigned int fdelay = fs_inst[idx].fl_active_delay;
+	unsigned int *p_fl_lc = fs_inst[idx].predicted_fl_lc;
+	unsigned int *p_fl_us = fs_inst[idx].predicted_fl_us;
+
+
+	/* for error handle, check sensor fl_active_delay value */
+	if ((fdelay < 2) || (fdelay > 3)) {
+		LOG_MUST(
+			"ERROR: [%u] ID:%#x(sidx:%u), frame_time_delay_frame:%u is not valid (must be 2 or 3), plz check sensor driver for getting correct value\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx,
+			fs_inst[idx].fl_active_delay);
+
+		return;
 	}
-	if (sync_type & FS_SYNC_TYPE_SE) {
-		exp_bias_lc =
-			fs_inst[idx].fl_info.next_exp_rd_offset_lc[FS_HDR_SE];
+
+	/* calculate "current predicted" and "next predicted" framelength */
+	/* P.S. current:0, next:1 */
+	for (i = 0; i < 2; ++i) {
+		if (fdelay == 3) {
+			/* SONY sensor with auto-extend on */
+			unsigned int sm =
+				*fs_inst[idx].recs[1-i].shutter_lc +
+				fs_inst[idx].margin_lc;
+
+			p_fl_lc[i] =
+				(*fs_inst[idx].recs[2-i].framelength_lc > sm)
+				? *fs_inst[idx].recs[2-i].framelength_lc
+				: sm;
+
+			if (fs_inst[idx].hdr_exp.mode_exp_cnt > 1) {
+				/* STG FLL constraints */
+				if (i == 0) {
+					p_fl_lc[i] =
+						(p_fl_lc[i] > fs_inst[idx].prev_readout_min_fl_lc)
+						? p_fl_lc[i]
+						: fs_inst[idx].prev_readout_min_fl_lc;
+
+				} else { // if (i == 1)
+					p_fl_lc[i] =
+						(p_fl_lc[i] > fs_inst[idx].readout_min_fl_lc)
+						? p_fl_lc[i]
+						: fs_inst[idx].readout_min_fl_lc;
+				}
+			}
+
+
+			p_fl_us[i] = convert2TotalTime(
+						fs_inst[idx].lineTimeInNs,
+						p_fl_lc[i]);
+
+		} else { // fdelay == 2
+			/* non-SONY sensor case */
+			p_fl_lc[i] = *fs_inst[idx].recs[1-i].framelength_lc;
+
+
+			p_fl_us[i] = convert2TotalTime(
+						fs_inst[idx].lineTimeInNs,
+						p_fl_lc[i]);
+		}
+	}
+}
+
+
+static inline void calibrate_recs_data_by_vsyncs(unsigned int idx)
+{
+	if (!check_valid_for_using_vsyncs_recs_data(idx)) {
+		LOG_MUST(
+			"WARNING: [%u] ID:%#x(sidx:%u), calibrate recs failed, please update vsyncs data first\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx);
+
+		return;
 	}
 
-	total_bias_lc = (exp_bias_lc);
 
-#if defined(SYNC_WITH_CUSTOM_DIFF)
-	if (unlikely(fs_inst[idx].custom_bias_us != 0)) {
-		total_bias_lc += convert2LineCount(
+	/* Check how many vsyncs have passed so far, */
+	/* for syncing correct frame settings. */
+	/* EX: [0, 1, 2] -> [1, 2, temp] or [2, 2, temp] */
+	if (fs_inst[idx].vsyncs > 1) {
+		*fs_inst[idx].recs[2].framelength_lc =
+				*fs_inst[idx].recs[1].framelength_lc;
+		*fs_inst[idx].recs[2].shutter_lc =
+				*fs_inst[idx].recs[1].shutter_lc;
+
+
+#ifndef REDUCE_FS_ALGO_LOG
+		LOG_INF(
+			"[%u] ID:%#x(sidx:%u), passed vsyncs:%u, calibrate frame records data\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx,
+			fs_inst[idx].vsyncs);
+#endif // REDUCE_FS_ALGO_LOG
+	}
+
+	/* in the same frame case */
+	/* EX: [0, 1, 2, temp] -> [0, 0, 1, temp] */
+	if (fs_inst[idx].vsyncs == 0 && RECORDER_DEPTH == 4) {
+		*fs_inst[idx].recs[1].framelength_lc =
+				*fs_inst[idx].recs[2].framelength_lc;
+		*fs_inst[idx].recs[1].shutter_lc =
+				*fs_inst[idx].recs[2].shutter_lc;
+
+		*fs_inst[idx].recs[2].framelength_lc =
+				*fs_inst[idx].recs[3].framelength_lc;
+		*fs_inst[idx].recs[2].shutter_lc =
+				*fs_inst[idx].recs[3].shutter_lc;
+	}
+
+
+	/* update predicted frame length by new frame recorder data */
+	calc_predicted_frame_length(idx);
+
+
+	/* set NOT valid for using vsyncs / recs data for */
+	/* preventing calculation error */
+	/* (call calibrate_recs_data_by_vsyncs() API again */
+	/*  without re-query timestamp data) */
+	set_valid_for_using_vsyncs_recs_data(idx, 0);
+}
+
+
+static unsigned int calc_vts_sync_bias(unsigned int idx)
+{
+	unsigned int vts_exp_bias = 0, vts_signal_bias = 0, total_bias = 0;
+	unsigned int margin_lc_per_exp = 0;
+
+
+	if (fs_inst[idx].hdr_exp.mode_exp_cnt > 1) {
+		/* for exp sync type (sync on SE) */
+		margin_lc_per_exp =
+			fs_inst[idx].margin_lc /
+			fs_inst[idx].hdr_exp.mode_exp_cnt;
+
+		if (fs_inst[idx].sync_type & FS_SYNC_TYPE_SE) {
+			if (fs_inst[idx].hdr_exp.mode_exp_cnt == 2) {
+				/* LE / SE */
+				vts_exp_bias =
+					margin_lc_per_exp +
+					fs_inst[idx].hdr_exp.exp_lc[FS_HDR_SE];
+
+			} else if (fs_inst[idx].hdr_exp.mode_exp_cnt == 3) {
+				/* LE / ME / SE */
+				vts_exp_bias =
+					margin_lc_per_exp +
+					fs_inst[idx].hdr_exp.exp_lc[FS_HDR_ME] +
+					margin_lc_per_exp +
+					fs_inst[idx].hdr_exp.exp_lc[FS_HDR_SE];
+			}
+		}
+	}
+
+
+	/* for signal sync type (vsync / readout center) */
+	if (fs_inst[idx].sync_type & FS_SYNC_TYPE_READOUT_CENTER) {
+		// TODO: calculate by add a variable of sensor readout time
+		vts_signal_bias = 0;
+	} else if (fs_inst[idx].sync_type & FS_SYNC_TYPE_VSYNC)
+		vts_signal_bias = 0;
+
+
+#ifndef REDUCE_FS_ALGO_LOG
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), vts_exp_bias:%u, margin_lc/exp_cnt:%u, vts_signal_bias:%u\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		vts_exp_bias,
+		margin_lc_per_exp,
+		vts_signal_bias);
+#endif // REDUCE_FS_ALGO_LOG
+
+	total_bias = (vts_exp_bias + vts_signal_bias);
+
+	if (fs_inst[idx].custom_bias_us != 0) {
+		total_bias += convert2LineCount(
 				fs_inst[idx].lineTimeInNs,
 				fs_inst[idx].custom_bias_us);
 
-		LOG_MUST(
+		LOG_INF(
 			"NOTICE: [%u] ID:%#x(sidx:%u), set custom_bias:%u(%u)\n",
 			idx,
 			fs_inst[idx].sensor_id,
@@ -707,13 +786,12 @@ static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
 				fs_inst[idx].lineTimeInNs,
 				fs_inst[idx].custom_bias_us));
 	}
-#endif
 
-	return total_bias_lc;
+
+	return total_bias;
 }
 
-
-/* static */unsigned int calc_seamless_frame_time_us(const unsigned int idx,
+static unsigned int calc_seamless_frame_time_us(const unsigned int idx,
 	const struct fs_seamless_st *p_seamless_info)
 {
 	const unsigned int mode_exp_cnt =
@@ -735,8 +813,7 @@ static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
 
 	/* get basic info */
 	/* check normal or hdr situation (normal: shutter_lc / hdr: hdr_exp) */
-	// if (p_seamless_info->seamless_pf_ctrl.shutter_lc != 0)
-	if (p_seamless_info->seamless_pf_ctrl.hdr_exp.ae_exp_cnt <= 1)
+	if (p_seamless_info->seamless_pf_ctrl.shutter_lc != 0)
 		re_exp_lc = p_seamless_info->seamless_pf_ctrl.shutter_lc;
 	else
 		re_exp_lc = p_seamless_info->seamless_pf_ctrl.hdr_exp.exp_lc[0];
@@ -773,7 +850,7 @@ static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
 			convert2TotalTime(fs_inst[idx].lineTimeInNs, readout_start_shift_us);
 	}
 
-	ret = readout_start_shift_us + p_seamless_info->prop.orig_readout_time_us
+	ret = readout_start_shift_us + p_seamless_info->orig_readout_time_us
 		+ hw_init_time_us + re_exp_us;
 
 	LOG_MUST(
@@ -781,7 +858,7 @@ static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
 		idx, fs_inst[idx].sensor_id, fs_inst[idx].sensor_idx,
 		ret,
 		readout_start_shift_us,
-		p_seamless_info->prop.orig_readout_time_us,
+		p_seamless_info->orig_readout_time_us,
 		hw_init_time_us,
 		re_exp_us,
 		fs_inst[idx].lineTimeInNs,
@@ -801,7 +878,7 @@ static unsigned int calc_vts_sync_bias_lc(const unsigned int idx)
  *     0: not trigger in ts critical section
  */
 static inline unsigned int check_timing_critical_section(
-	const long long pred_vdiff, const unsigned int target_min_fl_us)
+	const unsigned int pred_vdiff, const unsigned int target_min_fl_us)
 {
 	unsigned int threshold = 0/*, delta = 0*/;
 
@@ -826,20 +903,10 @@ static inline unsigned int check_timing_critical_section(
  */
 void fs_alg_setup_frame_monitor_fmeas_data(unsigned int idx)
 {
-#if defined(FS_UT)
-	LOG_INF(
-		"[%u] ID:%#x(sidx:%u), call set frame measurement data for pr(c:%u(%u)/n:%u(%u)), vsyncs:%u\n",
-		idx,
-		fs_inst[idx].sensor_id,
-		fs_inst[idx].sensor_idx,
-		fs_inst[idx].predicted_fl_us[0],
-		fs_inst[idx].predicted_fl_lc[0],
-		fs_inst[idx].predicted_fl_us[1],
-		fs_inst[idx].predicted_fl_lc[1],
-		fs_inst[idx].vsyncs);
-#endif
+	/* 1. update predicted frame length by new frame recorder data */
+	calc_predicted_frame_length(idx);
 
-	/* set frame measurement predicted frame length */
+	/* 2. set frame measurement predicted frame length */
 	frm_set_frame_measurement(
 		idx, fs_inst[idx].vsyncs,
 		fs_inst[idx].predicted_fl_us[0],
@@ -860,17 +927,17 @@ void fs_alg_get_cur_frec_data(unsigned int idx,
 	unsigned int *p_fl_lc, unsigned int *p_shut_lc)
 {
 	if (p_fl_lc != NULL)
-		*p_fl_lc = fs_inst[idx].p_frecs[0]->framelength_lc;
+		*p_fl_lc = *fs_inst[idx].recs[0].framelength_lc;
 
 	if (p_shut_lc != NULL)
-		*p_shut_lc = fs_inst[idx].p_frecs[0]->shutter_lc;
+		*p_shut_lc = *fs_inst[idx].recs[0].shutter_lc;
 }
 
 
 void fs_alg_get_fs_inst_ts_data(unsigned int idx,
-	unsigned int *p_tg, unsigned long long ts_arr[],
-	unsigned long long *p_last_vts, unsigned long long *p_time_after_sof,
-	unsigned long long *p_cur_tick, unsigned int *p_vsyncs)
+	unsigned int *p_tg, unsigned int ts_arr[],
+	unsigned int *p_last_vts, unsigned int *p_time_after_sof,
+	unsigned int *p_cur_tick, unsigned int *p_vsyncs)
 {
 	unsigned int i = 0;
 
@@ -900,265 +967,13 @@ void fs_alg_get_fs_inst_ts_data(unsigned int idx,
 }
 
 
-static void fs_alg_sa_tsrec_m_s_msg_connector(
-	const unsigned int m_idx, const unsigned int s_idx,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-#if defined(USING_TSREC)
-	const struct mtk_cam_seninf_tsrec_timestamp_info
-		*p_ts_info_s = frm_get_tsrec_timestamp_info_ptr(s_idx);
-	const struct mtk_cam_seninf_tsrec_timestamp_info
-		*p_ts_info_m = frm_get_tsrec_timestamp_info_ptr(m_idx);
-	const unsigned int exp_id = TSREC_1ST_EXP_ID;
-
-	if (unlikely((p_ts_info_s == NULL) || (p_ts_info_m == NULL))) {
-		LOG_MUST(
-			"[%s] ERROR: USING_TSREC timestamp, but get p_ts_info_s:%p/p_ts_info_m:%p, skip dump tsrec ts info\n",
-			caller, p_ts_info_s, p_ts_info_m);
-		return;
-	}
-
-	/* print TSREC info */
-	FS_SNPRF(log_str_len, log_buf, len,
-		", tsrec[(%u/inf:%u,irq(%llu/%llu)(+%llu)):(0:(%llu/%llu/%llu/%llu)/1:(%llu/%llu/%llu/%llu)/2:(%llu/%llu/%llu/%llu)) / (%u/inf:%u,irq(%llu/%llu)(+%llu)):(0:(%llu/%llu/%llu/%llu)/1:(%llu/%llu/%llu/%llu)/2:(%llu/%llu/%llu/%llu))]",
-		p_ts_info_s->tsrec_no, p_ts_info_s->seninf_idx,
-		p_ts_info_s->irq_sys_time_ns / 1000,
-		p_ts_info_s->irq_tsrec_ts_us,
-		(convert_tick_2_timestamp(
-			(p_ts_info_s->tsrec_curr_tick
-				- (p_ts_info_s->exp_recs[exp_id].ts_us[0]
-					* p_ts_info_s->tick_factor)),
-			p_ts_info_s->tick_factor)),
-		p_ts_info_s->exp_recs[0].ts_us[0],
-		p_ts_info_s->exp_recs[0].ts_us[1],
-		p_ts_info_s->exp_recs[0].ts_us[2],
-		p_ts_info_s->exp_recs[0].ts_us[3],
-		p_ts_info_s->exp_recs[1].ts_us[0],
-		p_ts_info_s->exp_recs[1].ts_us[1],
-		p_ts_info_s->exp_recs[1].ts_us[2],
-		p_ts_info_s->exp_recs[1].ts_us[3],
-		p_ts_info_s->exp_recs[2].ts_us[0],
-		p_ts_info_s->exp_recs[2].ts_us[1],
-		p_ts_info_s->exp_recs[2].ts_us[2],
-		p_ts_info_s->exp_recs[2].ts_us[3],
-		p_ts_info_m->tsrec_no, p_ts_info_m->seninf_idx,
-		p_ts_info_m->irq_sys_time_ns / 1000,
-		p_ts_info_m->irq_tsrec_ts_us,
-		(convert_tick_2_timestamp(
-			(p_ts_info_m->tsrec_curr_tick
-				- (p_ts_info_m->exp_recs[exp_id].ts_us[0]
-					* p_ts_info_m->tick_factor)),
-			p_ts_info_m->tick_factor)),
-		p_ts_info_m->exp_recs[0].ts_us[0],
-		p_ts_info_m->exp_recs[0].ts_us[1],
-		p_ts_info_m->exp_recs[0].ts_us[2],
-		p_ts_info_m->exp_recs[0].ts_us[3],
-		p_ts_info_m->exp_recs[1].ts_us[0],
-		p_ts_info_m->exp_recs[1].ts_us[1],
-		p_ts_info_m->exp_recs[1].ts_us[2],
-		p_ts_info_m->exp_recs[1].ts_us[3],
-		p_ts_info_m->exp_recs[2].ts_us[0],
-		p_ts_info_m->exp_recs[2].ts_us[1],
-		p_ts_info_m->exp_recs[2].ts_us[2],
-		p_ts_info_m->exp_recs[2].ts_us[3]);
-#endif // USING_TSREC
-}
-
-
-void fs_alg_sa_dynamic_fps_info_arr_msg_connector(const unsigned int idx,
-	const struct fs_dynamic_fps_record_st fps_info_arr[],
-	const struct fs_dynamic_fps_record_st last_fps_info_arr[],
-	const unsigned int arr_len, const unsigned int valid_bits,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-	unsigned int i;
-
-	FS_SNPRF(log_str_len, log_buf, len, ", FL((");
-
-	for (i = 0; i < arr_len; ++i) {
-		if (((valid_bits >> i) & 1UL) == 0)
-			continue;
-
-		FS_SNPRF(log_str_len, log_buf, len,
-			"[%u]((#%u/%d)[%u/%u/%u],(#%u/%d)[%u/%u/%u])/",
-			i,
-			fps_info_arr[i].magic_num,
-			fps_info_arr[i].req_id,
-			fps_info_arr[i].pure_min_fl_us,
-			fps_info_arr[i].min_fl_us,
-			fps_info_arr[i].target_min_fl_us,
-			last_fps_info_arr[i].magic_num,
-			last_fps_info_arr[i].req_id,
-			last_fps_info_arr[i].pure_min_fl_us,
-			last_fps_info_arr[i].min_fl_us,
-			last_fps_info_arr[i].target_min_fl_us);
-	}
-
-	FS_SNPRF(log_str_len, log_buf, len, ")");
-}
-
-
-void fs_alg_sa_ts_info_dynamic_msg_connector(const unsigned int idx,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-	unsigned int act_fl[(VSYNCS_MAX - 1)] = {0};
-
-	fs_util_calc_act_fl(
-		fs_inst[idx].timestamps, act_fl, VSYNCS_MAX, tick_factor);
-
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC) {
-		FS_SNPRF(log_str_len, log_buf, len,
-			", ts(%u,%llu(+%llu),%u/%u/%u,%llu(+%llu)/%llu/%llu/%llu)",
-			fs_inst[idx].tg,
-			fs_sa_inst.dynamic_paras[idx].last_ts,
-			calc_time_after_sof(
-				fs_sa_inst.dynamic_paras[idx].last_ts,
-				fs_sa_inst.dynamic_paras[idx].cur_tick,
-				tick_factor),
-			act_fl[0], act_fl[1], act_fl[2],
-			fs_inst[idx].timestamps[0],
-			calc_time_after_sof(
-				fs_inst[idx].last_vts,
-				fs_inst[idx].cur_tick,
-				tick_factor),
-			fs_inst[idx].timestamps[1],
-			fs_inst[idx].timestamps[2],
-			fs_inst[idx].timestamps[3]);
-	} else {
-		FS_SNPRF(log_str_len, log_buf, len,
-			", ts(%u,%llu(+%llu),%u/%u/%u)",
-			fs_inst[idx].tg,
-			fs_sa_inst.dynamic_paras[idx].last_ts,
-			calc_time_after_sof(
-				fs_sa_inst.dynamic_paras[idx].last_ts,
-				fs_sa_inst.dynamic_paras[idx].cur_tick,
-				tick_factor),
-			act_fl[0], act_fl[1], act_fl[2]);
-
-		fs_util_tsrec_dynamic_msg_connector(idx,
-			log_str_len, log_buf, len, __func__);
-	}
-}
-
-
-static void fs_alg_sa_ts_info_m_s_msg_connector(
-	const unsigned int m_idx, const unsigned int s_idx,
-	const struct FrameSyncDynamicPara *p_para_m,
-	struct FrameSyncDynamicPara *p_para_s,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-	unsigned int act_fl_m[(VSYNCS_MAX - 1)] = {0};
-	unsigned int act_fl_s[(VSYNCS_MAX - 1)] = {0};
-
-	fs_util_calc_act_fl(
-		fs_inst[m_idx].timestamps, act_fl_m, VSYNCS_MAX, tick_factor);
-	fs_util_calc_act_fl(
-		fs_inst[s_idx].timestamps, act_fl_s, VSYNCS_MAX, tick_factor);
-
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC) {
-		FS_SNPRF(log_str_len, log_buf, len,
-			", ts(%u,%llu,%u/%u/%u,%llu(+%llu)/%llu/%llu/%llu, %u,%llu,%u/%u/%u,%llu(+%llu)/%llu/%llu/%llu)",
-			fs_inst[s_idx].tg,
-			p_para_s->last_ts,
-			// fs_sa_inst.dynamic_paras[s_idx].last_ts,
-			act_fl_s[0], act_fl_s[1], act_fl_s[2],
-			fs_inst[s_idx].timestamps[0],
-			calc_time_after_sof(
-				fs_inst[s_idx].timestamps[0],
-				fs_inst[s_idx].cur_tick, tick_factor),
-			fs_inst[s_idx].timestamps[1],
-			fs_inst[s_idx].timestamps[2],
-			fs_inst[s_idx].timestamps[3],
-			fs_inst[m_idx].tg,
-			p_para_m->last_ts,
-			// fs_sa_inst.dynamic_paras[m_idx].last_ts,
-			act_fl_m[0], act_fl_m[1], act_fl_m[2],
-			fs_inst[m_idx].timestamps[0],
-			calc_time_after_sof(
-				fs_inst[m_idx].timestamps[0],
-				fs_inst[m_idx].cur_tick, tick_factor),
-			fs_inst[m_idx].timestamps[1],
-			fs_inst[m_idx].timestamps[2],
-			fs_inst[m_idx].timestamps[3]);
-	} else {
-		FS_SNPRF(log_str_len, log_buf, len,
-			", ts(%u,%llu,%u/%u/%u, %u,%llu,%u/%u/%u)",
-			fs_inst[s_idx].tg,
-			p_para_s->last_ts,
-			// fs_sa_inst.dynamic_paras[s_idx].last_ts,
-			act_fl_s[0], act_fl_s[1], act_fl_s[2],
-			fs_inst[m_idx].tg,
-			p_para_m->last_ts,
-			// fs_sa_inst.dynamic_paras[m_idx].last_ts,
-			act_fl_m[0], act_fl_m[1], act_fl_m[2]);
-
-		fs_alg_sa_tsrec_m_s_msg_connector(
-			m_idx, s_idx, log_str_len, log_buf, len, caller);
-	}
-}
-
-
-static inline void fs_alg_sa_adjust_diff_m_s_general_msg_connector(
-	const unsigned int m_idx, const unsigned int s_idx,
-	const struct FrameSyncDynamicPara *p_para_m,
-	struct FrameSyncDynamicPara *p_para_s,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-	FS_SNPRF(log_str_len, log_buf, len,
-		", [((%u:%u)c:%u/n:%u/o:%u/s:%u/e:%u(%u/%u)/t:%u(%u/%u),%u)/((%u:%u)c:%u/n:%u/o:%u/s:%u/e:%u(%u/%u)/t:%u(%u/%u),%u)], minFL:%u/%u, lineT:%u/%u, routT(%#x):%u/%u",
-		fs_inst[s_idx].fl_active_delay,
-		p_para_s->delta,
-		p_para_s->pred_fl_us[0],
-		p_para_s->pred_fl_us[1],
-		p_para_s->out_fl_us,
-		p_para_s->stable_fl_us,
-		p_para_s->ts_bias_us,
-		p_para_s->pred_next_exp_rd_offset_us[FS_HDR_LE],
-		p_para_s->pred_next_exp_rd_offset_us[FS_HDR_SE],
-		p_para_s->tag_bias_us,
-		p_para_s->f_tag,
-		get_valid_frame_cell_size(s_idx),
-		p_para_s->target_min_fl_us,
-		fs_inst[m_idx].fl_active_delay,
-		p_para_m->delta,
-		p_para_m->pred_fl_us[0],
-		p_para_m->pred_fl_us[1],
-		p_para_m->out_fl_us,
-		p_para_m->stable_fl_us,
-		p_para_m->ts_bias_us,
-		p_para_m->pred_next_exp_rd_offset_us[FS_HDR_LE],
-		p_para_m->pred_next_exp_rd_offset_us[FS_HDR_SE],
-		p_para_m->tag_bias_us,
-		p_para_m->f_tag,
-		get_valid_frame_cell_size(m_idx),
-		p_para_m->target_min_fl_us,
-		fs_inst[s_idx].min_fl_lc,
-		fs_inst[m_idx].min_fl_lc,
-		fs_inst[s_idx].lineTimeInNs,
-		fs_inst[m_idx].lineTimeInNs,
-		p_para_s->sa_cfg.rout_center_en_bits,
-		fs_inst[s_idx].readout_time_us,
-		fs_inst[m_idx].readout_time_us);
-
-	fs_alg_sa_ts_info_m_s_msg_connector(
-		m_idx, s_idx, p_para_m, p_para_s,
-		log_str_len, log_buf, len, caller);
-}
-
-
 static inline void fs_alg_dump_streaming_data(unsigned int idx)
 {
 	LOG_MUST(
-		"[%u] ID:%#x(sidx:%u/inf:%u), tg:%u, fl_delay:%u, fl_lc(def/max):%u/%u, def_shut_lc:%u, lineTime:%u(linelength:%u/pclk:%llu), hdr_exp: c(%u/%u/%u/%u/%u, %u/%u), prev(%u/%u/%u/%u/%u, %u/%u), cnt:(mode/ae)\n",
+		"[%u] ID:%#x(sidx:%u), tg:%u, fl_delay:%u, fl_lc(def/max):%u/%u, def_shut_lc:%u, lineTime:%u(linelength:%u/pclk:%u), hdr_exp: c(%u/%u/%u/%u/%u, %u/%u), prev(%u/%u/%u/%u/%u, %u/%u), cnt:(mode/ae)\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fs_get_reg_sensor_inf_idx(idx),
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
 		fs_inst[idx].tg,
 		fs_inst[idx].fl_active_delay,
 		fs_inst[idx].def_min_fl_lc,
@@ -1187,11 +1002,10 @@ static inline void fs_alg_dump_streaming_data(unsigned int idx)
 static inline void fs_alg_dump_perframe_data(unsigned int idx)
 {
 	LOG_INF(
-		"[%u] ID:%#x(sidx:%u/inf:%u), flk_en:%u, min_fl:%u(%u), shutter:%u(%u), margin:%u(%u), lineTime(ns):%u(%u/%llu), hdr_exp: c(%u(%u)/%u(%u)/%u(%u)/%u(%u)/%u(%u), %u/%u), prev(%u(%u)/%u(%u)/%u(%u)/%u(%u)/%u(%u), %u/%u)\n",
+		"[%u] ID:%#x(sidx:%u), flk_en:%u, min_fl:%u(%u), shutter:%u(%u), margin:%u(%u), lineTime(ns):%u(%u/%u), hdr_exp: c(%u(%u)/%u(%u)/%u(%u)/%u(%u)/%u(%u), %u/%u), prev(%u(%u)/%u(%u)/%u(%u)/%u(%u)/%u(%u), %u/%u)\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fs_get_reg_sensor_inf_idx(idx),
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
 		fs_inst[idx].flicker_en,
 		convert2TotalTime(
 			fs_inst[idx].lineTimeInNs,
@@ -1259,11 +1073,10 @@ static inline void fs_alg_dump_perframe_data(unsigned int idx)
 void fs_alg_dump_fs_inst_data(const unsigned int idx)
 {
 	LOG_MUST(
-		"[%u] ID:%#x(sidx:%u/inf:%u), (%d/%u), tg:%u, fdelay:%u, fl_lc(def/min/max/out):%u/%u/%u/%u(%u), pred_fl(c:%u(%u)/n:%u(%u)), shut_lc:%u(def:%u), margin_lc:%u, flk_en:%u, lineTime:%u(%u/%llu), readout(us):%u, f_cell:%u, f_tag:%u, n_1:%u, hdr_exp(c(%u/%u/%u/%u/%u, %u/%u, %u/%u), prev(%u/%u/%u/%u/%u, %u/%u, %u/%u), cnt:(mode/ae), read(len/margin)), ts(%llu/%llu/%llu/%llu, %llu/+(%llu)/%u)\n",
+		"[%u] ID:%#x(sidx:%u), (%d/%u), tg:%u, fdelay:%u, fl_lc(def/min/max/out):%u/%u/%u/%u(%u), pred_fl(c:%u(%u)/n:%u(%u)), shut_lc:%u(def:%u), margin_lc:%u, flk_en:%u, lineTime:%u(%u/%u), readout(us):%u, f_cell:%u, f_tag:%u, n_1:%u, hdr_exp(c(%u/%u/%u/%u/%u, %u/%u, %u/%u), prev(%u/%u/%u/%u/%u, %u/%u, %u/%u), cnt:(mode/ae), read(len/margin)), ts(%u/%u/%u/%u, %u/+(%u)/%u)\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		fs_get_reg_sensor_inf_idx(idx),
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
 		fs_inst[idx].req_id,
 		fs_inst[idx].sof_cnt,
 		fs_inst[idx].tg,
@@ -1327,129 +1140,104 @@ void fs_alg_dump_all_fs_inst_data(void)
 
 
 #ifdef SUPPORT_FS_NEW_METHOD
-void fs_alg_sa_dump_dynamic_para(const unsigned int idx)
+static inline void fs_alg_sa_dump_dynamic_para(unsigned int idx)
 {
-	const unsigned int log_str_len = LOG_BUF_STR_LEN;
-	char *log_buf = NULL;
-	int len = 0, ret;
+	unsigned int time_after_sof = 0, time_after_sof_cur = 0;
+	unsigned int fmeas_idx = 0, pr_fl_us = 0, pr_fl_lc = 0, act_fl_us = 0;
+	unsigned int fmeas_ts[VSYNCS_MAX] = {0};
 
-	ret = alloc_log_buf(log_str_len, &log_buf);
-	if (unlikely(ret != 0)) {
-		LOG_MUST("ERROR: log_buf allocate memory failed\n");
-		return;
-	}
 
-	FS_SNPRF(log_str_len, log_buf, len,
-		"[%u] ID:%#x(sidx:%u), #%u, req_id:%d, out_fl:%u(%u) +%lld(%u), flk(%u), ref([%d](#%u)), adj_diff(%lld(%u/%u/%u)/%lld,+%lld(%#x),unstable:%u), ((%u:%u)c:%u/n:%u/o:%u/s:%u/e:%u(%u/%u)/t:%u(%u/%u),%u), lineT:%u, routT:%u",
+	time_after_sof =
+		calc_time_after_sof(
+			fs_sa_inst.dynamic_paras[idx].last_ts,
+			fs_sa_inst.dynamic_paras[idx].cur_tick, tick_factor);
+
+	time_after_sof_cur =
+		calc_time_after_sof(
+			fs_inst[idx].last_vts,
+			fs_inst[idx].cur_tick, tick_factor);
+
+	frm_get_curr_frame_mesurement_and_ts_data(idx,
+		&fmeas_idx, &pr_fl_us, &pr_fl_lc, &act_fl_us, fmeas_ts);
+
+
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u), #%u, (%d/%u), out_fl:%u(%u), (%u/%u/%u/%u(%u/%u), %u, %u(%u)), pr_fl(c:%u(%u)/n:%u(%u)), ts_bias(exp:%u/tag:%u(%u/%u)), readout_time:%u, delta:%u(fdelay:%u), m_idx:%u(ref:%d)/chg:%u(%u), adj_diff(s:%lld(%u)/m:%lld), flk_en:%u, sa_cfg(idx:%u/m_idx:%d/async_m_idx:%d/async_s:%#x/valid_sync:%#x/method:%u), tg:%u, ts(%u/+%u(%u)/%u), [frec(0:%u/%u)(fl_lc/shut_lc), fmeas:%u(pr:%u(%u)/act:%u), fmeas_ts(%u/%u/%u/%u), fs_inst_ts(%u/%u/%u/%u, %u/+%u(%u)/%u)]\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
 		fs_sa_inst.dynamic_paras[idx].magic_num,
-		fs_sa_inst.dynamic_paras[idx].req_id,
-		fs_sa_inst.dynamic_paras[idx].out_fl_us,
+		fs_inst[idx].req_id,
+		fs_inst[idx].sof_cnt,
+		fs_sa_inst.dynamic_paras[idx].stable_fl_us,
 		convert2LineCount(
 			fs_inst[idx].lineTimeInNs,
-			fs_sa_inst.dynamic_paras[idx].out_fl_us),
-		fs_sa_inst.dynamic_paras[idx].adj_diff_final,
-		fs_sa_inst.dynamic_paras[idx].need_auto_restore_fl,
-		fs_inst[idx].flicker_en,
-		fs_sa_inst.dynamic_paras[idx].master_idx,
-		fs_sa_inst.dynamic_paras[idx].ref_m_idx_magic_num,
-		fs_sa_inst.dynamic_paras[idx].adj_diff_s,
-		fs_sa_inst.dynamic_paras[idx].adj_or_not,
-		fs_sa_inst.dynamic_paras[idx].chg_master,
-		fs_sa_inst.dynamic_paras[idx].ask_for_chg,
-		fs_sa_inst.dynamic_paras[idx].adj_diff_m,
-		fs_sa_inst.dynamic_paras[idx].pred_fl_err_us_m,
-		fs_sa_inst.dynamic_paras[idx].pred_fl_err_chk_bits_m,
-		fs_sa_inst.dynamic_paras[idx].unstable_fps,
-		fs_inst[idx].fl_active_delay,
-		fs_sa_inst.dynamic_paras[idx].delta,
+			fs_sa_inst.dynamic_paras[idx].stable_fl_us),
+		fs_inst[idx].shutter_lc,
+		fs_inst[idx].margin_lc,
+		fs_inst[idx].min_fl_lc,
+		fs_inst[idx].readout_min_fl_lc,
+		fs_inst[idx].hdr_exp.readout_len_lc,
+		fs_inst[idx].hdr_exp.read_margin_lc,
+		fs_inst[idx].lineTimeInNs,
+		fs_sa_inst.dynamic_paras[idx].target_min_fl_us,
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			fs_sa_inst.dynamic_paras[idx].target_min_fl_us),
 		fs_sa_inst.dynamic_paras[idx].pred_fl_us[0],
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			fs_sa_inst.dynamic_paras[idx].pred_fl_us[0]),
 		fs_sa_inst.dynamic_paras[idx].pred_fl_us[1],
-		fs_sa_inst.dynamic_paras[idx].out_fl_us_init,
-		fs_sa_inst.dynamic_paras[idx].stable_fl_us,
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			fs_sa_inst.dynamic_paras[idx].pred_fl_us[1]),
 		fs_sa_inst.dynamic_paras[idx].ts_bias_us,
-		fs_sa_inst.dynamic_paras[idx].pred_next_exp_rd_offset_us[FS_HDR_LE],
-		fs_sa_inst.dynamic_paras[idx].pred_next_exp_rd_offset_us[FS_HDR_SE],
 		fs_sa_inst.dynamic_paras[idx].tag_bias_us,
 		fs_sa_inst.dynamic_paras[idx].f_tag,
 		fs_sa_inst.dynamic_paras[idx].f_cell,
-		fs_sa_inst.dynamic_paras[idx].target_min_fl_us,
-		fs_inst[idx].lineTimeInNs,
-		fs_inst[idx].readout_time_us);
-
-	/* print per-frame config info */
-	FS_SNPRF(log_str_len, log_buf, len,
-		", cfg(idx(%u/m:%d)/a_S(m:%d/s:%#x)/v_S:%#x/rout_c:%#x)",
+		fs_inst[idx].readout_time_us,
+		fs_sa_inst.dynamic_paras[idx].delta,
+		fs_inst[idx].fl_active_delay,
+		fs_sa_inst.dynamic_paras[idx].master_idx,
+		fs_sa_inst.dynamic_paras[idx].ref_m_idx_magic_num,
+		fs_sa_inst.dynamic_paras[idx].ask_for_chg,
+		fs_sa_inst.dynamic_paras[idx].chg_master,
+		fs_sa_inst.dynamic_paras[idx].adj_diff_s,
+		fs_sa_inst.dynamic_paras[idx].adj_or_not,
+		fs_sa_inst.dynamic_paras[idx].adj_diff_m,
+		fs_inst[idx].flicker_en,
 		fs_sa_inst.dynamic_paras[idx].sa_cfg.idx,
 		fs_sa_inst.dynamic_paras[idx].sa_cfg.m_idx,
 		fs_sa_inst.dynamic_paras[idx].sa_cfg.async_m_idx,
 		fs_sa_inst.dynamic_paras[idx].sa_cfg.async_s_bits,
 		fs_sa_inst.dynamic_paras[idx].sa_cfg.valid_sync_bits,
-		fs_sa_inst.dynamic_paras[idx].sa_cfg.rout_center_en_bits);
-
-	/* print timestamp related info */
-	fs_alg_sa_ts_info_dynamic_msg_connector(idx,
-		log_str_len, log_buf, len, __func__);
-
-	LOG_MUST_LOCK("%s\n", log_buf);
-	FS_TRACE_PR_LOG_INF("%s", log_buf);
-
-	FS_FREE(log_buf);
+		fs_sa_inst.dynamic_paras[idx].sa_cfg.sa_method,
+		fs_inst[idx].tg,
+		fs_sa_inst.dynamic_paras[idx].last_ts,
+		time_after_sof,
+		fs_sa_inst.dynamic_paras[idx].cur_tick,
+		fs_sa_inst.dynamic_paras[idx].vsyncs,
+		*fs_inst[idx].recs[0].framelength_lc,
+		*fs_inst[idx].recs[0].shutter_lc,
+		fmeas_idx,
+		pr_fl_us,
+		pr_fl_lc,
+		act_fl_us,
+		fmeas_ts[0],
+		fmeas_ts[1],
+		fmeas_ts[2],
+		fmeas_ts[3],
+		fs_inst[idx].timestamps[0],
+		fs_inst[idx].timestamps[1],
+		fs_inst[idx].timestamps[2],
+		fs_inst[idx].timestamps[3],
+		fs_inst[idx].last_vts,
+		time_after_sof_cur,
+		fs_inst[idx].cur_tick,
+		fs_inst[idx].vsyncs);
 }
 #endif // SUPPORT_FS_NEW_METHOD
-/******************************************************************************/
-
-
-
-
-
-/******************************************************************************/
-// fs frame length record functions
-/******************************************************************************/
-static unsigned int fs_alg_chk_if_need_to_setup_fl_restore_ctrl(
-	const unsigned int idx, const unsigned int out_fl_us,
-	const struct FrameSyncDynamicPara *p_para)
-{
-#if !defined(FS_FL_AUTO_RESTORE_DISABLE)
-	struct fs_fl_restore_info_st fl_restore_info = {0};
-	const unsigned int line_time = fs_inst[idx].lineTimeInNs;
-	unsigned int fl_lc = convert2LineCount(line_time, p_para->stable_fl_us);
-	unsigned int fl_lc_arr[FS_HDR_MAX] = {0};
-	unsigned int diff;
-
-	/* check case */
-	diff = (out_fl_us > p_para->stable_fl_us)
-		? (out_fl_us - p_para->stable_fl_us)
-		: (p_para->stable_fl_us - out_fl_us);
-	/* if (p_para->adj_diff_final < FS_FL_AUTO_RESTORE_TH) */
-	if (diff < FS_FL_AUTO_RESTORE_TH)
-		return 0;
-	/* !!! FL auto restore mechanism not support LB-MF mode !!! */
-	if (fs_inst[idx].p_frecs[0]->m_exp_type == MULTI_EXP_TYPE_LBMF)
-		return 0;
-
-	get_valid_fl_lc_info(idx, &fl_lc, fl_lc_arr, FS_HDR_MAX);
-
-	/* setup debug info */
-	fl_restore_info.magic_num = p_para->magic_num;
-	fl_restore_info.req_id = p_para->req_id;
-
-	/* setup FL info */
-	fl_restore_info.restored_fl_lc = fl_lc;
-	/* ==> for LB-MF sensor */
-	memcpy(fl_restore_info.restored_fl_lc_arr, fl_lc_arr,
-		(sizeof(unsigned int) * FS_HDR_MAX));
-
-	/* call to frame sync to setup these info */
-	fs_setup_fl_restore_status(idx, &fl_restore_info);
-
-	return 1;
-#else
-	return 0;
-#endif
-}
 /******************************************************************************/
 
 
@@ -1569,7 +1357,7 @@ void fs_alg_get_fl_rec_st_info(const unsigned int idx,
 		*p_out_fl_us += fs_inst[idx].fl_rec[i].out_fl_us;
 	}
 
-	LOG_INF_CAT_LOCK(LOG_FS_USER_QUERY_INFO,
+	LOG_MUST(
 		"[%u] ID:%#x(sidx:%u), target_min_fl_us:%u/out_fl_us:%u, fl_rec(0:(#%u, %u/%u), 1:(#%u, %u/%u), 2:(#%u, %u/%u), 3:(#%u, %u/%u), 4:(#%u, %u/%u), (target_min_fl_us/out_fl_us)), f_cell:%u\n",
 		idx,
 		fs_inst[idx].sensor_id,
@@ -1600,181 +1388,65 @@ void fs_alg_get_fl_rec_st_info(const unsigned int idx,
 // fs algo operation functions (set information data)
 /******************************************************************************/
 #ifdef SUPPORT_FS_NEW_METHOD
-static inline void fs_alg_sa_setup_dynamic_fps_info_by_dynamic_para(
-	const struct FrameSyncDynamicPara *p_para,
-	struct fs_dynamic_fps_record_st *fps_info)
+static inline void fs_alg_sa_sync_settings_for_dynamic_paras(
+	const unsigned int idx, struct FrameSyncDynamicPara *p_para)
 {
-	/* !!! manually copy / sync each item !!! */
-
-	fps_info->magic_num = p_para->magic_num;
-	fps_info->req_id = p_para->req_id;
-
-	fps_info->pure_min_fl_us = p_para->pure_min_fl_us;
-	fps_info->min_fl_us = p_para->min_fl_us;
-	fps_info->target_min_fl_us = p_para->target_min_fl_us;
+	p_para->f_tag = fs_inst[idx].frame_tag;
+	p_para->f_cell = fs_inst[idx].frame_cell_size;
 }
 
 
-static void fs_alg_sa_reset_dynamic_fps_info(const unsigned int idx)
-{
-	struct fs_dynamic_fps_record_st *p_clr_st;
-
-	fs_spin_lock(&fs_alg_sa_dynamic_fps_op_lock);
-
-	FS_WRITE_BIT(idx, 0, &fs_sa_inst.unstable_fps_bits);
-	p_clr_st = &fs_sa_inst.dynamic_fps_recs[idx];
-	memset(p_clr_st, 0, sizeof(*p_clr_st));
-	p_clr_st = &fs_sa_inst.last_dynamic_fps_recs[idx];
-	memset(p_clr_st, 0, sizeof(*p_clr_st));
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_fps_op_lock);
-}
-
-
-static void fs_alg_sa_update_dynamic_fps_info(const unsigned int idx,
-	const struct fs_dynamic_fps_record_st *fps_info)
-{
-	fs_spin_lock(&fs_alg_sa_dynamic_fps_op_lock);
-
-	fs_sa_inst.dynamic_fps_recs[idx] = *fps_info;
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_fps_op_lock);
-}
-
-
-static void fs_alg_sa_update_last_dynamic_fps_info(const unsigned int idx)
-{
-	fs_spin_lock(&fs_alg_sa_dynamic_fps_op_lock);
-
-	fs_sa_inst.last_dynamic_fps_recs[idx] = fs_sa_inst.dynamic_fps_recs[idx];
-	FS_WRITE_BIT(idx, 0, &fs_sa_inst.unstable_fps_bits);
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_fps_op_lock);
-}
-
-
-static void fs_alg_sa_query_all_dynamic_fps_info(
-	struct fs_dynamic_fps_record_st fps_info_arr[],
-	struct fs_dynamic_fps_record_st last_fps_info_arr[],
-	const unsigned int arr_len, unsigned int *p_unsable_fps_bits)
-{
-	const unsigned int len =
-		(arr_len < SENSOR_MAX_NUM) ? arr_len : SENSOR_MAX_NUM;
-
-
-	fs_spin_lock(&fs_alg_sa_dynamic_fps_op_lock);
-
-	*p_unsable_fps_bits = FS_ATOMIC_READ(&fs_sa_inst.unstable_fps_bits);
-	memcpy(fps_info_arr, fs_sa_inst.dynamic_fps_recs,
-		sizeof(struct fs_dynamic_fps_record_st) * len);
-	memcpy(last_fps_info_arr, fs_sa_inst.last_dynamic_fps_recs,
-		sizeof(struct fs_dynamic_fps_record_st) * len);
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_fps_op_lock);
-}
-
-
-static void fs_alg_sa_reset_dynamic_para(const unsigned int idx)
-{
-	struct FrameSyncDynamicPara *p_clr_st;
-
-	fs_spin_lock(&fs_alg_sa_dynamic_para_op_lock);
-
-	p_clr_st = &fs_sa_inst.dynamic_paras[idx];
-	memset(p_clr_st, 0, sizeof(*p_clr_st));
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_para_op_lock);
-}
-
-
-static void fs_alg_sa_get_dynamic_para(const unsigned int idx,
+static inline void fs_alg_sa_init_new_ctrl(
+	const struct fs_sa_cfg *p_sa_cfg,
 	struct FrameSyncDynamicPara *p_para)
 {
-	fs_spin_lock(&fs_alg_sa_dynamic_para_op_lock);
+	const unsigned int idx = p_sa_cfg->idx;
+	const int m_idx = p_sa_cfg->m_idx;
 
-	*p_para = fs_sa_inst.dynamic_paras[idx];
+	p_para->sa_cfg = *p_sa_cfg;
 
-	fs_spin_unlock(&fs_alg_sa_dynamic_para_op_lock);
-}
+	/* generate new ctrl serial number */
+	p_para->magic_num = ++fs_sa_inst.magic_num[idx];
+	p_para->master_idx = m_idx;
 
+	/* sync current settings */
+	fs_alg_sa_sync_settings_for_dynamic_paras(idx, p_para);
 
-static void fs_alg_sa_update_dynamic_para(const unsigned int idx,
-	const struct FrameSyncDynamicPara *p_para)
-{
-	struct fs_dynamic_fps_record_st fps_info = {0};
-
-	fs_alg_sa_setup_dynamic_fps_info_by_dynamic_para(p_para, &fps_info);
-
-
-	fs_spin_lock(&fs_alg_sa_dynamic_para_op_lock);
-
-	fs_sa_inst.dynamic_paras[idx] = *p_para;
-	fs_alg_sa_update_dynamic_fps_info(idx, &fps_info);
-
-	fs_spin_unlock(&fs_alg_sa_dynamic_para_op_lock);
+	/* init frame length record st data (if needed) */
+	fs_alg_init_fl_rec_st(idx);
 }
 
 
 static inline void fs_alg_reset_fs_sa_inst(const unsigned int idx)
 {
+	struct FrameSyncDynamicPara clear_st = {0};
+
 	fs_sa_inst.magic_num[idx] = 0;
 
-	fs_alg_sa_reset_dynamic_para(idx);
-	fs_alg_sa_reset_dynamic_fps_info(idx);
+	fs_sa_inst.dynamic_paras[idx] = clear_st;
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF("clear idx:%u data. (all to zero)\n", idx);
+#endif // REDUCE_FS_ALGO_LOG
 }
 
 
-static inline void fs_alg_setup_basic_out_fl(const unsigned int idx,
-	unsigned int *p_out_fl_us,
-	const unsigned int sync_flk_en, unsigned int *p_flk_diff)
+static unsigned int fs_alg_sa_calc_f_tag_diff(
+	const unsigned int idx, const unsigned int f_tag)
 {
-	unsigned int next_fl_lc, next_fl_us;
-
-	if (fs_inst[idx].fl_active_delay != 2)
-		return;
-
-	if (unlikely( *p_out_fl_us == 0)) {
-		LOG_PF_INF(
-			"NOTICE: [%u] skip check since out_fl_us:0\n", idx);
-		return;
-	}
-
-	/* FL is N+1 type, check extra shutter & FL rules when FL output */
-	next_fl_lc =
-		calc_min_fl_lc(idx,
-			fs_inst[idx].min_fl_lc, PREDICT_NEXT_FL);
-	next_fl_us =
-		convert2TotalTime(
-			fs_inst[idx].lineTimeInNs,
-			next_fl_lc);
-	*p_out_fl_us = (next_fl_us > *p_out_fl_us) ? next_fl_us : *p_out_fl_us;
-
-	g_flk_fl_and_flk_diff(idx, p_out_fl_us, p_flk_diff, sync_flk_en);
-}
+	unsigned int f_cell = 0, fdelay = 0;
+	unsigned int fl = 0;
 
 
-static unsigned int fs_alg_sa_calc_f_tag_diff(const unsigned int idx,
-	const unsigned int stable_fl_us, const unsigned int f_tag)
-{
-	const unsigned int f_cell = get_valid_frame_cell_size(idx);
-	const unsigned int fdelay = fs_inst[idx].fl_active_delay;
-	unsigned int need_add_f_cnt;
-	unsigned int f_tag_diff;
+	f_cell = get_valid_frame_cell_size(idx);
+	fdelay = fs_inst[idx].fl_active_delay;
+	fl = fs_inst[idx].output_fl_us;
 
-	/* case check --- not N:1 case ==> return 0 */
-	if (f_cell < 2)
-		return 0;
 
-	/* Take f_cell and fdelay into account to calculate how many */
-	/* remaining frames that FL can be controlled in a f_cell. */
-	/* Due to FL will be extended and than be restored */
-	/* , so actual cnt must be ring back of 1 */
-	need_add_f_cnt = (f_cell-(fdelay-1)) + ((f_cell-f_tag)) % f_cell;
-	need_add_f_cnt = FS_RING_BACK(need_add_f_cnt, f_cell, 1);
-
-	f_tag_diff = stable_fl_us * need_add_f_cnt;
-
-	return f_tag_diff;
+	return (f_cell > 1)
+		? (fl * ((f_cell - (fdelay-1) + (f_cell - f_tag)) % (f_cell)))
+		: 0;
 }
 
 
@@ -1848,23 +1520,51 @@ static unsigned int fs_alg_sa_calc_target_pred_fl_us(
 }
 
 
+static unsigned int fs_alg_sa_get_flk_diff_and_fl(const unsigned int idx,
+	unsigned int *fl_us, const unsigned int sync_flk_en)
+{
+	unsigned int flk_diff = 0, fl_us_old = 0;
+
+	fl_us_old = *fl_us;
+
+	if (fs_inst[idx].flicker_en || sync_flk_en) {
+		*fl_us = get_anti_flicker_fl(fl_us_old);
+		flk_diff = *fl_us - fl_us_old;
+	}
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), +flk:%u, fl_us:%u   [flk_en:%u/sync_flk_en:%u]\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		flk_diff,
+		*fl_us,
+		fs_inst[idx].flicker_en,
+		sync_flk_en
+	);
+#endif // REDUCE_FS_ALGO_LOG
+
+
+	return flk_diff;
+}
+
+
 static void fs_alg_sa_update_pred_fl_and_ts_bias(const unsigned int idx,
 	struct FrameSyncDynamicPara *p_para)
 {
 	unsigned int ts_bias_lc = 0;
-	unsigned int i;
 
 	/* calculate and get predicted frame length */
+	calc_predicted_frame_length(idx);
 	p_para->pred_fl_us[0] =
 		fs_inst[idx].predicted_fl_us[0];
 	p_para->pred_fl_us[1] =
 		fs_inst[idx].predicted_fl_us[1];
-	memcpy(&p_para->pred_next_exp_rd_offset_us,
-		&fs_inst[idx].fl_info.next_exp_rd_offset_us,
-		sizeof(fs_inst[idx].fl_info.next_exp_rd_offset_us));
 
 	/* calculate and get timestamp bias */
-	ts_bias_lc = calc_vts_sync_bias_lc(idx);
+	ts_bias_lc = calc_vts_sync_bias(idx);
 	p_para->ts_bias_us =
 		convert2TotalTime(fs_inst[idx].lineTimeInNs, ts_bias_lc);
 
@@ -1872,13 +1572,40 @@ static void fs_alg_sa_update_pred_fl_and_ts_bias(const unsigned int idx,
 #if defined(FS_UT)
 	/* update frame monitor current predicted framelength data */
 	frm_update_next_vts_bias_us(idx, p_para->ts_bias_us);
-#endif
+#endif // FS_UT
 
 
 	/* for N:1 FrameSync case, calculate and get tag bias */
-	p_para->tag_bias_us = fs_alg_sa_calc_f_tag_diff(idx,
-		p_para->stable_fl_us, fs_inst[idx].frame_tag);
+	p_para->tag_bias_us = fs_alg_sa_calc_f_tag_diff(
+		idx, fs_inst[idx].frame_tag);
 
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), #%u, pred_fl(c:%u(%u), n:%u(%u))(%u), bias(exp:%u/tag:%u), fdelay:%u\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		p_para->magic_num,
+		p_para->pred_fl_us[0],
+		fs_inst[idx].predicted_fl_lc[0],
+		p_para->pred_fl_us[1],
+		fs_inst[idx].predicted_fl_lc[1],
+		fs_inst[idx].lineTimeInNs,
+		p_para->ts_bias_us,
+		p_para->tag_bias_us,
+		fs_inst[idx].fl_active_delay);
+#endif // REDUCE_FS_ALGO_LOG
+}
+
+
+static void fs_alg_sa_prepare_dynamic_para(const unsigned int idx,
+	struct FrameSyncDynamicPara *p_para)
+{
+	unsigned int i = 0;
+
+	/* update predicted frame length and ts_bias */
+	fs_alg_sa_update_pred_fl_and_ts_bias(idx, p_para);
 
 	/* calculate predicted total delta (without timestamp diff) */
 	p_para->delta = (p_para->ts_bias_us + p_para->tag_bias_us);
@@ -1896,76 +1623,16 @@ static void fs_alg_sa_update_fl_us(const unsigned int idx,
 {
 	set_fl_us(idx, us);
 
-	p_para->out_fl_us = us;
+	p_para->stable_fl_us = us;
 
-	/* update predicted frame length and ts_bias */
-	fs_alg_sa_update_pred_fl_and_ts_bias(idx, p_para);
+	/* for correctly showing info */
+	/* update fl also update all related variable */
+	fs_alg_sa_prepare_dynamic_para(idx, p_para);
 
 	/* update frame length info to user */
 	fs_alg_update_fl_rec_st_fl_info(idx,
 		p_para->magic_num,
-		p_para->target_min_fl_us, us);
-}
-
-
-static void fs_alg_sa_update_target_stable_fl_info(const unsigned int idx,
-	struct FrameSyncDynamicPara *p_para, const unsigned int fl_us)
-{
-	const unsigned int f_cell = get_valid_frame_cell_size(idx);
-
-	p_para->target_min_fl_us = fl_us;
-	p_para->stable_fl_us = (fl_us / f_cell);
-	p_para->out_fl_us_init = (fl_us / f_cell);
-}
-
-
-static void fs_alg_sa_setup_basic_fl_info(const unsigned int idx,
-	struct FrameSyncDynamicPara *p_para,
-	const unsigned int sync_flk_en, unsigned int *p_flk_diff)
-{
-	const unsigned int f_cell = get_valid_frame_cell_size(idx);
-	unsigned int fl_lc, fl_us;
-	unsigned int flk_diff;
-
-	/* setup basic information */
-	p_para->f_tag = fs_inst[idx].frame_tag;
-	p_para->f_cell = f_cell;
-
-
-	/* !!! setup basic FL information !!! */
-
-	/* ==> find min_fl that this sensor support */
-	/*     and check anti-flicker frame length */
-	fl_lc = calc_min_fl_lc(idx, fs_inst[idx].min_fl_lc, PREDICT_STABLE_FL);
-	fl_us = convert2TotalTime(fs_inst[idx].lineTimeInNs, fl_lc);
-	p_para->pure_min_fl_lc = (fl_lc * f_cell);
-	p_para->pure_min_fl_us = (fl_us * f_cell);
-
-	g_flk_fl_and_flk_diff(idx, &fl_us, &flk_diff, sync_flk_en);
-	if (p_flk_diff != NULL)
-		*p_flk_diff = flk_diff;
-
-	p_para->min_fl_us = (fl_us * f_cell);
-
-	/* ==> setup/update target & stable fl information */
-	fs_alg_sa_update_target_stable_fl_info(idx, p_para, (fl_us * f_cell));
-}
-
-
-static void fs_alg_sa_init_dynamic_para_info(const unsigned int idx,
-	struct FrameSyncDynamicPara *p_para)
-{
-	/* copy debug info */
-	p_para->req_id = fs_inst[idx].req_id;
-
-	/* setup basic frame length info */
-	fs_alg_sa_setup_basic_fl_info(idx, p_para, 0, NULL);
-
-	/* update predicted frame length and ts_bias */
-	fs_alg_sa_update_pred_fl_and_ts_bias(idx, p_para);
-
-	/* init frame length record st data (if needed) */
-	fs_alg_init_fl_rec_st(idx);
+		p_para->target_min_fl_us, p_para->stable_fl_us);
 }
 
 
@@ -1973,7 +1640,7 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 	struct fs_seamless_st *p_seamless_info,
 	struct FrameSyncDynamicPara *p_para)
 {
-	// unsigned int seamless_frame_time_us = 0;
+	unsigned int seamless_frame_time_us = 0;
 	unsigned int ts_bias_lc = 0;
 	unsigned int i = 0;
 
@@ -1989,25 +1656,36 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 	}
 
 	/* calculate seamless frame time */
-	// seamless_frame_time_us = calc_seamless_frame_time_us(idx, p_seamless_info);
+	seamless_frame_time_us = calc_seamless_frame_time_us(idx, p_seamless_info);
 
 	/* using seamless ctrl to update pf ctrl */
 	fs_inst[idx].hdr_exp = p_seamless_info->seamless_pf_ctrl.hdr_exp;
 	fs_alg_set_perframe_st_data(idx, &p_seamless_info->seamless_pf_ctrl);
 
-
-	/* !!! setup dynamic parameters !!! */
 	/* calculate and get timestamp bias */
-	ts_bias_lc = calc_vts_sync_bias_lc(idx);
+	ts_bias_lc = calc_vts_sync_bias(idx);
 	p_para->ts_bias_us =
 		convert2TotalTime(fs_inst[idx].lineTimeInNs, ts_bias_lc);
 
-	/* setup frame length info */
-	p_para->pred_fl_us[0] = fs_inst[idx].predicted_fl_us[0];
-	p_para->pred_fl_us[1] = fs_inst[idx].predicted_fl_us[1];
+	/* overwrite pred_fl_us/lc[] value to match seamless ctrl */
+	fs_inst[idx].predicted_fl_us[0] = seamless_frame_time_us;
+	fs_inst[idx].predicted_fl_lc[0] =
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			fs_inst[idx].predicted_fl_us[0]);
+	fs_inst[idx].predicted_fl_lc[1] = p_seamless_info->seamless_pf_ctrl.out_fl_lc;
+	fs_inst[idx].predicted_fl_us[1] =
+		convert2TotalTime(
+			fs_inst[idx].lineTimeInNs,
+			fs_inst[idx].predicted_fl_lc[1]);
+	p_para->pred_fl_us[0] =
+		fs_inst[idx].predicted_fl_us[0];
+	p_para->pred_fl_us[1] =
+		fs_inst[idx].predicted_fl_us[1];
 
 	/* overwrite frame measurement predicted frame length for debugging */
-	frm_set_frame_measurement(idx, 0,
+	frm_set_frame_measurement(
+		idx, 0,
 		fs_inst[idx].predicted_fl_us[0],
 		fs_inst[idx].predicted_fl_lc[0],
 		fs_inst[idx].predicted_fl_us[1],
@@ -2017,12 +1695,12 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 #if defined(FS_UT)
 	/* update frame monitor current predicted framelength data */
 	frm_update_next_vts_bias_us(idx, p_para->ts_bias_us);
-#endif
+#endif // FS_UT
 
 
 	/* for N:1 FrameSync case, calculate and get tag bias */
-	p_para->tag_bias_us = fs_alg_sa_calc_f_tag_diff(idx,
-		p_para->stable_fl_us, fs_inst[idx].frame_tag);
+	p_para->tag_bias_us = fs_alg_sa_calc_f_tag_diff(
+		idx, fs_inst[idx].frame_tag);
 
 
 	/* sync seamless frame length RG value */
@@ -2039,11 +1717,11 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 	}
 
 
-	fs_spin_lock(&fs_alg_sa_dynamic_para_op_lock);
+	FS_MUTEX_LOCK(&fs_algo_sa_proc_mutex_lock);
 
 	fs_sa_inst.dynamic_paras[idx] = *p_para;
 
-	fs_spin_unlock(&fs_alg_sa_dynamic_para_op_lock);
+	FS_MUTEX_UNLOCK(&fs_algo_sa_proc_mutex_lock);
 
 
 #if !defined(REDUCE_FS_ALGO_LOG)
@@ -2063,7 +1741,9 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 		p_para->tag_bias_us,
 		p_para->delta,
 		fs_inst[idx].fl_active_delay);
-#endif
+
+	fs_alg_sa_dump_dynamic_para(idx);
+#endif // REDUCE_FS_ALGO_LOG
 
 
 	fs_alg_dump_fs_inst_data(idx);
@@ -2073,41 +1753,33 @@ static void fs_alg_sa_update_seamless_dynamic_para(const unsigned int idx,
 static unsigned int fs_alg_sa_get_timestamp_info(const unsigned int idx,
 	struct FrameSyncDynamicPara *p_para)
 {
-	if (unlikely(fs_inst[idx].is_nonvalid_ts)) {
+#if !defined(QUERY_CCU_TS_AT_SOF)
+	unsigned int query_ts_idx[1] = {0};
+
+
+	query_ts_idx[0] = idx;
+	if (fs_alg_get_vsync_data(query_ts_idx, 1)) {
+#else
+	if (fs_inst[idx].is_nonvalid_ts) {
+#endif // QUERY_CCU_TS_AT_SOF
 		LOG_INF(
 			"ERROR: [%u] ID:%#x(sidx:%u), get Vsync data ERROR, SA ctrl mag_num:%u\n",
 			idx,
 			fs_inst[idx].sensor_id,
 			fs_inst[idx].sensor_idx,
 			p_para->magic_num);
+
 		return 1;
 	}
+
 
 	/* write back newest last_ts and cur_tick data */
 	p_para->last_ts = fs_inst[idx].last_vts;
 	p_para->cur_tick = fs_inst[idx].cur_tick;
 	p_para->vsyncs = fs_inst[idx].vsyncs;
 
+
 	return 0;
-}
-
-
-static void fs_alg_sa_init_new_ctrl(const struct fs_sa_cfg *p_sa_cfg,
-	struct FrameSyncDynamicPara *p_para)
-{
-	const unsigned int idx = p_sa_cfg->idx;
-	const int m_idx = p_sa_cfg->m_idx;
-
-	/* copy SA cfg info */
-	p_para->sa_cfg = *p_sa_cfg;
-
-	/* generate new ctrl serial number */
-	p_para->magic_num = ++fs_sa_inst.magic_num[idx];
-	p_para->master_idx = m_idx;
-
-	/* !!! timestamp data is setup when fs_alg_sa_get_timestamp_info !!! */
-
-	fs_alg_sa_init_dynamic_para_info(idx, p_para);
 }
 
 
@@ -2117,33 +1789,24 @@ static void fs_alg_sa_pre_set_dynamic_paras(const unsigned int idx,
 	const unsigned int f_cell = get_valid_frame_cell_size(idx);
 	unsigned int fl_us = convert2TotalTime(
 		fs_inst[idx].lineTimeInNs,
-		fs_inst[idx].p_frecs[0]->framelength_lc);
+		*fs_inst[idx].recs[0].framelength_lc);
 
-	/* setup basic information */
-	p_para->f_tag = fs_inst[idx].frame_tag;
-	p_para->f_cell = f_cell;
+	/* sync current settings */
+	fs_alg_sa_sync_settings_for_dynamic_paras(idx, p_para);
 
-	/* init FL info */
-	p_para->pure_min_fl_us = (fl_us * f_cell);
-	p_para->min_fl_us = (fl_us * f_cell);
 	p_para->target_min_fl_us = (fl_us * f_cell);
-	p_para->stable_fl_us = fl_us;
-	p_para->out_fl_us_init = fl_us;
-
 	fs_alg_sa_update_fl_us(idx, fl_us, p_para);
 	fs_alg_sa_get_timestamp_info(idx, p_para);
 
 	LOG_MUST(
-		"NOTICE: #%u, fl:(p_min:%u/min:%u/target_min:%u/o:%u,%u/s:%u), frec(0:%u/%u), %u, pr_fl(c:%u(%u)/n:%u(%u)), ts_bias(exp:%u/tag:%u(%u/%u)), delta:%u(fdelay:%u), tg:%u, ts(%llu/%llu/%u)\n",
+		"NOTICE: #%u, out_fl:%u(%u), frec(0:%u/%u), %u, pr_fl(c:%u(%u)/n:%u(%u)), ts_bias(exp:%u/tag:%u(%u/%u)), delta:%u(fdelay:%u), tg:%u, ts(%u/%u/%u)\n",
 		p_para->magic_num,
-		p_para->pure_min_fl_us,
-		p_para->min_fl_us,
-		p_para->target_min_fl_us,
-		p_para->out_fl_us,
-		p_para->out_fl_us_init,
 		p_para->stable_fl_us,
-		fs_inst[idx].p_frecs[0]->framelength_lc,
-		fs_inst[idx].p_frecs[0]->shutter_lc,
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			p_para->stable_fl_us),
+		*fs_inst[idx].recs[0].framelength_lc,
+		*fs_inst[idx].recs[0].shutter_lc,
 		fs_inst[idx].lineTimeInNs,
 		p_para->pred_fl_us[0],
 		convert2LineCount(
@@ -2186,7 +1849,7 @@ static unsigned int fs_alg_sa_dynamic_paras_checker(
 	/* check if last timestamp equal to zero */
 	if (check_fs_inst_vsync_data_valid(query_ts_idx, 2) == 0) {
 		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), set shutter before first vsync, latest timestamp is/are ZERO (s:%llu/m:%llu), fs_inst(s(%llu/%llu/%llu/%llu), m(%llu/%llu/%llu/%llu)), p_para_ts(s:%llu/m:%llu)\n",
+			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), set shutter before first vsync, latest timestamp is/are ZERO (s:%u/m:%u), fs_inst(s(%u/%u/%u/%u), m(%u/%u/%u/%u)), p_para_ts(s:%u/m:%u)\n",
 			s_idx,
 			fs_inst[s_idx].sensor_id,
 			fs_inst[s_idx].sensor_idx,
@@ -2237,84 +1900,6 @@ static unsigned int fs_alg_sa_dynamic_paras_checker(
 }
 
 
-static inline int chk_pr_fl_error_is_in_range(const long long pr_act_fl_diff,
-	const unsigned int threshold, const unsigned int max_th)
-{
-	const long long val = (pr_act_fl_diff >= 0)
-		? pr_act_fl_diff : (0 - pr_act_fl_diff);
-
-	return (val >= threshold && val < max_th) ? 1 : 0;
-}
-
-
-static void fs_alg_sa_calc_pr_fl_error(
-	const unsigned int m_idx, const unsigned int idx,
-	const struct FrameSyncDynamicPara *p_para_m,
-	struct FrameSyncDynamicPara *p_para_s)
-{
-	const struct FrameSyncInst *p_fs_inst_m = &fs_inst[m_idx];
-	const unsigned int TH_US = 500, MAX_TH = p_para_m->stable_fl_us;
-	const unsigned int CHK_TO = 0;		// 0:current / 1:next
-	long long act_diff[VSYNCS_MAX-1] = {0};
-	long long pr_act_fl_diff[VSYNCS_MAX-1] = {0};
-	unsigned int i, run = 0, ret = 0;
-
-	/* init/setup default value */
-	p_para_s->pred_fl_err_us_m = 0;
-
-	/* case to skip */
-	if (unlikely(p_para_m->last_ts == 0))
-		return;
-
-	/* find out which ts data is match to that in dynamic para */
-	/* => if current dynamic para is newest */
-	if (p_fs_inst_m->timestamps[0] == p_para_m->last_ts)
-		return;
-	for (i = 1; (i < VSYNCS_MAX && (run <= CHK_TO && run < (VSYNCS_MAX-1))); ++i) {
-		if (p_fs_inst_m->timestamps[i] != p_para_m->last_ts)
-			continue;
-		/* !!! timestamp data are match !!! */
-
-		/* calc. ts diff from this ts data */
-		act_diff[run] =
-			(p_fs_inst_m->timestamps[i-1] - p_fs_inst_m->timestamps[i]);
-		pr_act_fl_diff[run] =
-			(act_diff[run] - p_para_m->pred_fl_us[run]);
-
-		/* check if wants to take this error into account */
-		if (unlikely(chk_pr_fl_error_is_in_range(
-				pr_act_fl_diff[run], TH_US, MAX_TH))) {
-			p_para_s->pred_fl_err_us_m += pr_act_fl_diff[run];
-			ret |= (1UL << (i+16));
-		}
-		ret |= (1UL << i);
-
-		/* !!! procedure are all done !!! */
-		run++;		// 0:current / 1:next
-	}
-
-	if (unlikely(ret >> 16)) {
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), pred_fl_err:%lld(chk_to:%u(0:c/1:n)), #%u/#%u(m_idx:%u) m_idx's:(pr_act_fl_diff:(%lld/%lld/%lld), act_diff:(%lld/%lld/%lld), pr_fl:(%u/%u), ts:(%llu/%llu/%llu/%llu, last:%llu)), th:(%u~%u), ret:%#x\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			p_para_s->pred_fl_err_us_m, CHK_TO,
-			p_para_s->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			pr_act_fl_diff[0], pr_act_fl_diff[1], pr_act_fl_diff[2],
-			act_diff[0], act_diff[1], act_diff[2],
-			p_para_m->pred_fl_us[0], p_para_m->pred_fl_us[1],
-			p_fs_inst_m->timestamps[0], p_fs_inst_m->timestamps[1],
-			p_fs_inst_m->timestamps[2], p_fs_inst_m->timestamps[3],
-			p_para_m->last_ts, TH_US, MAX_TH, ret);
-	}
-
-	p_para_s->pred_fl_err_chk_bits_m = ret;
-}
-
-
 /*
  * input:
  *     p_para_m: a pointer to dynamic para structure of master sensor
@@ -2334,8 +1919,8 @@ static void fs_alg_sa_calc_m_s_ts_diff(
 	const struct FrameSyncDynamicPara *p_para_s,
 	long long *p_ts_diff_m, long long *p_ts_diff_s)
 {
-	fs_timestamp_t cur_tick = 0;
-	fs_timestamp_t ts_diff_m = 0, ts_diff_s = 0;
+	unsigned int cur_tick = 0;
+	unsigned int ts_diff_m = 0, ts_diff_s = 0;
 
 
 	if (tick_factor == 0) {
@@ -2383,46 +1968,17 @@ static void fs_alg_sa_calc_m_s_ts_diff(
 }
 
 
-static long long fs_alg_sa_calc_adjust_diff_master(
-	const unsigned int m_idx, const unsigned int s_idx,
-	long long *p_adjust_diff_s,
-	const struct FrameSyncDynamicPara *p_para_m,
-	const struct FrameSyncDynamicPara *p_para_s)
+static inline long long fs_alg_sa_calc_adjust_diff_master(
+	const unsigned int m_idx, const long long adjust_diff_s,
+	const struct FrameSyncDynamicPara *p_para_m)
 {
-	const unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
-	const long long adjust_diff_s_orig = *p_adjust_diff_s;
-	const long long stable_fl_us_m =
-		(long long)(p_para_m->stable_fl_us) * f_cell_m;
-	long long adjust_diff_m;
+	unsigned int f_cell_m = 1;
 
-	adjust_diff_m = stable_fl_us_m - adjust_diff_s_orig;
 
-	if (unlikely(adjust_diff_m < 0)) {
-		long long adjust_diff_m_new;
+	f_cell_m = get_valid_frame_cell_size(m_idx);
 
-		*p_adjust_diff_s =
-			calc_mod_64(adjust_diff_s_orig, stable_fl_us_m);
-		adjust_diff_m_new = stable_fl_us_m - *p_adjust_diff_s;
 
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), detect negative adjust_diff(s:%lld/m:%lld), because stable_fl_us(s:%u/m:%u) is different => recalculate adjust_diff(s:%lld/m:%lld)\n",
-			s_idx,
-			fs_inst[s_idx].sensor_id,
-			fs_inst[s_idx].sensor_idx,
-			p_para_s->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			adjust_diff_s_orig,
-			adjust_diff_m,
-			p_para_s->stable_fl_us,
-			p_para_m->stable_fl_us,
-			*p_adjust_diff_s,
-			adjust_diff_m_new);
-
-		adjust_diff_m = adjust_diff_m_new;
-	}
-
-	return adjust_diff_m;
+	return ((long long)(p_para_m->stable_fl_us) * f_cell_m - adjust_diff_s);
 }
 
 
@@ -2432,96 +1988,77 @@ static long long fs_alg_sa_calc_adjust_diff_slave(
 	const struct FrameSyncDynamicPara *p_para_m,
 	const struct FrameSyncDynamicPara *p_para_s)
 {
-	const unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
-	const unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
-	const long long m_stable_fl_us = (long long)p_para_m->stable_fl_us * f_cell_m;
-	const long long s_stable_fl_us = (long long)p_para_s->stable_fl_us * f_cell_s;
-	const int rout_center_en = p_para_s->sa_cfg.rout_center_en_bits;
+	unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
+	unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
 	long long adjust_diff_s = 0;
 
-	/* unexpected case */
-	if (unlikely((!p_para_m->pure_min_fl_us) || (!p_para_m->stable_fl_us))) {
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), detect master pure_min_fl_us:%u/stable_fl_us:%u, for preventing calculation error, abort processing ==> adjust_diff:0\n",
-			s_idx,
-			fs_inst[s_idx].sensor_id,
-			fs_inst[s_idx].sensor_idx,
-			p_para_s->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			p_para_m->pure_min_fl_us,
-			p_para_m->stable_fl_us);
-		return 0;
-	}
-
-
-	/* !!! Calculate adjust diff !!! */
 	adjust_diff_s =
-		(ts_diff_m + p_para_m->delta + p_para_m->out_fl_us) -
-		(ts_diff_s + p_para_s->delta + p_para_s->out_fl_us);
-	if (rout_center_en) {
-		adjust_diff_s +=
-			((long long)(fs_inst[m_idx].readout_time_us) -
-			fs_inst[s_idx].readout_time_us) / 2;
+		(ts_diff_m + p_para_m->delta) -
+		(ts_diff_s + p_para_s->delta);
+
+
+	/* check adjust_diff_s situation (N+2/N+1 mixed) */
+	if ((fs_inst[s_idx].fl_active_delay != fs_inst[m_idx].fl_active_delay)
+		&& (adjust_diff_s > 0)) {
+		/* if there are the pair, N+2 pred_fl will bigger than N+1 sensor */
+		adjust_diff_s -= (long long)(p_para_s->stable_fl_us) * f_cell_s;
 	}
-	if (p_para_s->pred_fl_err_chk_bits_m)
-		adjust_diff_s += p_para_s->pred_fl_err_us_m;
 
-	/* ==> check situation (N+2/N+1 mixed), modify adjust diff */
-	// if ((fs_inst[s_idx].fl_active_delay != fs_inst[m_idx].fl_active_delay)
-	//	&& (adjust_diff_s > 0)) {
-	//	/* if there are the pair, N+2 pred_fl will bigger than N+1 sensor */
-	//	adjust_diff_s -= s_stable_fl_us;
-	// }
+	/* checking N:1, high fps slave's adjust diff should be normalize */
+	if (adjust_diff_s > ((long long)p_para_s->stable_fl_us * f_cell_s))
+		adjust_diff_s -= (long long)(p_para_s->stable_fl_us) * f_cell_s;
 
+	/* calculate suitable adjust_diff_s */
+	while (adjust_diff_s < 0) {
+		/* prevent infinite loop */
+		if (p_para_m->stable_fl_us == 0) {
+			LOG_INF(
+				"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), detect master stable_fl_us:%u, for preventing calculation error, abort processing\n",
+				s_idx,
+				fs_inst[s_idx].sensor_id,
+				fs_inst[s_idx].sensor_idx,
+				p_para_s->magic_num,
+				p_para_m->magic_num,
+				m_idx,
+				p_para_m->stable_fl_us
+			);
 
-	/* !!! Normalize adjust diff !!! */
-	/* ==> checking N:1, high fps slave's adjust diff should be normalize */
-	if (adjust_diff_s > s_stable_fl_us)
-		adjust_diff_s = calc_mod_64(adjust_diff_s, s_stable_fl_us);
-	/* ==> calculate suitable adjust_diff_s */
-	if (adjust_diff_s < 0) {
-		/* calculate mod */
-		adjust_diff_s = calc_mod_64(adjust_diff_s, m_stable_fl_us);
+			return 0;
+		}
+
+		adjust_diff_s += (long long)(p_para_m->stable_fl_us) * f_cell_m;
 	}
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), adjust_diff_s:%lld(ts:%lld/%lld(%u/%u), delta:%u/%u), pure_min_fl(%u/%u), stable_fl(%u/%u), f_cell(%u/%u), fdely(%u/%u)\n",
+		s_idx,
+		fs_inst[s_idx].sensor_id,
+		fs_inst[s_idx].sensor_idx,
+		p_para_s->magic_num,
+		p_para_m->magic_num,
+		m_idx,
+		adjust_diff_s,
+		ts_diff_s,
+		ts_diff_m,
+		fs_sa_inst.dynamic_paras[s_idx].last_ts,
+		fs_sa_inst.dynamic_paras[m_idx].last_ts,
+		p_para_s->delta,
+		p_para_m->delta,
+		p_para_s->pure_min_fl_us,
+		p_para_m->pure_min_fl_us,
+		p_para_s->stable_fl_us,
+		p_para_m->stable_fl_us,
+		f_cell_s,
+		f_cell_m,
+		fs_inst[s_idx].fl_active_delay,
+		fs_inst[m_idx].fl_active_delay
+	);
+#endif // REDUCE_FS_ALGO_LOG
+
 
 	return adjust_diff_s;
-}
-
-
-static void fs_alg_sa_calc_async_m_delta(
-	unsigned int m_idx, unsigned int s_idx,
-	struct FrameSyncDynamicPara *p_para_m,
-	struct FrameSyncDynamicPara *p_para_s)
-{
-	unsigned int ts_bias_us = 0;
-	unsigned int i;
-
-	/* calculate async mode master's vts sync bias */
-	if (fs_inst[s_idx].sync_type & FS_SYNC_TYPE_LE)
-		ts_bias_us = p_para_m->pred_next_exp_rd_offset_us[FS_HDR_LE];
-	if (fs_inst[s_idx].sync_type & FS_SYNC_TYPE_SE)
-		ts_bias_us = p_para_m->pred_next_exp_rd_offset_us[FS_HDR_SE];
-
-	/* calculate predicted total delta (without timestamp diff) */
-	p_para_s->async_m_delta = (ts_bias_us + p_para_m->tag_bias_us);
-	for (i = 0; i < 2; ++i) {
-		p_para_s->async_m_delta +=
-			fs_alg_sa_calc_target_pred_fl_us(
-				p_para_m->pred_fl_us, p_para_m->stable_fl_us,
-				fs_inst[m_idx].fl_active_delay, i, 1);
-	}
-
-	LOG_PF_INF(
-		"async_m_delta:%u, p_para_m:(delta:%u, pr_fl:(%u/%u), stable:%u, rd_offset:(LE:%u/SE:%u), fdelay:%u)\n",
-		p_para_s->async_m_delta,
-		p_para_m->delta,
-		p_para_m->pred_fl_us[0],
-		p_para_m->pred_fl_us[1],
-		p_para_m->stable_fl_us,
-		p_para_m->pred_next_exp_rd_offset_us[FS_HDR_LE],
-		p_para_m->pred_next_exp_rd_offset_us[FS_HDR_SE],
-		fs_inst[m_idx].fl_active_delay);
 }
 
 
@@ -2531,120 +2068,91 @@ static long long fs_alg_sa_calc_adjust_diff_async(
 	struct FrameSyncDynamicPara *p_para_m,
 	struct FrameSyncDynamicPara *p_para_s)
 {
-	const unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
-	#ifndef OPLUS_FEATURE_CAMERA_COMMON
-	const unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
-	const long long m_pure_min_fl_us = (long long)p_para_m->pure_min_fl_us * f_cell_m;
-	const long long m_stable_fl_us = (long long)p_para_m->stable_fl_us * f_cell_s;
-	#else /*OPLUS_FEATURE_CAMERA_COMMON*/
-	const long long m_pure_min_fl_us = (long long)p_para_m->pure_min_fl_us;
-	const long long m_stable_fl_us = (long long)p_para_m->stable_fl_us * f_cell_m;
-	#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
-	const int rout_center_en = p_para_s->sa_cfg.rout_center_en_bits;
-	long long quotient = 0;
+	unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
+	unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
 	long long adjust_diff_s = 0;
 
-	/* unexpected case */
-	if (unlikely((!p_para_m->pure_min_fl_us) || (!p_para_m->stable_fl_us))) {
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), detect master pure_min_fl_us:%u/stable_fl_us:%u, for preventing calculation error, abort processing ==> adjust_diff:0\n",
-			s_idx,
-			fs_inst[s_idx].sensor_id,
-			fs_inst[s_idx].sensor_idx,
-			p_para_s->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			p_para_m->pure_min_fl_us,
-			p_para_m->stable_fl_us);
-		return 0;
-	}
+	/* case handle for FL: N+1 sensor due to NOT doing FPS sync */
+	if (fs_inst[s_idx].fl_active_delay == 2)
+		p_para_s->delta += p_para_s->stable_fl_us;
 
-	/* prepare async master's delta info */
-	fs_alg_sa_calc_async_m_delta(m_idx, s_idx, p_para_m, p_para_s);
-
-	/* !!! Calculate adjust diff !!! */
 	adjust_diff_s =
-		(ts_diff_m + p_para_s->async_m_delta + p_para_m->out_fl_us) -
-		(ts_diff_s + p_para_s->delta + p_para_s->out_fl_us);
-	if (rout_center_en) {
-		adjust_diff_s +=
-			((long long)(fs_inst[m_idx].readout_time_us) -
-			fs_inst[s_idx].readout_time_us) / 2;
-	}
-	if (p_para_s->pred_fl_err_chk_bits_m != 0)
-		adjust_diff_s += p_para_s->pred_fl_err_us_m;
-
-	/* ==> check situation (N+2/N+1 mixed), modify adjust diff */
-	// if ((fs_inst[s_idx].fl_active_delay != fs_inst[m_idx].fl_active_delay)
-	//	&& (adjust_diff_s > 0)) {
-	//	/* if there are the pair, N+2 pred_fl will bigger than N+1 sensor */
-	//	adjust_diff_s -= s_stable_fl_us;
-	// }
+		(ts_diff_m + p_para_m->delta) -
+		(ts_diff_s + p_para_s->delta);
 
 
-	/* !!! Normalize adjust diff !!! */
-	/* ==> checking N:1, high fps slave's adjust diff will be too big */
-	if (adjust_diff_s > m_stable_fl_us)
-		adjust_diff_s = calc_mod_64(adjust_diff_s, m_stable_fl_us);
-	/* ==> calculate suitable adjust_diff_s */
-	if (adjust_diff_s < 0) {
-		/* calculate quotient (for predict flicker diff) */
-		const long long q = FS_FLOOR(adjust_diff_s, m_pure_min_fl_us);
-
-		quotient = (q > 0) ? (q) : (-q);
-
-		/* calculate mod */
-		adjust_diff_s = calc_mod_64(adjust_diff_s, m_pure_min_fl_us);
+	/* check adjust_diff_s situation (N+2/N+1 mixed) */
+	if ((fs_inst[s_idx].fl_active_delay != fs_inst[m_idx].fl_active_delay)
+		&& (adjust_diff_s > 0)) {
+		/* if there are the pair, N+2 pred_fl will bigger than N+1 sensor */
+		adjust_diff_s -= (long long)(p_para_s->pure_min_fl_us) * f_cell_s;
 	}
 
+	/* checking N:1, high fps slave's adjust diff should be normalize */
+	if (adjust_diff_s > ((long long)p_para_s->stable_fl_us * f_cell_s))
+		adjust_diff_s -= (long long)(p_para_s->stable_fl_us) * f_cell_s;
 
-	/* for low/high FS, calculate complement flicker diff */
-	if (fs_inst[m_idx].flicker_en) {
-		const unsigned int flk_diff =
-			p_para_m->stable_fl_us - p_para_m->pure_min_fl_us;
-		unsigned int complement_flk_diff =
-			(flk_diff * quotient * 3 / 10);
 
-		if (likely(complement_flk_diff < p_para_m->pure_min_fl_us)) {
+	/* TODO: for low/high FS, add a method for auto calculate complement diff */
+	// adjust_diff_s += 433*3;
+	// if (fs_inst[m_idx].flicker_en)
+	//	adjust_diff_s -= 433*3;
+
+
+	/* calculate suitable adjust_diff_s */
+	while (adjust_diff_s < 0) {
+		/* prevent infinite loop */
+		if (p_para_m->stable_fl_us == 0) {
 			LOG_INF(
-				"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), predict flk operation, complement flk_diff:%u (original adjust_diff:%lld, flk_diff:%u, flk_ratio:3/10, quotient:%lld, m_pure_min_fl_us:%u)\n",
+				"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), detect master stable_fl_us:%u, for preventing calculation error, abort processing\n",
 				s_idx,
 				fs_inst[s_idx].sensor_id,
 				fs_inst[s_idx].sensor_idx,
 				p_para_s->magic_num,
 				p_para_m->magic_num,
 				m_idx,
-				complement_flk_diff,
-				adjust_diff_s,
-				flk_diff,
-				quotient,
-				p_para_m->pure_min_fl_us);
-		} else {
-			LOG_MUST(
-				"ERROR: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), predict flk operation, complement flk_diff:%u unreasonable => not apply (original adjust_diff:%lld, flk_diff:%u, flk_ratio:3/10, quotient:%lld, m_pure_min_fl_us:%u)\n",
-				s_idx,
-				fs_inst[s_idx].sensor_id,
-				fs_inst[s_idx].sensor_idx,
-				p_para_s->magic_num,
-				p_para_m->magic_num,
-				m_idx,
-				complement_flk_diff,
-				adjust_diff_s,
-				flk_diff,
-				quotient,
-				p_para_m->pure_min_fl_us);
+				p_para_m->stable_fl_us
+			);
 
-			complement_flk_diff = 0;
+			return 0;
 		}
 
-		adjust_diff_s += (long long)(complement_flk_diff);
+		adjust_diff_s += (long long)(p_para_m->stable_fl_us) * f_cell_m;
 	}
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), adjust_diff_s:%lld(ts:%lld/%lld(%u/%u), delta:%u/%u), pure_min_fl(%u/%u), stable_fl(%u/%u), f_cell(%u/%u), fdely(%u/%u)\n",
+		s_idx,
+		fs_inst[s_idx].sensor_id,
+		fs_inst[s_idx].sensor_idx,
+		p_para_s->magic_num,
+		p_para_m->magic_num,
+		m_idx,
+		adjust_diff_s,
+		ts_diff_s,
+		ts_diff_m,
+		fs_sa_inst.dynamic_paras[s_idx].last_ts,
+		fs_sa_inst.dynamic_paras[m_idx].last_ts,
+		p_para_s->delta,
+		p_para_m->delta,
+		p_para_s->pure_min_fl_us,
+		p_para_m->pure_min_fl_us,
+		p_para_s->stable_fl_us,
+		p_para_m->stable_fl_us,
+		f_cell_s,
+		f_cell_m,
+		fs_inst[s_idx].fl_active_delay,
+		fs_inst[m_idx].fl_active_delay
+	);
+#endif // REDUCE_FS_ALGO_LOG
+
 
 	return adjust_diff_s;
 }
 
 
-#if !defined(FORCE_ADJUST_SMALLER_DIFF)
 static inline unsigned int fs_alg_sa_calc_sync_delay(
 	const unsigned int idx, const long long adjust_diff,
 	const struct FrameSyncDynamicPara *p_para)
@@ -2657,157 +2165,186 @@ static inline unsigned int fs_alg_sa_calc_sync_delay(
 		: ((p_para->stable_fl_us * f_cell
 			+ adjust_diff));
 }
-#endif
 
 
-static long long fs_alg_sa_adjust_slave_diff_resolver(
+static unsigned int fs_alg_sa_adjust_slave_diff_resolver(
 	const unsigned int m_idx, const unsigned int s_idx,
 	const struct FrameSyncDynamicPara *p_para_m,
 	struct FrameSyncDynamicPara *p_para_s)
 {
-#if !defined(FORCE_ADJUST_SMALLER_DIFF)
-	unsigned int sync_delay_m = 0, sync_delay_s = 0;
-#endif
-	const unsigned int log_str_len = LOG_BUF_STR_LEN;
-	const unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
-	// const unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
-	unsigned int request_switch_master = 0, adjust_or_not = 1;
-	unsigned int flk_diff_final, out_fl_us_final;
-	long long adjust_diff_m, adjust_diff_s;
+	long long adjust_diff_m = 0, adjust_diff_s = 0;
 	long long ts_diff_m = 0, ts_diff_s = 0;
-	char *log_buf = NULL;
-	int len = 0, ret;
+	unsigned int sync_delay_m = 0, sync_delay_s = 0;
+	unsigned int request_switch_master = 0;
+	unsigned int adjust_or_not = 1;
+	unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
+	unsigned int f_cell_s = get_valid_frame_cell_size(s_idx);
 
 
-	/* !!! Calculate slave adjust diff !!! */
-	/* ==> calculate/get current receive timestamp diff */
+	p_para_s->ref_m_idx_magic_num = p_para_m->magic_num;
+
+
+	/* calculate/get current receive timestamp diff */
 	fs_alg_sa_calc_m_s_ts_diff(p_para_m, p_para_s,
 		&ts_diff_m, &ts_diff_s);
-	fs_alg_sa_calc_pr_fl_error(m_idx, s_idx, p_para_m, p_para_s);
 
-	/* ==> calculate master/slave adjust_diff */
+
+	/* calculate master/slave adjust_diff */
 	adjust_diff_s =
 		fs_alg_sa_calc_adjust_diff_slave(
 			m_idx, s_idx, ts_diff_m, ts_diff_s,
 			p_para_m, p_para_s);
+
 	adjust_diff_m =
 		fs_alg_sa_calc_adjust_diff_master(
-			m_idx, s_idx, &adjust_diff_s,
-			p_para_m, p_para_s);
+			m_idx, adjust_diff_s, p_para_m);
 
-#if !defined(FORCE_ADJUST_SMALLER_DIFF)
-	/* ==> calculate master/slave sync_delay */
+
+	/* calculate master/slave sync_delay */
 	sync_delay_m =
 		fs_alg_sa_calc_sync_delay(m_idx, adjust_diff_m, p_para_m);
 
 	sync_delay_s =
 		fs_alg_sa_calc_sync_delay(s_idx, adjust_diff_s, p_para_s);
 
-	/* ==> check situation for changing master and adjusting this diff or not */
+
+	/* check situation for changing master and adjusting this diff or not */
+#if !defined(FORCE_ADJUST_SMALLER_DIFF)
 	if ((adjust_diff_s > FS_TOLERANCE) && (adjust_diff_m > 0)
-			&& (sync_delay_m < sync_delay_s))
+		&& (sync_delay_m < sync_delay_s))
 		request_switch_master = 1;
 #else
-	/* ==> check situation for changing master and adjusting this diff or not */
 	if ((adjust_diff_s > FS_TOLERANCE) && (adjust_diff_m > 0)
-			&& (adjust_diff_m < adjust_diff_s))
+		&& (adjust_diff_m < adjust_diff_s))
 		request_switch_master = 1;
-#endif
-	if ((adjust_diff_s > FS_TOLERANCE) && (adjust_diff_m > 0)
-			&& (adjust_diff_m < FS_TOLERANCE))
+#endif // FORCE_ADJUST_SMALLER_DIFF
+
+	if ((adjust_diff_s > FS_TOLERANCE)
+		&& (adjust_diff_m > 0) && (adjust_diff_m < FS_TOLERANCE))
 		request_switch_master = 1;
 
-	/* ==> check case for adjust_diff */
 	if (check_timing_critical_section(
 		adjust_diff_s, (p_para_m->stable_fl_us * f_cell_m))) {
-#ifndef REDUCE_FS_ALGO_LOG
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), req_id:%d/%d, chk timing critical section, set adjust_vsync_diff_s:0 (s(adjust_diff_s:%lld), m(s:%u, f_cell:%u)),\n",
-			s_idx,
-			fs_get_reg_sensor_id(s_idx),
-			fs_get_reg_sensor_idx(s_idx),
-			p_para_s->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			p_para_s->req_id,
-			p_para_m->req_id,
-			adjust_diff_s,
-			p_para_m->stable_fl_us,
-			f_cell_m);
-#endif
+
 		adjust_or_not = 0;
 	}
 
 
-	/* !!! Update slave status for dynamic_para st & adjust diff final !!! */
-	p_para_s->ref_m_idx_magic_num = p_para_m->magic_num;
+	/* check if adjust diff is reasonable */
+	if (adjust_diff_s > (long long)(p_para_m->stable_fl_us) * f_cell_m) {
+		adjust_or_not = 0;
+
+		LOG_MUST(
+			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), s/m adjust_diff(%lld(%u)/%lld) is not reasonable, do not adjust frame length\n",
+			s_idx,
+			fs_inst[s_idx].sensor_id,
+			fs_inst[s_idx].sensor_idx,
+			p_para_s->magic_num,
+			p_para_m->magic_num,
+			m_idx,
+			adjust_diff_s,
+			adjust_or_not,
+			adjust_diff_m);
+	}
+
+
+	/* update slave all per-frame status variables to dynamic_para struct */
 	p_para_s->adj_diff_m = adjust_diff_m;
 	p_para_s->adj_diff_s = adjust_diff_s;
 	p_para_s->adj_or_not = adjust_or_not;
 	p_para_s->chg_master = request_switch_master;
 	p_para_s->ask_for_chg = request_switch_master || (!adjust_or_not);
-	p_para_s->adj_diff_final = (request_switch_master || (!adjust_or_not))
-		? 0 : adjust_diff_s;
 
 
-	/* !!! (For LOG) Calculate final slave adjust diff !!! */
-	out_fl_us_final = fs_inst[s_idx].output_fl_us + p_para_s->adj_diff_final;
-	p_para_s->need_auto_restore_fl =
-		fs_alg_chk_if_need_to_setup_fl_restore_ctrl(
-			s_idx, out_fl_us_final, p_para_s);
-	g_flk_fl_and_flk_diff(s_idx, &out_fl_us_final, &flk_diff_final, 0);
-
-
-	/* !!! for log info !!! */
-	ret = alloc_log_buf(log_str_len, &log_buf);
-	if (unlikely(ret != 0)) {
-		LOG_MUST("ERROR: log_buf allocate memory failed\n");
-		return p_para_s->adj_diff_final;
-	}
-
-	FS_SNPRF(log_str_len, log_buf, len,
-		"[%u] ID:%#x(sidx:%u), out_fl:%u(%u) +%lld(%u), flk(%u):+%u, s/m, #%u/#%u([%u]), req_id(%d/%d), adj_diff(%lld(%u/%u/%u)/%lld), t(%lld/%lld(+%lld(%#x)))",
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), ask_switch(%u), s/m adjust_diff(%lld(%u)/%lld), ts(%lld/%lld), delta(%u/%u), sync_delay(%u/%u) [(c:%u/n:%u/s:%u/e:%u/t:%u) / (c:%u/n:%u/s:%u/e:%u/t:%u)], f_cell(%u/%u), fdelay(%u/%u), ts_abs(%u/%u)\n",
 		s_idx,
-		fs_get_reg_sensor_id(s_idx),
-		fs_get_reg_sensor_idx(s_idx),
-		out_fl_us_final,
-		convert2LineCount(fs_inst[s_idx].lineTimeInNs, out_fl_us_final),
-		p_para_s->adj_diff_final,
-		p_para_s->need_auto_restore_fl,
-		fs_inst[s_idx].flicker_en,
-		flk_diff_final,
+		fs_inst[s_idx].sensor_id,
+		fs_inst[s_idx].sensor_idx,
 		p_para_s->magic_num,
 		p_para_m->magic_num,
 		m_idx,
-		p_para_s->req_id,
-		p_para_m->req_id,
-		p_para_s->adj_diff_s,
-		p_para_s->adj_or_not,
-		p_para_s->chg_master,
-		p_para_s->ask_for_chg,
-		p_para_s->adj_diff_m,
+		request_switch_master,
+		adjust_diff_s,
+		adjust_or_not,
+		adjust_diff_m,
 		ts_diff_s,
 		ts_diff_m,
-		p_para_s->pred_fl_err_us_m,
-		p_para_s->pred_fl_err_chk_bits_m);
-
-#if !defined(FORCE_ADJUST_SMALLER_DIFF)
-	FS_SNPRF(log_str_len, log_buf, len,
-		", sync_delay(%d/%d)",
+		p_para_s->delta,
+		p_para_m->delta,
 		sync_delay_s,
-		sync_delay_m);
-#endif
+		sync_delay_m,
+		p_para_s->pred_fl_us[0],
+		p_para_s->pred_fl_us[1],
+		p_para_s->stable_fl_us,
+		p_para_s->ts_bias_us,
+		p_para_s->tag_bias_us,
+		p_para_m->pred_fl_us[0],
+		p_para_m->pred_fl_us[1],
+		p_para_m->stable_fl_us,
+		p_para_m->ts_bias_us,
+		p_para_m->tag_bias_us,
+		f_cell_s,
+		f_cell_m,
+		fs_inst[s_idx].fl_active_delay,
+		fs_inst[m_idx].fl_active_delay,
+		p_para_s->last_ts,
+		// fs_sa_inst.dynamic_paras[s_idx].last_ts,
+		fs_sa_inst.dynamic_paras[m_idx].last_ts
+	);
 
-	fs_alg_sa_adjust_diff_m_s_general_msg_connector(
-		m_idx, s_idx, p_para_m, p_para_s,
-		log_str_len, log_buf, len, __func__);
 
-	LOG_MUST_LOCK("%s\n", log_buf);
-	FS_TRACE_PR_LOG_INF("%s", log_buf);
+	return (request_switch_master || (!adjust_or_not))
+		? 0 : adjust_diff_s;
+}
 
-	FS_FREE(log_buf);
 
-	return p_para_s->adj_diff_final;
+static inline void fs_alg_sa_get_dynamic_para(
+	const unsigned int idx, struct FrameSyncDynamicPara *p_para)
+{
+	FS_MUTEX_LOCK(&fs_algo_sa_proc_mutex_lock);
+
+	*p_para = fs_sa_inst.dynamic_paras[idx];
+
+	FS_MUTEX_UNLOCK(&fs_algo_sa_proc_mutex_lock);
+}
+
+
+static inline void fs_alg_sa_update_dynamic_para(
+	const unsigned int idx, struct FrameSyncDynamicPara *p_para)
+{
+	FS_MUTEX_LOCK(&fs_algo_sa_proc_mutex_lock);
+
+	fs_alg_sa_update_pred_fl_and_ts_bias(idx, p_para);
+	fs_sa_inst.dynamic_paras[idx] = *p_para;
+
+	FS_MUTEX_UNLOCK(&fs_algo_sa_proc_mutex_lock);
+
+
+#if !defined(TWO_STAGE_FS)
+	fs_alg_sa_dump_dynamic_para(idx);
+#endif // TWO_STAGE_FS
+}
+
+
+static void fs_alg_sa_query_all_min_fl_us(
+	unsigned int min_fl_us[], unsigned int target_min_fl_us[],
+	unsigned int magic_num[])
+{
+	unsigned int i = 0;
+
+
+	FS_MUTEX_LOCK(&fs_algo_sa_proc_mutex_lock);
+
+	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
+		min_fl_us[i] = fs_sa_inst.dynamic_paras[i].min_fl_us;
+		target_min_fl_us[i] =
+			fs_sa_inst.dynamic_paras[i].target_min_fl_us;
+
+		magic_num[i] = fs_sa_inst.dynamic_paras[i].magic_num;
+	}
+
+	FS_MUTEX_UNLOCK(&fs_algo_sa_proc_mutex_lock);
 }
 #endif // SUPPORT_FS_NEW_METHOD
 
@@ -2859,20 +2396,44 @@ void fs_alg_set_n_1_on_off_flag(unsigned int idx, unsigned int flag)
 }
 
 
-void fs_alg_set_sync_type(const unsigned int idx, const unsigned int type)
+void fs_alg_set_sync_type(unsigned int idx, unsigned int type)
 {
 	fs_inst[idx].sync_type = type;
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), set sync type:%u (V:%u/C:%u/L:%u/S:%u)\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		fs_inst[idx].sync_type,
+		fs_inst[idx].sync_type & FS_SYNC_TYPE_VSYNC,
+		fs_inst[idx].sync_type & FS_SYNC_TYPE_READOUT_CENTER,
+		fs_inst[idx].sync_type & FS_SYNC_TYPE_LE,
+		fs_inst[idx].sync_type & FS_SYNC_TYPE_SE);
+#endif // REDUCE_FS_ALGO_LOG
+
 
 #if defined(SYNC_WITH_CUSTOM_DIFF)
 	if (fs_inst[idx].sensor_idx == CUSTOM_DIFF_SENSOR_IDX)
 		fs_alg_set_sync_with_diff(idx, CUSTOM_DIFF_US);
-#endif
+#endif // SYNC_WITH_CUSTOM_DIFF
 }
 
 
 void fs_alg_set_anti_flicker(unsigned int idx, unsigned int flag)
 {
 	fs_inst[idx].flicker_en = flag;
+
+
+#ifndef REDUCE_FS_ALGO_LOG
+	LOG_INF("[%u] ID:%#x(sidx:%u), flk_en:%u\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		fs_inst[idx].flicker_en);
+#endif // REDUCE_FS_ALGO_LOG
 }
 
 
@@ -2962,11 +2523,11 @@ void fs_alg_seamless_switch(const unsigned int idx,
 		return;
 	}
 
-	/* update info that may be changed through seamless switch */
-	fs_inst[idx].fl_active_delay = p_seamless_info->fl_active_delay;
-
 	/* prepare new dynamic para */
 	fs_alg_sa_init_new_ctrl(p_sa_cfg, &para);
+	para.stable_fl_us = convert2TotalTime(
+		p_seamless_info->seamless_pf_ctrl.lineTimeInNs,
+		p_seamless_info->seamless_pf_ctrl.out_fl_lc);
 
 	/* get Vsync data by Frame Monitor */
 	fs_alg_sa_get_timestamp_info(idx, &para);
@@ -3221,7 +2782,6 @@ static void fs_alg_set_hdr_exp_st_data(
 
 	/* 1.1 update hdr_exp struct data one by one */
 	fs_inst[idx].hdr_exp.mode_exp_cnt = p_hdr_exp->mode_exp_cnt;
-	fs_inst[idx].hdr_exp.multi_exp_type = p_hdr_exp->multi_exp_type;
 	fs_inst[idx].hdr_exp.ae_exp_cnt = p_hdr_exp->ae_exp_cnt;
 	fs_inst[idx].hdr_exp.readout_len_lc = p_hdr_exp->readout_len_lc;
 	fs_inst[idx].hdr_exp.read_margin_lc = p_hdr_exp->read_margin_lc;
@@ -3434,7 +2994,6 @@ void fs_alg_set_perframe_st_data(
 #endif // REDUCE_FS_ALGO_LOG
 }
 
-
 void fs_alg_set_preset_perframe_streaming_st_data(const unsigned int idx,
 	struct fs_streaming_st *p_stream_data,
 	struct fs_perframe_st *p_pf_ctrl_data)
@@ -3497,23 +3056,6 @@ void fs_alg_set_preset_perframe_streaming_st_data(const unsigned int idx,
 }
 
 
-void fs_alg_sa_update_dynamic_infos(const unsigned int idx,
-	const unsigned int is_pf_ctrl)
-{
-	struct FrameSyncDynamicPara para = {0};
-
-	fs_alg_sa_init_dynamic_para_info(idx, &para);
-
-	if (is_pf_ctrl) {
-		/* get Vsync data by Frame Monitor */
-		fs_alg_sa_get_timestamp_info(idx, &para);
-	}
-
-	/* update dynamic para for sharing to other sensor */
-	fs_alg_sa_update_dynamic_para(idx, &para);
-}
-
-
 void fs_alg_set_debug_info_sof_cnt(const unsigned int idx,
 	const unsigned int sof_cnt)
 {
@@ -3536,9 +3078,15 @@ void fs_alg_reset_vsync_data(const unsigned int idx)
 
 void fs_alg_reset_fs_inst(unsigned int idx)
 {
-	struct FrameSyncInst *p_clr_st = &fs_inst[idx];
+	struct FrameSyncInst clear_fs_inst_st = {0};
 
-	memset(p_clr_st, 0, sizeof(*p_clr_st));
+	fs_inst[idx] = clear_fs_inst_st;
+
+
+#ifndef REDUCE_FS_ALGO_LOG
+	LOG_INF("clear idx:%u data. (all to zero)\n", idx);
+#endif // REDUCE_FS_ALGO_LOG
+
 
 #ifdef SUPPORT_FS_NEW_METHOD
 	fs_alg_reset_fs_sa_inst(idx);
@@ -3553,23 +3101,52 @@ void fs_alg_reset_fs_inst(unsigned int idx)
  *     next framelength when calculating vsync diff.
  */
 void fs_alg_set_frame_record_st_data(
-	unsigned int idx, struct FrameRecord *recs_ordered[],
-	const struct predicted_fl_info_st *fl_info)
+	unsigned int idx, struct frame_record_st data[])
 {
 	unsigned int i = 0;
 
+
 	/* 1. set/update frame recoder data */
 	for (i = 0; i < RECORDER_DEPTH; ++i)
-		fs_inst[idx].p_frecs[i] = recs_ordered[i];
+		fs_inst[idx].recs[i] = data[i];
 
-	memcpy(&fs_inst[idx].fl_info, fl_info, sizeof(fs_inst[idx].fl_info));
 
-	fs_inst[idx].predicted_fl_lc[0] = fl_info->pr_curr_fl_lc;
-	fs_inst[idx].predicted_fl_us[0] = fl_info->pr_curr_fl_us;
-	fs_inst[idx].predicted_fl_lc[1] = fl_info->pr_next_fl_lc;
-	fs_inst[idx].predicted_fl_us[1] = fl_info->pr_next_fl_us;
+	/* 2. update predicted frame length by new frame recorder data */
+	calc_predicted_frame_length(idx);
 
-	// frec_dump_predicted_fl_info_st(idx, fl_info, __func__);
+
+	/* 3. set frame measurement predicted frame length */
+	// frm_set_frame_measurement(
+	//	idx, fs_inst[idx].vsyncs,
+	//	fs_inst[idx].predicted_fl_us[0],
+	//	fs_inst[idx].predicted_fl_lc[0],
+	//	fs_inst[idx].predicted_fl_us[1],
+	//	fs_inst[idx].predicted_fl_lc[1]);
+
+
+#if defined(TRACE_FS_FREC_LOG)
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u), tg:%u, frecs: (0:%u/%u), (1:%u/%u), (2:%u/%u), (3:%u/%u) (fl_lc/shut_lc), pred_fl(curr:%u(%u), next:%u(%u))(%u), margin_lc:%u, fdelay:%u\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		fs_inst[idx].tg,
+		*fs_inst[idx].recs[0].framelength_lc,
+		*fs_inst[idx].recs[0].shutter_lc,
+		*fs_inst[idx].recs[1].framelength_lc,
+		*fs_inst[idx].recs[1].shutter_lc,
+		*fs_inst[idx].recs[2].framelength_lc,
+		*fs_inst[idx].recs[2].shutter_lc,
+		*fs_inst[idx].recs[3].framelength_lc,
+		*fs_inst[idx].recs[3].shutter_lc,
+		fs_inst[idx].predicted_fl_us[0],
+		fs_inst[idx].predicted_fl_lc[0],
+		fs_inst[idx].predicted_fl_us[1],
+		fs_inst[idx].predicted_fl_lc[1],
+		fs_inst[idx].lineTimeInNs,
+		fs_inst[idx].margin_lc,
+		fs_inst[idx].fl_active_delay);
+#endif
 }
 
 
@@ -3584,10 +3161,21 @@ void fs_alg_sa_notify_vsync(unsigned int idx)
 {
 	unsigned int query_ts_idx[1] = {idx};
 
+
 	/* get timestamp info and calibrate frame recorder data */
 	fs_inst[idx].is_nonvalid_ts = fs_alg_get_vsync_data(query_ts_idx, 1);
 
-	fs_alg_sa_update_last_dynamic_fps_info(idx);
+#if !defined(REDUCE_FS_ALGO_LOG)
+	if (fs_inst[idx].is_nonvalid_ts) {
+		LOG_INF(
+			"WARNING: [%u] ID:%#x(sidx:%u), get Vsync data ERROR, SA ctrl\n",
+			idx,
+			fs_inst[idx].sensor_id,
+			fs_inst[idx].sensor_idx);
+	}
+#endif // REDUCE_FS_ALGO_LOG
+
+	fs_alg_sa_dump_dynamic_para(idx);
 }
 /******************************************************************************/
 
@@ -3602,34 +3190,36 @@ void fs_alg_sa_notify_vsync(unsigned int idx)
 /* return "0" -> done; "non 0" -> error ? */
 unsigned int fs_alg_get_vsync_data(unsigned int solveIdxs[], unsigned int len)
 {
-	struct vsync_rec vsync_recs = {0};
 	unsigned int i = 0, j = 0;
 
-#if defined(SUPPORT_USING_CCU)
-	if (frm_get_ts_src_type() == FS_TS_SRC_CCU) {
-		/* ==> timestamp from CCU */
-		unsigned int query_tg_ts[TG_MAX_NUM];
-		int ret = 0;
+	unsigned int query_tg_ts[TG_MAX_NUM];
+	struct vsync_rec vsync_recs = {0};
 
-		/* according to "solve Idx", get correct "TG / sensor_idx" */
-		for (i = 0; i < len; ++i)
-			query_tg_ts[i] = fs_inst[solveIdxs[i]].tg;
-		/* call Frame Monitor API to get vsync data from CCU */
-		ret = frm_query_vsync_data(query_tg_ts, len, &vsync_recs);
-		if (unlikely(ret != 0))
-			return 1;
-	} else {
-		/* ==> timestamp from TSREC */
-		frm_query_vsync_data_by_tsrec(solveIdxs, len, &vsync_recs);
+
+	/* according to "solve Idx", get correct "TG / sensor_idx" */
+	for (i = 0; i < len; ++i)
+		query_tg_ts[i] = fs_inst[solveIdxs[i]].tg;
+
+
+	/* call Frame Monitor API to get vsync data from CCU */
+	if (frm_query_vsync_data(query_tg_ts, len, &vsync_recs)) {
+		LOG_PR_WARN("ERROR: query vsync data from CCU error\n");
+		return 1;
 	}
-#else /* ==> using TSREC */
-	/* ==> timestamp from TSREC */
-	frm_query_vsync_data_by_tsrec(solveIdxs, len, &vsync_recs);
-#endif
+
 
 	/* keep cur_tick and tick_factor value */
 	cur_tick = vsync_recs.cur_tick;
 	tick_factor = vsync_recs.tick_factor;
+
+
+#ifndef REDUCE_FS_ALGO_LOG
+	LOG_INF("cur_tick:%u, tick_factor:%u\n",
+		cur_tick,
+		tick_factor);
+#endif // REDUCE_FS_ALGO_LOG
+
+
 	/* keep vsync and last_vts data */
 	for (i = 0; i < len; ++i) {
 		if (fs_inst[solveIdxs[i]].tg != vsync_recs.recs[i].id) {
@@ -3655,13 +3245,10 @@ unsigned int fs_alg_get_vsync_data(unsigned int solveIdxs[], unsigned int len)
 					vsync_recs.recs[i].timestamps[j];
 		}
 
-		frec_notify_update_timestamp_data(solveIdxs[i],
-			vsync_recs.tick_factor,
-			vsync_recs.recs[i].timestamps, VSYNCS_MAX);
 
-#if !defined(REDUCE_FS_ALGO_LOG) || defined(FS_UT)
+//#ifndef REDUCE_FS_ALGO_LOG
 		LOG_PF_INF(
-			"[%u] ID:%#x(sidx:%u), tg:%u, vsyncs:%u, last_vts:%llu, cur_tick:%llu, ts(%llu/%llu/%llu/%llu), tick_factor:%u\n",
+			"[%u] ID:%#x(sidx:%u), tg:%u, vsyncs:%u, last_vts:%u, cur_tick:%u, ts(%u/%u/%u/%u)\n",
 			solveIdxs[i],
 			fs_inst[solveIdxs[i]].sensor_id,
 			fs_inst[solveIdxs[i]].sensor_idx,
@@ -3672,10 +3259,18 @@ unsigned int fs_alg_get_vsync_data(unsigned int solveIdxs[], unsigned int len)
 			fs_inst[solveIdxs[i]].timestamps[0],
 			fs_inst[solveIdxs[i]].timestamps[1],
 			fs_inst[solveIdxs[i]].timestamps[2],
-			fs_inst[solveIdxs[i]].timestamps[3],
-			vsync_recs.tick_factor);
-#endif
+			fs_inst[solveIdxs[i]].timestamps[3]);
+//#endif // REDUCE_FS_ALGO_LOG
+
+
+		set_valid_for_using_vsyncs_recs_data(solveIdxs[i], 1);
+
+
+		/* using frame monitor to get new vsync information */
+		/* and make frame recorder data be correct */
+		calibrate_recs_data_by_vsyncs(solveIdxs[i]);
 	}
+
 
 	return 0;
 }
@@ -3709,8 +3304,7 @@ static void do_fps_sync(unsigned int solveIdxs[], unsigned int len)
 		unsigned int idx = solveIdxs[i];
 		unsigned int fl_us = 0, fl_lc = 0;
 
-		fl_lc = calc_min_fl_lc(idx,
-				fs_inst[idx].min_fl_lc, PREDICT_STABLE_FL);
+		fl_lc = calc_min_fl_lc(idx, fs_inst[idx].min_fl_lc);
 		fl_us = convert2TotalTime(fs_inst[idx].lineTimeInNs, fl_lc);
 
 
@@ -3726,7 +3320,7 @@ static void do_fps_sync(unsigned int solveIdxs[], unsigned int len)
 			fs_inst[idx].margin_lc,
 			fs_inst[idx].min_fl_lc,
 			fs_inst[idx].readout_min_fl_lc,
-			fs_inst[idx].p_frecs[0]->framelength_lc,
+			*fs_inst[idx].recs[0].framelength_lc,
 			fs_inst[idx].lineTimeInNs);
 
 		if (ret < 0)
@@ -3869,9 +3463,12 @@ static void adjust_vsync_diff(unsigned int solveIdxs[], unsigned int len)
 		unsigned int *predicted_fl_us = fs_inst[idx].predicted_fl_us;
 		unsigned int vts_bias = 0, vts_bias_us = 0;
 
+		calc_predicted_frame_length(idx);
+
 		fs_inst[idx].vdiff += predicted_fl_us[0] + predicted_fl_us[1];
 
-		vts_bias = calc_vts_sync_bias_lc(idx);
+
+		vts_bias = calc_vts_sync_bias(idx);
 		vts_bias_us =
 			convert2TotalTime(fs_inst[idx].lineTimeInNs, vts_bias);
 
@@ -3993,9 +3590,7 @@ static void adjust_vsync_diff(unsigned int solveIdxs[], unsigned int len)
 		/*      flk vdiff = 0 => not flk fl */
 		/*      flk vdiff > 0 => flk fl, adjust fl */
 		flicker_vdiff[idx] =
-			get_anti_flicker_fl(
-				fs_inst[idx].flicker_en,
-				fs_inst[idx].output_fl_us) -
+			get_anti_flicker_fl(fs_inst[idx].output_fl_us) -
 			fs_inst[idx].output_fl_us;
 
 		if (flicker_vdiff[idx] == 0)
@@ -4110,6 +3705,11 @@ unsigned int fs_alg_solve_frame_length(
 		unsigned int idx = solveIdxs[i];
 
 		framelength_lc[idx] = fs_inst[idx].output_fl_lc;
+
+
+		/* 5. set NOT valid for using vsyncs / recs data for */
+		/*    preventing calculation error */
+		// set_valid_for_using_vsyncs_recs_data(idx, 0);
 	}
 
 
@@ -4118,192 +3718,161 @@ unsigned int fs_alg_solve_frame_length(
 
 
 #ifdef SUPPORT_FS_NEW_METHOD
-static unsigned int do_fps_sync_sa_proc_checker(const unsigned int idx,
-	struct FrameSyncDynamicPara *p_para,
-	const struct fs_dynamic_fps_record_st *fps_info)
-{
-	unsigned int ret = 0;
-
-	/* use pure min FL because it does NOT take flicker effects into account */
-	if (likely(p_para->pure_min_fl_us == fps_info->pure_min_fl_us))
-		return 0;
-
-	FS_WRITE_BIT(idx, 1, &fs_sa_inst.unstable_fps_bits);
-	p_para->unstable_fps = 1;
-	ret = 1;
-
-	LOG_MUST_LOCK(
-		"WARNING: [%u] ID:%#x(sidx:%u), detect pure min FL for shutter NOT stable, %#x, (#%u/req_id:%d)[%u/%u/%u] => (#%u/req_id:%d)[%u/%u/%u], target min FL:%u, ts:%llu, ret:%u\n",
-		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		FS_ATOMIC_READ(&fs_sa_inst.unstable_fps_bits),
-		fps_info->magic_num,
-		fps_info->req_id,
-		fps_info->pure_min_fl_us,
-		fps_info->min_fl_us,
-		fps_info->target_min_fl_us,
-		p_para->magic_num,
-		p_para->req_id,
-		p_para->pure_min_fl_us,
-		p_para->min_fl_us,
-		p_para->target_min_fl_us,
-		p_para->target_min_fl_us,
-		p_para->last_ts,
-		ret);
-
-	return ret;
-}
-
-
-static unsigned int do_fps_sync_sa(const struct fs_sa_cfg *p_sa_cfg,
-	struct FrameSyncDynamicPara *p_para, const unsigned int sync_flk_en)
-{
-	struct fs_dynamic_fps_record_st fps_info_arr[SENSOR_MAX_NUM] = {0};
-	struct fs_dynamic_fps_record_st last_fps_info_arr[SENSOR_MAX_NUM] = {0};
-	const unsigned int valid_bits =
-		(p_sa_cfg->valid_sync_bits ^ p_sa_cfg->async_s_bits);
-	const unsigned int idx = p_sa_cfg->idx;
-	unsigned int max_target_min_fl_us = 0, max_pure_min_fl_us = 0;
-	unsigned int unstable_fps_bits;
-	unsigned int skip_adjust_vsync_diff;
-	unsigned int fps_sync_fl_result, flk_diff;
-	unsigned int i;
-
-	fs_alg_sa_query_all_dynamic_fps_info(fps_info_arr, last_fps_info_arr,
-		SENSOR_MAX_NUM, &unstable_fps_bits);
-
-	skip_adjust_vsync_diff =
-		do_fps_sync_sa_proc_checker(idx, p_para, &fps_info_arr[idx]);
-	if (skip_adjust_vsync_diff)
-		return skip_adjust_vsync_diff;
-
-	/* find maximum value of "min FL" & "target min FL" */
-	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
-		const unsigned int is_unstable = (unstable_fps_bits >> i) & 1UL;
-
-		if (((valid_bits >> i) & 1UL) == 0)
-			continue;
-
-		if (is_unstable) {
-			if (fps_info_arr[i].pure_min_fl_us > max_pure_min_fl_us)
-				max_pure_min_fl_us = fps_info_arr[i].pure_min_fl_us;
-			if (fps_info_arr[i].target_min_fl_us
-					> max_target_min_fl_us) {
-				max_target_min_fl_us =
-					fps_info_arr[i].target_min_fl_us;
-			}
-		} else {
-			if (last_fps_info_arr[i].pure_min_fl_us > max_pure_min_fl_us)
-				max_pure_min_fl_us = last_fps_info_arr[i].pure_min_fl_us;
-			if (last_fps_info_arr[i].target_min_fl_us
-					> max_target_min_fl_us) {
-				max_target_min_fl_us =
-					last_fps_info_arr[i].target_min_fl_us;
-			}
-		}
-	}
-
-	/* check "target min FL" can be retract to maximum "min FL" or not */
-	fps_sync_fl_result = (max_pure_min_fl_us < max_target_min_fl_us)
-		? max_pure_min_fl_us : max_target_min_fl_us;
-	g_flk_fl_and_flk_diff(idx, &fps_sync_fl_result, &flk_diff, sync_flk_en);
-
-	fs_alg_sa_update_target_stable_fl_info(idx, p_para, fps_sync_fl_result);
-
-
-	/* !!! for log info !!! */
-	if (unlikely(_FS_LOG_ENABLED(LOG_FS_ALGO_FPS_INFO))) {
-		const unsigned int log_str_len = 1024;
-		char *log_buf = NULL;
-		int len = 0, ret;
-
-		ret = alloc_log_buf(log_str_len, &log_buf);
-		if (unlikely(ret != 0)) {
-			LOG_MUST("ERROR: log_buf allocate memory failed\n");
-			goto end_do_fps_sync_sa;
-		}
-
-		FS_SNPRF(log_str_len, log_buf, len,
-			"[%u] ID:%#x(sidx:%u), #%u, m_idx:%u, target FL sync to %u(%u)(+%u), fl:(%u(%u)/%u/%u/%u,%u), flk_en:[%u/%u/%u/%u/%u], valid:%#x(%#x/%#x), unstable:%#x",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			p_para->magic_num,
-			p_sa_cfg->m_idx,
-			fps_sync_fl_result,
-			convert2LineCount(
-				fs_inst[idx].lineTimeInNs,
-				fps_sync_fl_result),
-			flk_diff,
-			p_para->pure_min_fl_us,
-			p_para->pure_min_fl_lc,
-			p_para->min_fl_us,
-			p_para->target_min_fl_us,
-			p_para->stable_fl_us,
-			fs_inst[idx].lineTimeInNs,
-			fs_inst[0].flicker_en,
-			fs_inst[1].flicker_en,
-			fs_inst[2].flicker_en,
-			fs_inst[3].flicker_en,
-			fs_inst[4].flicker_en,
-			valid_bits,
-			p_sa_cfg->valid_sync_bits,
-			p_sa_cfg->async_s_bits,
-			unstable_fps_bits);
-
-		fs_alg_sa_dynamic_fps_info_arr_msg_connector(idx,
-			fps_info_arr, last_fps_info_arr, SENSOR_MAX_NUM, valid_bits,
-			log_str_len, log_buf, len, __func__);
-
-		LOG_MUST_LOCK("%s\n", log_buf);
-		FS_TRACE_PR_LOG_INF("%s", log_buf);
-		FS_FREE(log_buf);
-	}
-end_do_fps_sync_sa:
-
-	return 0;
-}
-
-
-static unsigned int fps_sync_sa_handler(const struct fs_sa_cfg *p_sa_cfg,
+static void do_fps_sync_sa(
+	unsigned int idx, unsigned int m_idx,
+	unsigned int valid_sync_bits, unsigned int async_slave_bits,
 	struct FrameSyncDynamicPara *p_para)
 {
-	const unsigned int idx = p_sa_cfg->idx;
-	const unsigned int sync_flk_en = 1; // chk_if_need_to_sync_flk_en_status(idx);
-	unsigned int flk_diff, out_fl_us;
-	unsigned int do_skip;
+	unsigned int i = 0, fl_us = 0, fl_lc = 0, flk_diff = 0;
+	unsigned int f_cell = 1, sync_flk_en = 0;
+	unsigned int min_fl_us = 0, target_min_fl_us = 0, out_fl_us = 0;
+	unsigned int min_fl_us_buf[SENSOR_MAX_NUM] = {0};
+	unsigned int target_min_fl_us_buf[SENSOR_MAX_NUM] = {0};
+	unsigned int magic_num_buf[SENSOR_MAX_NUM] = {0};
 
-	fs_alg_sa_setup_basic_fl_info(idx, p_para, sync_flk_en, &flk_diff);
-	do_skip = do_fps_sync_sa(p_sa_cfg, p_para, sync_flk_en);
 
-	out_fl_us = ((fs_inst[idx].fl_active_delay == 3))
-		? p_para->stable_fl_us
-		: (p_para->pure_min_fl_us/p_para->f_cell);
-	fs_alg_setup_basic_out_fl(idx, &out_fl_us, 0, &flk_diff);
+	f_cell = get_valid_frame_cell_size(idx);
+	sync_flk_en = check_sync_flicker_en_status(idx);
 
-	fs_alg_sa_update_fl_us(idx, out_fl_us, p_para);
 
-	return do_skip;
+	/* 1. find min_fl that this sensor support */
+	/*    and check anti-flicker frame length */
+	fl_lc = calc_min_fl_lc(idx, fs_inst[idx].min_fl_lc);
+	fl_us = convert2TotalTime(fs_inst[idx].lineTimeInNs, fl_lc);
+	p_para->pure_min_fl_us = (fl_us * f_cell);
+
+	flk_diff = fs_alg_sa_get_flk_diff_and_fl(idx, &fl_us, sync_flk_en);
+	p_para->min_fl_us = target_min_fl_us = min_fl_us = (fl_us * f_cell);
+
+
+	/* 2. find max min_fl in all other sensor that doing frame-sync */
+	fs_alg_sa_query_all_min_fl_us(
+		min_fl_us_buf, target_min_fl_us_buf, magic_num_buf);
+
+	/* select sensor that valid (streaming + set sync) for sync */
+	for (i = 0; i < SENSOR_MAX_NUM; ++i) {
+		/* TODO: [NEED FIX] bypass idx that set to async_slave */
+		/*       ONLY when min_FL of async_slave is not same as async_master */
+
+		/* select sensor that valid (streaming + set sync) for sync */
+		if (((valid_sync_bits >> i) & 1UL) == 1
+			&& ((async_slave_bits >> i) & 1UL) == 0) {
+
+#if !defined(FORCE_ADJUST_SMALLER_DIFF)
+			if (fs_inst[idx].fl_active_delay
+				>= fs_inst[i].fl_active_delay) {
+#endif // FORCE_ADJUST_SMALLER_DIFF
+
+				/* find maximum min_fl */
+				if (min_fl_us_buf[i] > min_fl_us)
+					min_fl_us =
+						min_fl_us_buf[i];
+
+				/* find maximum target_min_fl */
+				if (target_min_fl_us_buf[i] > target_min_fl_us)
+					target_min_fl_us =
+						target_min_fl_us_buf[i];
+
+#if !defined(FORCE_ADJUST_SMALLER_DIFF)
+			}
+#endif // FORCE_ADJUST_SMALLER_DIFF
+
+		}
+	}
+
+	/* chk for preventing FL not retracting after extending */
+	out_fl_us = (min_fl_us < target_min_fl_us)
+		? min_fl_us : target_min_fl_us;
+
+
+	/* 3. check anti-flicker frame length of FPS sync */
+	flk_diff = fs_alg_sa_get_flk_diff_and_fl(idx, &out_fl_us, sync_flk_en);
+
+	p_para->target_min_fl_us = out_fl_us;
+
+
+	/* N. setup FPS sync result */
+	/* all SA mode framelength operation must use this API */
+	fs_alg_sa_update_fl_us(idx, (out_fl_us/f_cell), p_para);
+
+
+	LOG_INF(
+		"[%u] ID:%#x(sidx:%u), #%u, m_idx:%u, FL sync to %u(%u), fl:%u(%u) (%u/%u/%u/%u/%u, %u), FL((#%u[%u/%u],%u/#%u[%u/%u],%u/#%u[%u/%u],%u/#%u[%u/%u],%u/#%u[%u/%u],%u), valid:%d, [%u/%u]), flk_en:[%u/%u/%u/%u/%u](+%u)\n",
+		idx,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
+		p_para->magic_num,
+		m_idx,
+		out_fl_us,
+		convert2LineCount(
+			fs_inst[idx].lineTimeInNs,
+			out_fl_us),
+		fl_us,
+		fl_lc,
+		fs_inst[idx].shutter_lc,
+		fs_inst[idx].margin_lc,
+		fs_inst[idx].min_fl_lc,
+		fs_inst[idx].readout_min_fl_lc,
+		*fs_inst[idx].recs[0].framelength_lc,
+		fs_inst[idx].lineTimeInNs,
+		magic_num_buf[0],
+		min_fl_us_buf[0],
+		target_min_fl_us_buf[0],
+		fs_inst[0].fl_active_delay,
+		magic_num_buf[1],
+		min_fl_us_buf[1],
+		target_min_fl_us_buf[1],
+		fs_inst[1].fl_active_delay,
+		magic_num_buf[2],
+		min_fl_us_buf[2],
+		target_min_fl_us_buf[2],
+		fs_inst[2].fl_active_delay,
+		magic_num_buf[3],
+		min_fl_us_buf[3],
+		target_min_fl_us_buf[3],
+		fs_inst[3].fl_active_delay,
+		magic_num_buf[4],
+		min_fl_us_buf[4],
+		target_min_fl_us_buf[4],
+		fs_inst[4].fl_active_delay,
+		valid_sync_bits,
+		min_fl_us,
+		target_min_fl_us,
+		fs_inst[0].flicker_en,
+		fs_inst[1].flicker_en,
+		fs_inst[2].flicker_en,
+		fs_inst[3].flicker_en,
+		fs_inst[4].flicker_en,
+		flk_diff);
 }
 
 
-static unsigned int adjust_vsync_diff_sa(
+static void adjust_vsync_diff_sa(
 	unsigned int idx, unsigned int m_idx, int sa_method,
 	struct FrameSyncDynamicPara *p_para)
 {
+	long long adjust_diff = 0;
+	unsigned int out_fl_us = 0;
 	struct FrameSyncDynamicPara m_para = {0};
 	struct FrameSyncDynamicPara *p_para_m = &m_para;
-	long long adjust_diff = 0;
-	unsigned int out_fl_us = 0, flk_diff;
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	unsigned int flk_diff = 0;
+#endif // REDUCE_FS_ALGO_LOG
+
 #if !defined(FS_UT)
 	unsigned int listen_vsync_alg = 0, auto_listen_ext_vsync = 0;
-#endif
+#endif // FS_UT
+
+
+	/* this should be done when fl be updated */
+	// fs_alg_sa_prepare_dynamic_para(idx, p_para);
+
 
 	/* master only do fps sync */
 	if (idx == m_idx) {
 		/* TODO: if want/need any extra operation on master, do here */
-		return 0;
+		return;
 	}
 
 
@@ -4327,7 +3896,7 @@ static unsigned int adjust_vsync_diff_sa(
 				fs_inst[idx].output_fl_us)
 		);
 
-		return 1;
+		return;
 	}
 
 
@@ -4350,10 +3919,11 @@ static unsigned int adjust_vsync_diff_sa(
 			fs_inst[idx].output_fl_us,
 			convert2LineCount(
 				fs_inst[idx].lineTimeInNs,
-				fs_inst[idx].output_fl_us));
-#endif
+				fs_inst[idx].output_fl_us)
+		);
+#endif // REDUCE_FS_ALGO_LOG
 
-		return 0;
+		return;
 	}
 
 
@@ -4366,11 +3936,17 @@ static unsigned int adjust_vsync_diff_sa(
 		listen_vsync_alg = (adjust_diff > (FS_TOLERANCE/4)) ? 1 : 0;
 		fs_con_set_listen_vsync_alg_cfg(listen_vsync_alg);
 	}
-#endif
+#endif // FS_UT
 
 
 	out_fl_us = fs_inst[idx].output_fl_us + adjust_diff;
-	g_flk_fl_and_flk_diff(idx, &out_fl_us, &flk_diff, 0);
+
+
+#if !defined(REDUCE_FS_ALGO_LOG)
+	flk_diff = fs_alg_sa_get_flk_diff_and_fl(idx, &out_fl_us, 0);
+#else
+	fs_alg_sa_get_flk_diff_and_fl(idx, &out_fl_us, 0);
+#endif // REDUCE_FS_ALGO_LOG
 
 
 #if !defined(REDUCE_FS_ALGO_LOG)
@@ -4390,47 +3966,52 @@ static unsigned int adjust_vsync_diff_sa(
 		flk_diff,
 		listen_vsync_alg,
 		auto_listen_ext_vsync);
-#endif
+#endif // REDUCE_FS_ALGO_LOG
 
 
 	fs_alg_sa_update_fl_us(idx, out_fl_us, p_para);
-	return 0;
 }
 
 
-/* return: 0 => calculation completed as expected; others => error. */
-static unsigned int adjust_async_vsync_diff_sa(
-	const unsigned int idx, const unsigned int m_idx,
+static void adjust_async_vsync_diff_sa(
+	unsigned int idx, unsigned int m_idx,
 	struct FrameSyncDynamicPara *p_para)
 {
+	unsigned int fl_lc = 0, fl_us = 0, flk_diff = 0, f_cell = 0, out_fl_us = 0;
+	unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
+	long long adjust_diff = 0;
+	long long ts_diff_m = 0, ts_diff_s = 0;
 	struct FrameSyncDynamicPara m_para = {0};
 	struct FrameSyncDynamicPara *p_para_m = &m_para;
-	const unsigned int log_str_len = LOG_BUF_STR_LEN;
-	const unsigned int f_cell_m = get_valid_frame_cell_size(m_idx);
-	const unsigned int f_cell = get_valid_frame_cell_size(idx);
-	unsigned int flk_diff, flk_diff_final, out_fl_us_final;
-	unsigned int adjust_or_not = 1;
-	long long ts_diff_m = 0, ts_diff_s = 0, adjust_diff;
-	char *log_buf = NULL;
-	int len = 0, ret;
 
-	fs_alg_sa_setup_basic_fl_info(idx, p_para, 0, &flk_diff);
 
-	out_fl_us_final = (p_para->min_fl_us / f_cell);
-	fs_alg_setup_basic_out_fl(idx, &out_fl_us_final, 0, &flk_diff);
+	f_cell = get_valid_frame_cell_size(idx);
 
-	fs_alg_sa_update_fl_us(idx, out_fl_us_final, p_para);
+	/* 1. find min_fl that this sensor support */
+	/*    and check anti-flicker frame length */
+	fl_lc = calc_min_fl_lc(idx, fs_inst[idx].min_fl_lc);
+	fl_us = convert2TotalTime(fs_inst[idx].lineTimeInNs, fl_lc);
+	p_para->pure_min_fl_us = (fl_us * f_cell);
+
+	flk_diff = fs_alg_sa_get_flk_diff_and_fl(idx, &fl_us, 0);
+
+	p_para->min_fl_us = (fl_us * f_cell);
+	p_para->target_min_fl_us = (fl_us * f_cell);
+	out_fl_us = p_para->min_fl_us;
+
+	fs_alg_sa_update_fl_us(idx, (out_fl_us/f_cell), p_para);
+
 
 	if (idx == m_idx)
-		return 0;
+		return;
 
 
-	/* !!! Check master & slave information !!! */
 	/* get master dynamic para */
 	fs_alg_sa_get_dynamic_para(m_idx, p_para_m);
+
+
 	/* check all needed info is valid or not for preventing error */
-	if (unlikely(fs_alg_sa_dynamic_paras_checker(
-			idx, m_idx, p_para, p_para_m))) {
+	if (fs_alg_sa_dynamic_paras_checker(idx, m_idx, p_para, p_para_m)) {
 		LOG_INF(
 			"ERROR: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), do not adjust vsync diff, out_fl:%u(%u)\n",
 			idx,
@@ -4442,109 +4023,84 @@ static unsigned int adjust_async_vsync_diff_sa(
 			fs_inst[idx].output_fl_us,
 			convert2LineCount(
 				fs_inst[idx].lineTimeInNs,
-				fs_inst[idx].output_fl_us));
-		return 1;
+				fs_inst[idx].output_fl_us)
+		);
+
+		return;
 	}
 
 
-	/* !!! Calculate slave adjust diff !!! */
-	/* ==> calculate/get current receive timestamp diff */
+	/* calculate/get current receive timestamp diff */
 	fs_alg_sa_calc_m_s_ts_diff(p_para_m, p_para,
 		&ts_diff_m, &ts_diff_s);
-	fs_alg_sa_calc_pr_fl_error(m_idx, idx, p_para_m, p_para);
 
-	/* ==> calculate master/slave adjust_diff */
+	/* calculate master/slave adjust_diff */
 	adjust_diff =
 		fs_alg_sa_calc_adjust_diff_async(
 			m_idx, idx, ts_diff_m, ts_diff_s,
 			p_para_m, p_para);
 
-	/* ==> check case for adjust_diff */
 	if (check_timing_critical_section(
 		adjust_diff, (p_para_m->stable_fl_us * f_cell_m))) {
-#ifndef REDUCE_FS_ALGO_LOG
-		LOG_MUST(
-			"NOTICE: [%u] ID:%#x(sidx:%u), #%u/#%u(m_idx:%u), req_id:%d/%d, chk timing critical section, set adjust_vsync_diff:0 (s(adjust_diff:%lld), m(s:%u, f_cell:%u)),\n",
-			idx,
-			fs_get_reg_sensor_id(idx),
-			fs_get_reg_sensor_idx(idx),
-			p_para->magic_num,
-			p_para_m->magic_num,
-			m_idx,
-			p_para->req_id,
-			p_para_m->req_id,
-			adjust_diff,
-			p_para_m->stable_fl_us,
-			f_cell_m);
-#endif
-		adjust_or_not = 0;
+
+		adjust_diff = 0;
 	}
 
 
-	/* !!! Update slave status for dynamic_para st & adjust diff final !!! */
-	p_para->master_idx = m_idx; // async mode => overwrite to async master
+	/* update slave all per-frame status variables to dynamic_para struct */
 	p_para->ref_m_idx_magic_num = p_para_m->magic_num;
 	p_para->adj_diff_m = 0;
 	p_para->adj_diff_s = adjust_diff;
-	p_para->adj_or_not = adjust_or_not;
+	p_para->adj_or_not = 1;
 	p_para->chg_master = 0;
 	p_para->ask_for_chg = 0;
-	p_para->adj_diff_final = (!adjust_or_not) ? 0 : adjust_diff;
 
 
-	/* !!! Calculate final slave FL !!! */
-	out_fl_us_final = fs_inst[idx].output_fl_us + p_para->adj_diff_final;
-	p_para->need_auto_restore_fl =
-		fs_alg_chk_if_need_to_setup_fl_restore_ctrl(
-			idx, out_fl_us_final, p_para);
-	g_flk_fl_and_flk_diff(idx, &out_fl_us_final, &flk_diff_final, 0);
-
-
-	/* !!! for log info !!! */
-	ret = alloc_log_buf(log_str_len, &log_buf);
-	if (unlikely(ret != 0)) {
-		LOG_MUST("ERROR: log_buf allocate memory failed\n");
-		goto end_adjust_async_vsync_diff_sa;
-	}
-
-	FS_SNPRF(log_str_len, log_buf, len,
-		"[%u] ID:%#x(sidx:%u), out_fl:%u(%u) +%lld(%u), flk(%u):(+%u/+%u), s/m, #%u/#%u([%u]), req_id(%d/%d), adj_diff(%lld(%u)), async_m_delta:%u, t:(%lld/%lld(+%lld(%#x)))",
+	LOG_MUST(
+		"[%u] ID:%#x(sidx:%u), #%u/#%u(async_m_idx:%u), adjust_diff:%lld, flk_en:%u(+%u), ts(%lld/%lld), delta(%u/%u), [(c:%u/n:%u/s:%u/e:%u/t:%u) / (c:%u/n:%u/s:%u/e:%u/t:%u)], f_cell(%u/%u), fdelay(%u/%u), ts_abs(%u/%u)\n",
 		idx,
-		fs_get_reg_sensor_id(idx),
-		fs_get_reg_sensor_idx(idx),
-		out_fl_us_final,
-		convert2LineCount(fs_inst[idx].lineTimeInNs, out_fl_us_final),
-		p_para->adj_diff_final,
-		p_para->need_auto_restore_fl,
-		fs_inst[idx].flicker_en,
-		flk_diff,
-		flk_diff_final,
+		fs_inst[idx].sensor_id,
+		fs_inst[idx].sensor_idx,
 		p_para->magic_num,
 		p_para_m->magic_num,
 		m_idx,
-		p_para->req_id,
-		p_para_m->req_id,
 		adjust_diff,
-		adjust_or_not,
-		p_para->async_m_delta,
+		fs_inst[idx].flicker_en,
+		flk_diff,
 		ts_diff_s,
 		ts_diff_m,
-		p_para->pred_fl_err_us_m,
-		p_para->pred_fl_err_chk_bits_m);
+		p_para->delta,
+		p_para_m->delta,
+		p_para->pred_fl_us[0],
+		p_para->pred_fl_us[1],
+		p_para->stable_fl_us,
+		p_para->ts_bias_us,
+		p_para->tag_bias_us,
+		p_para_m->pred_fl_us[0],
+		p_para_m->pred_fl_us[1],
+		p_para_m->stable_fl_us,
+		p_para_m->ts_bias_us,
+		p_para_m->tag_bias_us,
+		f_cell,
+		f_cell_m,
+		fs_inst[idx].fl_active_delay,
+		fs_inst[m_idx].fl_active_delay,
+		p_para->last_ts,
+		// fs_sa_inst.dynamic_paras[s_idx].last_ts,
+		fs_sa_inst.dynamic_paras[m_idx].last_ts
+	);
 
-	fs_alg_sa_adjust_diff_m_s_general_msg_connector(
-		m_idx, idx, p_para_m, p_para,
-		log_str_len, log_buf, len, __func__);
 
-	LOG_MUST_LOCK("%s\n", log_buf);
-	FS_TRACE_PR_LOG_INF("%s", log_buf);
+	out_fl_us = fs_inst[idx].output_fl_us + adjust_diff;
 
-	FS_FREE(log_buf);
+#if !defined(REDUCE_FS_ALGO_LOG)
+	flk_diff = fs_alg_sa_get_flk_diff_and_fl(idx, &out_fl_us, 0);
+#else
+	fs_alg_sa_get_flk_diff_and_fl(idx, &out_fl_us, 0);
+#endif // REDUCE_FS_ALGO_LOG
 
-end_adjust_async_vsync_diff_sa:
-	/* setup final FL result avoid influence log info */
-	fs_alg_sa_update_fl_us(idx, out_fl_us_final, p_para);
-	return 0;
+
+	fs_alg_sa_update_fl_us(idx, out_fl_us, p_para);
 }
 
 
@@ -4569,46 +4125,55 @@ unsigned int fs_alg_solve_frame_length_sa(
 	struct FrameSyncDynamicPara para = {0};
 	unsigned int ret = 0;
 
+
 	FS_ATOMIC_SET(p_sa_cfg->m_idx, &fs_sa_inst.master_idx);
+
 	/* prepare new dynamic para */
 	fs_alg_sa_init_new_ctrl(p_sa_cfg, &para);
 
-	/* get Vsync data by Frame Monitor */
+
+	/* 0. get Vsync data by Frame Monitor */
 	ret = fs_alg_sa_get_timestamp_info(p_sa_cfg->idx, &para);
-	if (unlikely(ret != 0)) {
+	if (ret != 0) {
 		/* for set shutter with frame length API, */
 		/*     give a min FL for sensor driver auto judgment */
 		*fl_lc = fs_inst[p_sa_cfg->idx].min_fl_lc;
 		return ret;
 	}
 
+
 	/* check this idx is normal sync or async slave idx */
 	if (!((p_sa_cfg->async_s_bits >> p_sa_cfg->idx) & 0x01)) {
-		unsigned int skip_adjust_vsync_diff;
+		/* 1. FPS sync */
+		do_fps_sync_sa(
+			p_sa_cfg->idx, p_sa_cfg->m_idx,
+			p_sa_cfg->valid_sync_bits, p_sa_cfg->async_s_bits,
+			&para);
 
-		skip_adjust_vsync_diff =
-			fps_sync_sa_handler(p_sa_cfg, &para);
-		if (likely(!skip_adjust_vsync_diff)) {
-			ret = adjust_vsync_diff_sa(
-				p_sa_cfg->idx, p_sa_cfg->m_idx,
-				p_sa_cfg->sa_method,
-				&para);
-		}
+
+		/* 2. adjust vsync diff */
+		adjust_vsync_diff_sa(
+			p_sa_cfg->idx, p_sa_cfg->m_idx,
+			p_sa_cfg->sa_method,
+			&para);
 
 	} else {
 		/* 1. adjust async slave vsync diff */
-		ret = adjust_async_vsync_diff_sa(
+		adjust_async_vsync_diff_sa(
 			p_sa_cfg->idx, p_sa_cfg->async_m_idx,
 			&para);
 	}
 
-	/* copy fl result out */
+
+	/* 3. copy fl result out */
 	*fl_lc = fs_inst[p_sa_cfg->idx].output_fl_lc;
 
-	/* update dynamic para for sharing to other sensor */
+
+	/* X. update dynamic para for sharing to other sensor */
 	fs_alg_sa_update_dynamic_para(p_sa_cfg->idx, &para);
 
-	return ret;
+
+	return 0;
 }
 #endif // SUPPORT_FS_NEW_METHOD
 

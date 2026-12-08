@@ -7,14 +7,18 @@
 #ifndef OPLUS_FEATURE_CAMERA_COMMON
 #define OPLUS_FEATURE_CAMERA_COMMON
 #endif
-#define MODE_MAXCNT 256
+
+#if defined(OPLUS_FEATURE_CAMERA_COMMON) && defined(CONFIG_OPLUS_CAM_EVENT_REPORT_MODULE)
+//Add for DFX camera log report
+#include "../oplus/oplus_cam_event_report.h"
+#endif /* OPLUS_FEATURE_CAMERA_COMMON */
+
+#define MODE_MAXCNT 20
 #define OF_SENSOR_NAMES_MAXCNT 20
 //#define POWERON_ONCE_OPENED
 #define IMGSENSOR_DEBUG
 #define OF_SENSOR_NAME_PREFIX "sensor"
 
-#define IMGSENSOR_LOG_MORE 0
-#define IMGSENSOR_AOV_EINT_UT 0
 
 enum {
 	CLK_6M = 0,
@@ -25,15 +29,6 @@ enum {
 	CLK_26M,
 	CLK_52M,
 	CLK_MCLK,
-	CLK1_6M,
-	CLK1_12M,
-	CLK1_13M,
-	CLK1_19_2M,
-	CLK1_24M,
-	CLK1_26M,
-	CLK1_26M_ULPOSC,
-	CLK1_52M,
-	CLK1_MCLK1,
 	CLK_MAXCNT,
 };
 
@@ -46,15 +41,6 @@ enum {
 	"26", \
 	"52", \
 	"mclk", \
-	"clk1_6", \
-	"clk1_12", \
-	"clk1_13", \
-	"clk1_19.2", \
-	"clk1_24", \
-	"clk1_26", \
-	"clk1_26_ulposc", \
-	"clk1_52", \
-	"clk1_mclk1", \
 
 enum {
 	STATE_MCLK_OFF = 0,
@@ -76,38 +62,8 @@ enum {
 	STATE_DOVDD_ON,
 	STATE_AFVDD_OFF,
 	STATE_AFVDD_ON,
-	STATE_AFVDD1_OFF,
-	STATE_AFVDD1_ON,
 	STATE_AVDD1_OFF,
 	STATE_AVDD1_ON,
-	STATE_AVDD2_OFF,
-	STATE_AVDD2_ON,
-	STATE_AVDD3_OFF,
-	STATE_AVDD3_ON,
-	STATE_AVDD4_OFF,
-	STATE_AVDD4_ON,
-	STATE_MCLK1_OFF,
-	STATE_MCLK1_2MA,
-	STATE_MCLK1_4MA,
-	STATE_MCLK1_6MA,
-	STATE_MCLK1_8MA,
-	STATE_DVDD1_OFF,
-	STATE_DVDD1_ON,
-	STATE_DVDD2_OFF,
-	STATE_DVDD2_ON,
-	STATE_OISVDD_OFF,
-	STATE_OISVDD_ON,
-	STATE_OISEN_OFF,
-	STATE_OISEN_ON,
-	STATE_RST1_LOW,
-	STATE_RST1_HIGH,
-	STATE_PONV_LOW,
-	STATE_PONV_HIGH,
-	STATE_SCL_AP,
-	STATE_SCL_SCP,
-	STATE_SDA_AP,
-	STATE_SDA_SCP,
-	STATE_EINT,
 	STATE_MAXCNT,
 };
 
@@ -131,54 +87,15 @@ enum {
 	"dovdd_on", \
 	"afvdd_off", \
 	"afvdd_on", \
-	"afvdd1_off", \
-	"afvdd1_on", \
 	"avdd1_off", \
 	"avdd1_on", \
-	"avdd2_off", \
-	"avdd2_on", \
-	"avdd3_off", \
-	"avdd3_on", \
-	"avdd4_off", \
-	"avdd4_on", \
-	"mclk1_off", \
-	"mclk1_2mA", \
-	"mclk1_4mA", \
-	"mclk1_6mA", \
-	"mclk1_8mA", \
-	"dvdd1_off", \
-	"dvdd1_on", \
-	"dvdd2_off", \
-	"dvdd2_on", \
-	"oisvdd_off", \
-	"oisvdd_on", \
-	"oisen_off", \
-	"oisen_on", \
-	"rst1_low", \
-	"rst1_high", \
-	"ponv_low", \
-	"ponv_high", \
-	"scl_ap", \
-	"scl_scp", \
-	"sda_ap", \
-	"sda_scp", \
-	"eint", \
 
 enum {
 	REGULATOR_AVDD = 0,
 	REGULATOR_DVDD,
 	REGULATOR_DOVDD,
 	REGULATOR_AFVDD,
-	REGULATOR_AFVDD1,
 	REGULATOR_AVDD1,
-	REGULATOR_AVDD2,
-	REGULATOR_AVDD3,
-	REGULATOR_AVDD4,
-	REGULATOR_DVDD1,
-	REGULATOR_DVDD2,
-	REGULATOR_OISVDD,
-	REGULATOR_OISEN,
-	REGULATOR_RST,
 	REGULATOR_MAXCNT,
 };
 
@@ -187,16 +104,7 @@ enum {
 	"dvdd", \
 	"dovdd", \
 	"afvdd", \
-	"afvdd1", \
 	"avdd1", \
-	"avdd2", \
-	"avdd3", \
-	"avdd4", \
-	"dvdd1", \
-	"dvdd2", \
-	"oisvdd", \
-	"oisen", \
-	"rst", \
 
 /* Format code util */
 

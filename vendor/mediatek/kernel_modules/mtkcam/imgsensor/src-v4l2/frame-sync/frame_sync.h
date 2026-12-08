@@ -8,6 +8,10 @@
 
 #include "frame_sync_def.h"
 
+#ifndef FS_UT
+#include "imgsensor-user.h"
+#endif // !FS_UT
+
 
 /*******************************************************************************
  * The Method for FrameSync Register Sensor (default pls using sensor_idx).
@@ -21,55 +25,16 @@ enum CHECK_SENSOR_INFO_METHOD {
 /* set your choose */
 #define REGISTER_METHOD BY_SENSOR_IDX
 #define REG_INFO "SENSOR_IDX" // for log showing info
-
-
-struct SensorInfo {
-	unsigned int sensor_id;         // imx586 -> 0x0586; s5k3m5sx -> 0x30D5
-	unsigned int sensor_idx;        // main1 -> 0; sub1 -> 1;
-					// main2 -> 2; sub2 -> 3; main3 -> 4;
-	unsigned int seninf_idx;
-
-	/* for using devm functions to allocate memory */
-	void *dev;                      // adaptor/i2c client dev (ctx->dev)
-};
 /******************************************************************************/
 
 
-/*******************************************************************************
- * Frame-Sync basic define / enum
- ******************************************************************************/
-/* The Method for FrameSync standalone (SA) algorithm */
-enum FS_SA_METHOD {
-	FS_SA_ADAPTIVE_MASTER = 0,
-	FS_SA_ASYNC = 2,
+enum FS_STATUS {
+	FS_NONE = 0,
+	FS_INITIALIZED = 1,
+	FS_WAIT_FOR_SYNCFRAME_START = 2,
+	FS_START_TO_GET_PERFRAME_CTRL = 3,
+	FS_STATUS_UNKNOWN
 };
-
-
-struct fs_sa_cfg {
-	unsigned int idx;
-	int sa_method;
-	int m_idx;
-	int valid_sync_bits;
-	int async_m_idx;
-	int async_s_bits;
-	int rout_center_en_bits;
-};
-/*----------------------------------------------------------------------------*/
-
-
-/* info for using callback function */
-enum fsync_ctrl_fl_cmd_id {
-	FSYNC_CTRL_FL_CMD_ID_NONE = 0,
-	FSYNC_CTRL_FL_CMD_ID_EXP_WITH_FL = 1,
-	FSYNC_CTRL_FL_CMD_ID_FL = 2,
-};
-
-
-/* call back function prototype, see adaptor-ctrl.h */
-typedef int (*callback_func_set_fl_info)(void *p_ctx, const unsigned int cmd_id,
-	const void *pf_info, const unsigned int fl_lc,
-	const unsigned int fl_lc_arr[], const unsigned int arr_len);
-/******************************************************************************/
 
 
 /*******************************************************************************
@@ -87,7 +52,6 @@ enum FS_HW_SYNC_GROUP_ID {
 
 	FS_HW_SYNC_GROUP_ID_MAX
 };
-/******************************************************************************/
 
 
 #ifdef FS_UT
@@ -114,21 +78,14 @@ enum FS_SYNC_TYPE {
 
 	/* SA - Async mode */
 	FS_SYNC_TYPE_ASYNC_MODE = 1 << 8,
-
-	/* Optional flags */
-	FS_SYNC_TYPE_AUTO_CLR_ASYNC_BIT = 1 << 12,
-
-	/* Custom input parameter */
-	FS_SYNC_TYPE_CUST_INPUT_PARA_BIT = 1 << 20,
 };
 /******************************************************************************/
 #endif // FS_UT
 
 
 /*******************************************************************************
- * FrameSync HDR structure & variables
+ * The Feature mode for FrameSync.
  ******************************************************************************/
-/* The HDR feature mode for FrameSync */
 enum FS_HDR_FT_MODE {
 	FS_HDR_FT_MODE_NORMAL = 0,
 	FS_HDR_FT_MODE_STG_HDR = 1,
@@ -141,9 +98,39 @@ enum FS_HDR_FT_MODE {
 	FS_HDR_FT_MODE_N_1_KEEP = 1 << 4,
 	FS_HDR_FT_MODE_N_1_OFF = 1 << 5,
 };
-/*----------------------------------------------------------------------------*/
+/******************************************************************************/
 
 
+/*******************************************************************************
+ * The Method for FrameSync standalone (SA) algorithm.
+ ******************************************************************************/
+enum FS_SA_METHOD {
+	FS_SA_ADAPTIVE_MASTER = 0,
+	FS_SA_ASYNC = 2,
+};
+
+
+struct fs_sa_cfg {
+	unsigned int idx;
+	int sa_method;
+	int m_idx;
+	int valid_sync_bits;
+	int async_m_idx;
+	int async_s_bits;
+};
+/******************************************************************************/
+
+
+/* callback function pointer for setting framelength */
+/* see adaptor-ctrl.h */
+typedef int (*callback_set_framelength)(void *p_ctx,
+				unsigned int cmd_id,
+				unsigned int framelength);
+
+
+/*******************************************************************************
+ * FrameSync HDR structure & variables
+ ******************************************************************************/
 enum FS_HDR_EXP {
 	FS_HDR_NONE = -1,
 	FS_HDR_LE = 0,
@@ -176,17 +163,10 @@ struct fs_hdr_exp_st {
 	unsigned int ae_exp_cnt;         // exp cnt from ae set ctrl
 
 	unsigned int exp_lc[FS_HDR_MAX];
-	unsigned int fl_lc[FS_HDR_MAX];
 
-	/* stagger/LB-MF readout length, read margin info */
+	/* stagger read offset change */
 	unsigned int readout_len_lc;
 	unsigned int read_margin_lc;
-
-	/* see sensor recorder header (only by pass) */
-	unsigned int multi_exp_type;
-	unsigned int dol_type;
-	unsigned int exp_order;
-	unsigned int min_vblank_lc;
 };
 /******************************************************************************/
 
@@ -212,12 +192,12 @@ struct fs_streaming_st {
 	struct fs_hdr_exp_st hdr_exp;    // hdr exposure settings
 
 	/* sensor mode info */
-	unsigned long long pclk;
+	unsigned int pclk;
 	unsigned int linelength;
 	unsigned int lineTimeInNs;
 
 	/* callback function */
-	callback_func_set_fl_info func_ptr;
+	callback_set_framelength func_ptr;
 	void *p_ctx;
 };
 
@@ -236,7 +216,7 @@ struct fs_perframe_st {
 	struct fs_hdr_exp_st hdr_exp;    // hdr exposure settings
 
 	/* for on-the-fly mode change */
-	unsigned long long pclk;               // write_shutter(), set_max_framerate()
+	unsigned int pclk;               // write_shutter(), set_max_framerate()
 	unsigned int linelength;         // write_shutter(), set_max_framerate()
 	/* lineTimeInNs ~= 10^9 * (linelength/pclk) */
 	unsigned int lineTimeInNs;
@@ -250,42 +230,10 @@ struct fs_perframe_st {
 };
 
 
-/* seamless switch information */
-enum fs_seamless_switch_type {
-	FREC_SEAMLESS_SWITCH_CUT_VB_INIT_SHUT = 0,
-	FREC_SEAMLESS_SWITCH_ORIG_VB_INIT_SHUT,
-	FREC_SEAMLESS_SWITCH_ORIG_VB_ORIG_IMG,
-};
-
-struct fs_seamless_property_st {
-	enum fs_seamless_switch_type type_id;
-
-	unsigned int orig_readout_time_us;
-	unsigned int ctrl_receive_time_us;
-	unsigned int hw_re_init_time_us;
-	unsigned int prsh_length_lc; // new mode's prsh length if has
-};
-
 struct fs_seamless_st {
-	struct fs_seamless_property_st prop;
 	struct fs_perframe_st seamless_pf_ctrl;
-
-	/* info that may be changed through seamless switch */
-	unsigned int fl_active_delay;
+	unsigned int orig_readout_time_us;
 };
-
-
-struct fs_fl_restore_info_st {
-	/* debug variables */
-	unsigned int magic_num;
-	int req_id;
-
-	/* restore FL info */
-	unsigned int restored_fl_lc;
-	/* ==> for LB-MF sensor */
-	unsigned int restored_fl_lc_arr[FS_HDR_MAX];
-};
-/******************************************************************************/
 
 
 
@@ -295,17 +243,13 @@ struct fs_fl_restore_info_st {
  * Frame Sync member functions.
  ******************************************************************************/
 struct FrameSync {
-	unsigned int (*fs_register_sensor)(const struct SensorInfo *sensor_info,
-		const enum CHECK_SENSOR_INFO_METHOD method);
-	void (*fs_unregister_sensor)(const struct SensorInfo *sensor_info,
-		const enum CHECK_SENSOR_INFO_METHOD method);
-
+	/* according to sensor idx, register image sensor info */
 	unsigned int (*fs_streaming)(const unsigned int flag,
 		struct fs_streaming_st *streaming_st);
 
 
 	/* enable / disable frame sync processing for this sensor ident */
-	void (*fs_set_sync)(const unsigned int ident, unsigned int flag);
+	void (*fs_set_sync)(unsigned int sensor_ident, unsigned int flag);
 
 	/* for MW assign async mode master sensor idx */
 	void (*fs_sa_set_user_async_master)(const unsigned int sidx,
@@ -328,16 +272,12 @@ struct FrameSync {
 	/* frame sync set shutter */
 	void (*fs_set_shutter)(struct fs_perframe_st *pf_ctrl);
 	void (*fs_update_shutter)(struct fs_perframe_st *pf_ctrl);
-	void (*fs_update_frame_length)(const unsigned int ident,
-		const unsigned int fl_lc,
-		const unsigned int fl_lc_arr[], const unsigned int arr_len);
 
 
 	/* for cam mux switch and sensor streaming on before setup cam mux */
-	void (*fs_update_tg)(const unsigned int ident, unsigned int tg);
+	void (*fs_update_tg)(unsigned int ident, unsigned int tg);
 	/* ISP7s HW change, seninf assign target tg ID (direct map to CCU tg ID) */
-	void (*fs_update_target_tg)(const unsigned int ident,
-		const unsigned int target_tg);
+	void (*fs_update_target_tg)(unsigned int ident, unsigned int target_tg);
 
 
 	/* update fs_perframe_st data */
@@ -350,10 +290,8 @@ struct FrameSync {
 	/* update fs_perframe_st data */
 	/*     (for v4l2_ctrl_request_setup order) */
 	/*     (set_max_framerate_by_scenario is called after set_shutter) */
-	void (*fs_update_min_fl_lc)(
-		const unsigned int ident, const unsigned int min_fl_lc,
-		const unsigned int fl_lc,
-		const unsigned int fl_lc_arr[], const unsigned int arr_len);
+	void (*fs_update_min_framelength_lc)(
+				unsigned int ident, unsigned int min_fl_lc);
 
 
 	/* set extend framelength for STG sensor doing seamless switch */
@@ -392,53 +330,29 @@ struct FrameSync {
 	void (*fs_set_debug_info_sof_cnt)(const unsigned int ident,
 		const unsigned int sof_cnt);
 
-	void (*fs_notify_vsync)(const unsigned int ident);
 
-	void (*fs_notify_vsync_by_tsrec)(const unsigned int ident);
-
-	void (*fs_notify_sensor_hw_pre_latch_by_tsrec)(
-		const unsigned int ident);
-
-	void (*fs_receive_tsrec_timestamp_info)(const unsigned int ident,
-		const struct mtk_cam_seninf_tsrec_timestamp_info *ts_info);
+	void (*fs_notify_vsync)(const unsigned int ident,
+		const unsigned int sof_cnt);
 
 
 	/**********************************************************************/
 	/* get frame sync status for this sensor_id */
 	/* return: (0 / 1) => (disable / enable) */
 	/**********************************************************************/
-	unsigned int (*fs_is_set_sync)(const unsigned int ident);
+	unsigned int (*fs_is_set_sync)(unsigned int sensor_id);
 
 	unsigned int (*fs_is_hw_sync)(const unsigned int ident);
 
 	void (*fs_get_fl_record_info)(const unsigned int ident,
 		unsigned int *p_target_min_fl_us, unsigned int *p_out_fl_us);
-
-	void (*fs_clear_fl_restore_status_if_needed)(const unsigned int ident);
-
-
-	unsigned int (*fs_is_ts_src_type_tsrec)(void);
 };
 
 
-/******************************************************************************/
 #if defined(SUPPORT_FS_NEW_METHOD)
 void fs_sa_request_switch_master(unsigned int idx);
 #endif
 
 
-unsigned int fs_get_reg_sensor_id(const unsigned int idx);
-unsigned int fs_get_reg_sensor_idx(const unsigned int idx);
-unsigned int fs_get_reg_sensor_inf_idx(const unsigned int idx);
-
-void fs_setup_sensor_info_st_by_fs_streaming_st(
-	const struct fs_streaming_st *streaming_info, struct SensorInfo *info);
-
-void fs_setup_fl_restore_status(const unsigned int idx,
-	const struct fs_fl_restore_info_st *p_fl_restore_info);
-
-
-/******************************************************************************/
 /*
  * Frame Sync init function.
  *

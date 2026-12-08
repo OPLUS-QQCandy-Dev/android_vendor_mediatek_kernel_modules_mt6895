@@ -10,14 +10,16 @@ void restore_ae_ctrl(struct adaptor_ctx *ctx);
 
 void adaptor_sensor_init(struct adaptor_ctx *ctx);
 
-u32 get_mode_vb(struct adaptor_ctx *ctx, const struct sensor_mode *mode);
+/* callback function for frame-sync set framelength using */
+/*     return: 0 => No-Error ; non-0 => Error */
+int cb_fsync_mgr_set_framelength(void *p_ctx,
+				unsigned int cmd_id,
+				unsigned int framelength);
 
-int get_sof_timeout(struct adaptor_ctx *ctx, const struct sensor_mode *mode);
-
-int update_framelength_for_timeout(struct adaptor_ctx *ctx);
-
-int update_shutter_for_timeout(struct adaptor_ctx *ctx);
-
-int update_shutter_for_timeout_by_ae_ctrl(struct adaptor_ctx *ctx, struct mtk_hdr_ae *ae_ctrl);
+void fsync_setup_hdr_exp_data(struct adaptor_ctx *ctx,
+				struct fs_hdr_exp_st *p_hdr_exp,
+				u32 ae_exp_cnt,
+				u32 *ae_exp_arr,
+				u32 fine_integ_line);
 
 #endif

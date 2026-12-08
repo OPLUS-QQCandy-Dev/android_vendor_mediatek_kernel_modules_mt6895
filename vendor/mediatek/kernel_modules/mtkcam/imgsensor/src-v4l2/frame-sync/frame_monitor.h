@@ -20,7 +20,10 @@
 #define CAMSV_MAX       (16)
 #define CAMSV_TG_MIN    (5)
 #define CAMSV_TG_MAX    (CAMSV_TG_MIN+CAMSV_MAX)
-#define FM_TG_CNT       (CAMSV_TG_MAX)
+#define MRAW_MAX        (4)
+#define MRAW_TG_MIN     (24)
+#define MRAW_TG_MAX     (MRAW_TG_MIN+MRAW_MAX)
+#define FM_TG_CNT       (MRAW_TG_MAX)
 
 
 /* for per sensor */
@@ -29,7 +32,7 @@ struct vsync_time {
 	unsigned int id;        // tg (min is 1, start from 1)
 	unsigned int vsyncs;    // how many vsyncs have been passed
 				// since last call to CCU ?
-	fs_timestamp_t timestamps[VSYNCS_MAX];
+	unsigned int timestamps[VSYNCS_MAX];
 };
 
 /* for per Rproc IPC send */
@@ -38,7 +41,7 @@ struct vsync_time {
 #define TG_MAX_NUM (6)
 struct vsync_rec {
 	unsigned int ids;
-	fs_timestamp_t cur_tick;
+	unsigned int cur_tick;
 	unsigned int tick_factor;
 	struct vsync_time recs[TG_MAX_NUM];
 };
@@ -52,54 +55,30 @@ struct vsync_rec {
 
 
 
-/******************************************************************************/
-// debug/utilities/dump functions
-/******************************************************************************/
-int frm_get_ts_src_type(void);
-/******************************************************************************/
-
-
-#ifdef SUPPORT_USING_CCU
-/******************************************************************************/
-// frame monitor --- ccu related function
-/******************************************************************************/
-/* ==> CCU operation */
-void frm_reset_ccu_vsync_timestamp(
-	const unsigned int idx, const unsigned int en);
-int frm_get_ccu_pwn_cnt(void);
-void frm_power_on_ccu(const unsigned int flag);
-/******************************************************************************/
-#endif
-
-
 /*******************************************************************************
  * frame monitor function
  ******************************************************************************/
-/* ==> frame measurement */
-void frm_set_frame_measurement(
-	unsigned int idx, unsigned int passed_vsyncs,
-	unsigned int curr_fl_us, unsigned int curr_fl_lc,
-	unsigned int next_fl_us, unsigned int next_fl_lc);
-void frm_get_curr_frame_mesurement_and_ts_data(
-	const unsigned int idx, unsigned int *p_fmeas_idx,
-	unsigned int *p_pr_fl_us, unsigned int *p_pr_fl_lc,
-	unsigned long long *p_act_fl_us, unsigned long long *p_ts_arr);
+#ifdef USING_CCU
+void frm_power_on_ccu(unsigned int flag);
+
+void frm_reset_ccu_vsync_timestamp(unsigned int idx, unsigned int en);
+
+int frm_get_ccu_pwn_cnt(void);
+#endif
 
 
-void frm_reset_frame_info(const unsigned int idx);
-void frm_init_frame_info_st_data(const unsigned int idx,
-	const unsigned int sensor_id, const unsigned int sensor_idx,
-	const unsigned int tg);
+void frm_init_frame_info_st_data(
+	unsigned int idx,
+	unsigned int sensor_id, unsigned int sensor_idx, unsigned int tg);
 
+void frm_reset_frame_info(unsigned int idx);
 
-/* ==> tg */
+unsigned int frm_convert_cammux_tg_to_ccu_tg(unsigned int tg);
+unsigned int frm_convert_cammux_id_to_ccu_tg_id(unsigned int cammux_id);
+
 void frm_update_tg(unsigned int idx, unsigned int tg);
-unsigned int frm_convert_cammux_id_to_ccu_tg_id(const unsigned int cammux_id);
-unsigned int frm_chk_and_get_tg_value(const unsigned int cammux_id,
-	const unsigned int target_tg);
 
 
-/* ==> timestamp data (CCU) */
 /*
  * return: (0/non 0) for (done/error)
  *
@@ -107,19 +86,20 @@ unsigned int frm_chk_and_get_tg_value(const unsigned int cammux_id,
  *     tgs -> all TG you want to get vsync from CCU;
  *     len -> array length;
  */
-int frm_query_vsync_data(const unsigned int tgs[], const unsigned int len,
-	struct vsync_rec *pData);
+unsigned int frm_query_vsync_data(
+	unsigned int tgs[], unsigned int len, struct vsync_rec *pData);
 
 
-/* ==> timestamp data (TSREC) */
-void frm_query_vsync_data_by_tsrec(
-	const unsigned int idxs[], const unsigned int len,
-	struct vsync_rec *pData);
-void frm_receive_tsrec_timestamp_info(const unsigned int idx,
-	const struct mtk_cam_seninf_tsrec_timestamp_info *ts_info);
-const struct mtk_cam_seninf_tsrec_timestamp_info *
-frm_get_tsrec_timestamp_info_ptr(const unsigned int idx);
-/******************************************************************************/
+void frm_set_frame_measurement(
+	unsigned int idx, unsigned int passed_vsyncs,
+	unsigned int curr_fl_us, unsigned int curr_fl_lc,
+	unsigned int next_fl_us, unsigned int next_fl_lc);
+
+
+void frm_get_curr_frame_mesurement_and_ts_data(
+	const unsigned int idx, unsigned int *p_fmeas_idx,
+	unsigned int *p_pr_fl_us, unsigned int *p_pr_fl_lc,
+	unsigned int *p_act_fl_us, unsigned int *p_ts_arr);
 
 
 #ifdef FS_UT
@@ -150,14 +130,7 @@ void frm_get_next_vts_bias_us(unsigned int idx, unsigned int *vts_bias);
 void frm_debug_copy_frame_info_vsync_rec_data(struct vsync_rec *p_vsync_res);
 
 void frm_debug_set_last_vsync_data(struct vsync_rec *v_rec);
-/******************************************************************************/
 #endif // FS_UT
 
-
-/******************************************************************************/
-// Frame Monitor init function.
-/******************************************************************************/
-void frm_init(void);
-/******************************************************************************/
 
 #endif

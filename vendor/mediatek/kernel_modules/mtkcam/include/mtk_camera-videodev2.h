@@ -15,32 +15,13 @@
 #define V4L2_EVENT_REQUEST_DUMPED  (V4L2_EVENT_PRIVATE_START + 2)
 #define V4L2_EVENT_ESD_RECOVERY  (V4L2_EVENT_PRIVATE_START + 3)
 #define V4L2_EVENT_REQUEST_SENSOR_TRIGGER  (V4L2_EVENT_PRIVATE_START + 4)
-#define V4L2_EVENT_ERROR  (V4L2_EVENT_PRIVATE_START + 5)
+
 #define V4L2_EVENT_EXTISP_CAMSYS_READY  (V4L2_EVENT_PRIVATE_START + 6)
-#define V4L2_EVENT_CAMSYS_RESOURCE_READY  (V4L2_EVENT_PRIVATE_START + 7)
-#define V4L2_EVENT_PDA_RESOURCE_READY  (V4L2_EVENT_PRIVATE_START + 8)
 
 struct mtk_cam_event_sensor_trigger {
 	__u32	tg_cnt;
 	__u32	sensor_seq;
 	__u32	reserved[14];
-};
-struct mtk_cam_event_frame_sync_data {
-	__u32	frame_sequence;
-	__u32	sensor_sequence;
-	__u32	frame_sync_id;
-	__u32	sensor_sync_id;
-	__u64	ts_ns;
-	__s64	fs_anchor_ns;
-	__u32	reserved[8];
-};
-struct mtk_cam_event_camsys_resource_ready {
-	__u32	raw_ready;
-	__u32	reserved[15];
-};
-struct mtk_cam_event_pda_resource_ready {
-	__u32	pda_ready;
-	__u32	reserved[15];
 };
 
 
@@ -56,14 +37,6 @@ struct mtk_cam_event_pda_resource_ready {
 #define V4L2_PIX_FMT_MTISP_SGBRG14  v4l2_fourcc('M', 'B', 'G', 'E')
 #define V4L2_PIX_FMT_MTISP_SGRBG14  v4l2_fourcc('M', 'B', 'g', 'E')
 #define V4L2_PIX_FMT_MTISP_SRGGB14  v4l2_fourcc('M', 'B', 'R', 'E')
-#define V4L2_PIX_FMT_MTISP_SBGGR22  v4l2_fourcc('M', 'B', 'B', 'M')
-#define V4L2_PIX_FMT_MTISP_SGBRG22  v4l2_fourcc('M', 'B', 'G', 'M')
-#define V4L2_PIX_FMT_MTISP_SGRBG22  v4l2_fourcc('M', 'B', 'g', 'M')
-#define V4L2_PIX_FMT_MTISP_SRGGB22  v4l2_fourcc('M', 'B', 'R', 'M')
-#define V4L2_PIX_FMT_MTISP_SBGGR24  v4l2_fourcc('M', 'B', 'B', 'o')
-#define V4L2_PIX_FMT_MTISP_SGBRG24  v4l2_fourcc('M', 'B', 'G', 'o')
-#define V4L2_PIX_FMT_MTISP_SGRBG24  v4l2_fourcc('M', 'B', 'g', 'o')
-#define V4L2_PIX_FMT_MTISP_SRGGB24  v4l2_fourcc('M', 'B', 'R', 'o')
 #define V4L2_PIX_FMT_MTISP_SBGGR8F   v4l2_fourcc('M', 'F', 'B', '8')
 #define V4L2_PIX_FMT_MTISP_SGBRG8F   v4l2_fourcc('M', 'F', 'G', '8')
 #define V4L2_PIX_FMT_MTISP_SGRBG8F   v4l2_fourcc('M', 'F', 'g', '8')
@@ -80,16 +53,11 @@ struct mtk_cam_event_pda_resource_ready {
 #define V4L2_PIX_FMT_MTISP_SGBRG14F  v4l2_fourcc('M', 'F', 'G', 'E')
 #define V4L2_PIX_FMT_MTISP_SGRBG14F  v4l2_fourcc('M', 'F', 'g', 'E')
 #define V4L2_PIX_FMT_MTISP_SRGGB14F  v4l2_fourcc('M', 'F', 'R', 'E')
-#define V4L2_META_FMT_MTISP_PARAMS      v4l2_fourcc('M', 'T', 'f', 'p')
-#define V4L2_META_FMT_MTISP_PARAMS_RGBW v4l2_fourcc('M', 'T', 'p', 'r')
-#define V4L2_META_FMT_MTISP_3A          v4l2_fourcc('M', 'T', 'f', 'a')
-#define V4L2_META_FMT_MTISP_3A_RGBW     v4l2_fourcc('M', 'T', 'a', 'r')
-#define V4L2_META_FMT_MTISP_AF          v4l2_fourcc('M', 'T', 'f', 'f')
-#define V4L2_META_FMT_MTISP_AF_RGBW     v4l2_fourcc('M', 'T', 'f', 'r')
+#define V4L2_META_FMT_MTISP_PARAMS v4l2_fourcc('M', 'T', 'f', 'p')
+#define V4L2_META_FMT_MTISP_3A     v4l2_fourcc('M', 'T', 'f', 'a')
+#define V4L2_META_FMT_MTISP_AF     v4l2_fourcc('M', 'T', 'f', 'f')
 #define V4L2_META_FMT_MTISP_LCS    v4l2_fourcc('M', 'T', 'f', 'c')
 #define V4L2_META_FMT_MTISP_LMV    v4l2_fourcc('M', 'T', 'f', 'm')
-#define V4L2_META_FMT_MTISP_EXT          v4l2_fourcc('M', 'T', 'f', 'e')
-#define V4L2_META_FMT_MTISP_GMP          v4l2_fourcc('M', 'T', 'f', 'g')
 #define V4L2_PIX_FMT_YUYV10  v4l2_fourcc('Y', 'U', 'Y', 'A')
 #define V4L2_PIX_FMT_YVYU10  v4l2_fourcc('Y', 'V', 'Y', 'A')
 #define V4L2_PIX_FMT_UYVY10  v4l2_fourcc('U', 'Y', 'V', 'A')
@@ -135,36 +103,6 @@ struct mtk_cam_event_pda_resource_ready {
 #define V4L2_PIX_FMT_MTISP_SGRB8F  v4l2_fourcc('M', 'F', '8', 'P')
 #define V4L2_PIX_FMT_MTISP_SGRB10F  v4l2_fourcc('M', 'F', 'A', 'P')
 #define V4L2_PIX_FMT_MTISP_SGRB12F  v4l2_fourcc('M', 'F', 'C', 'P')
-/* MTK 4 plane RGB, 8bit, BGGR */
-#define V4L2_PIX_FMT_MTISP_PLANAR_BGGR_8  v4l2_fourcc('M', 'T', '8', 'B')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GBRG_8  v4l2_fourcc('M', 'T', '8', 'g')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GRBG_8  v4l2_fourcc('M', 'T', '8', 'G')
-#define V4L2_PIX_FMT_MTISP_PLANAR_RGGB_8  v4l2_fourcc('M', 'T', '8', 'R')
-/* MTK 4 plane RGB, 10bit, BGGR */
-#define V4L2_PIX_FMT_MTISP_PLANAR_BGGR_10  v4l2_fourcc('M', 'T', 'A', 'B')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GBRG_10  v4l2_fourcc('M', 'T', 'A', 'g')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GRBG_10  v4l2_fourcc('M', 'T', 'A', 'G')
-#define V4L2_PIX_FMT_MTISP_PLANAR_RGGB_10  v4l2_fourcc('M', 'T', 'A', 'R')
-/* MTK 4 plane RGB, 12bit, BGGR */
-#define V4L2_PIX_FMT_MTISP_PLANAR_BGGR_12  v4l2_fourcc('M', 'T', 'C', 'B')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GBRG_12  v4l2_fourcc('M', 'T', 'C', 'g')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GRBG_12  v4l2_fourcc('M', 'T', 'C', 'G')
-#define V4L2_PIX_FMT_MTISP_PLANAR_RGGB_12  v4l2_fourcc('M', 'T', 'C', 'R')
-/* MTK 4 plane RGB Packed, 10bit, BGGR */
-#define V4L2_PIX_FMT_MTISP_PLANAR_BGGR_10P  v4l2_fourcc('M', 'T', 'a', 'B')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GBRG_10P  v4l2_fourcc('M', 'T', 'a', 'g')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GRBG_10P  v4l2_fourcc('M', 'T', 'a', 'G')
-#define V4L2_PIX_FMT_MTISP_PLANAR_RGGB_10P  v4l2_fourcc('M', 'T', 'a', 'R')
-/* MTK 4 plane RGB Packed, 12bit, BGGR */
-#define V4L2_PIX_FMT_MTISP_PLANAR_BGGR_12P  v4l2_fourcc('M', 'T', 'c', 'B')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GBRG_12P  v4l2_fourcc('M', 'T', 'c', 'g')
-#define V4L2_PIX_FMT_MTISP_PLANAR_GRBG_12P  v4l2_fourcc('M', 'T', 'c', 'G')
-#define V4L2_PIX_FMT_MTISP_PLANAR_RGGB_12P  v4l2_fourcc('M', 'T', 'c', 'R')
-/* MTK Gain map fmt */
-#define V4L2_PIX_FMT_MTISP_RAW8  v4l2_fourcc('M', 'T', 'y', '8')
-#define V4L2_PIX_FMT_MTISP_RAW12  v4l2_fourcc('M', 'T', 'y', 'C')
-#define V4L2_PIX_FMT_MTISP_RAW16  v4l2_fourcc('M', 'T', 'y', 'G')
-#define V4L2_PIX_FMT_MTISP_RAW12P  v4l2_fourcc('M', 'T', 'Y', 'C')
 
 /* To be upstream */
 #define V4L2_BUF_FLAG_TIMESTAMP_BOOT		0x00008000

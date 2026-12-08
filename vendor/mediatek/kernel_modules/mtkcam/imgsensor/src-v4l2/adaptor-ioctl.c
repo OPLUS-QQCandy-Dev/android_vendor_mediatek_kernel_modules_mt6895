@@ -4,6 +4,7 @@
 #include <linux/pm_runtime.h>
 
 #include "kd_imgsensor_define_v4l2.h"
+#include "kd_imgsensor.h"
 #include "imgsensor-user.h"
 #include "adaptor.h"
 #include "adaptor-ioctl.h"
@@ -11,7 +12,15 @@
 #include "adaptor-fsync-ctrls.h"
 #include "adaptor-i2c.h"
 
-#define GAIN_TBL_SIZE 32768
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#include <linux/delay.h>
+#include <linux/gpio.h>
+extern int adaptor_hw_aon_power_on(struct adaptor_ctx *ctx);
+extern int adaptor_hw_aon_power_off(struct adaptor_ctx *ctx);
+int aon_power_status = 0;
+#endif /*OPLUS_FEATURE_CAMERA_COMMON*/
+
+#define GAIN_TBL_SIZE 4096
 #define sd_to_ctx(__sd) container_of(__sd, struct adaptor_ctx, sd)
 
 #define F_READ 1
@@ -142,29 +151,14 @@ static enum VC_FEATURE fd_desc_to_vc_feature(
 	case VC_YUV_UV:
 		ret = VC_YUV_UV;
 		break;
-	case VC_RAW_NE_W_DATA: /* eq to VC_RAW_W_DATA */
-		ret = VC_RAW_NE_W_DATA;
-		break;
-	case VC_RAW_ME_W_DATA:
-		ret = VC_RAW_ME_W_DATA;
-		break;
-	case VC_RAW_SE_W_DATA:
-		ret = VC_RAW_SE_W_DATA;
+	case VC_RAW_W_DATA:
+		ret = VC_RAW_W_DATA;
 		break;
 	case VC_RAW_PROCESSED_DATA:
 		ret = VC_RAW_PROCESSED_DATA;
 		break;
 	case VC_GENERAL_EMBEDDED:
 		ret = VC_GENERAL_EMBEDDED;
-		break;
-	case VC_RAW_FLICKER_DATA:
-		ret = VC_RAW_FLICKER_DATA;
-		break;
-	case VC_META_DATA_0:
-		ret = VC_META_DATA_0;
-		break;
-	case VC_META_DATA_1:
-		ret = VC_META_DATA_1;
 		break;
 	default:
 		ret = VC_NONE;
@@ -197,19 +191,14 @@ static void frame_desc_to_vcinfo2(
 		vc->VC_DataType = entry->data_type;
 		vc->VC_SIZEH_PIXEL = entry->hsize;
 		vc->VC_SIZEV = entry->vsize;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 		vc->DT_REMAP_TO_TYPE = entry->dt_remap_to_type;
-		vc->valid_bit = entry->valid_bit;
 		if (vc->VC_DataType == 0x2b ||
-			vc->DT_REMAP_TO_TYPE == MTK_MBUS_FRAME_DESC_REMAP_TO_RAW10)
+			vc->DT_REMAP_TO_TYPE == MTK_MBUS_FRAME_DESC_REMAP_TO_RAW10) {
 			vc->VC_SIZEH_BYTE = vc->VC_SIZEH_PIXEL * 10 / 8;
-		else if (vc->VC_DataType == 0x2c ||
-			vc->DT_REMAP_TO_TYPE == MTK_MBUS_FRAME_DESC_REMAP_TO_RAW12)
-			vc->VC_SIZEH_BYTE = vc->VC_SIZEH_PIXEL * 12 / 8;
-		else if (vc->VC_DataType == 0x2d ||
-			vc->DT_REMAP_TO_TYPE == MTK_MBUS_FRAME_DESC_REMAP_TO_RAW14)
-			vc->VC_SIZEH_BYTE = vc->VC_SIZEH_PIXEL * 14 / 8;
-		else
+		} else
 			vc->VC_SIZEH_BYTE = vc->VC_SIZEH_PIXEL;
+#endif
 	}
 }
 #else /* IMGSENSOR_VC_ROUTING */
@@ -342,29 +331,14 @@ static void vcinfo2_fill_pad(
 		case VC_YUV_UV:
 			vcinfo2->vc_info[i].pad = PAD_SRC_RAW1;
 			break;
-		case VC_RAW_NE_W_DATA: /* eq to VC_RAW_W_DATA */
+		case VC_RAW_W_DATA:
 			vcinfo2->vc_info[i].pad = PAD_SRC_RAW_W0;
-			break;
-		case VC_RAW_ME_W_DATA:
-			vcinfo2->vc_info[i].pad = PAD_SRC_RAW_W1;
-			break;
-		case VC_RAW_SE_W_DATA:
-			vcinfo2->vc_info[i].pad = PAD_SRC_RAW_W2;
-			break;
-		case VC_RAW_FLICKER_DATA:
-			vcinfo2->vc_info[i].pad = PAD_SRC_FLICKER;
 			break;
 		case VC_RAW_PROCESSED_DATA:
 			vcinfo2->vc_info[i].pad = PAD_SRC_RAW_EXT0;
 			break;
 		case VC_GENERAL_EMBEDDED:
 			vcinfo2->vc_info[i].pad = PAD_SRC_GENERAL0;
-			break;
-		case VC_META_DATA_0:
-			vcinfo2->vc_info[i].pad = PAD_SRC_META0;
-			break;
-		case VC_META_DATA_1:
-			vcinfo2->vc_info[i].pad = PAD_SRC_META1;
 			break;
 		default:
 			vcinfo2->vc_info[i].pad = PAD_ERR;
@@ -407,22 +381,10 @@ static void vcinfo2_fill_output_format(
 			vcinfo2->vc_info[i].VC_OUTPUT_FORMAT = fmt;
 		} else {
 			/* stat data */
-			if (vcinfo2->vc_info[i].VC_DataType == 0x2b ||
-				vcinfo2->vc_info[i].DT_REMAP_TO_TYPE ==
-					MTK_MBUS_FRAME_DESC_REMAP_TO_RAW10)
-				vcinfo2->vc_info[i].VC_OUTPUT_FORMAT = SENSOR_OUTPUT_FORMAT_RAW_B;
-
-			else if (vcinfo2->vc_info[i].VC_DataType == 0x2c ||
-				vcinfo2->vc_info[i].DT_REMAP_TO_TYPE ==
-					MTK_MBUS_FRAME_DESC_REMAP_TO_RAW12)
-				vcinfo2->vc_info[i].VC_OUTPUT_FORMAT = SENSOR_OUTPUT_FORMAT_RAW12_B;
-
-			else if (vcinfo2->vc_info[i].VC_DataType == 0x2d ||
-				vcinfo2->vc_info[i].DT_REMAP_TO_TYPE ==
-					MTK_MBUS_FRAME_DESC_REMAP_TO_RAW14)
-				vcinfo2->vc_info[i].VC_OUTPUT_FORMAT = SENSOR_OUTPUT_FORMAT_RAW14_B;
-			else
-				vcinfo2->vc_info[i].VC_OUTPUT_FORMAT = SENSOR_OUTPUT_FORMAT_RAW8_B;
+			vcinfo2->vc_info[i].VC_OUTPUT_FORMAT =
+				(vcinfo2->vc_info[i].VC_DataType == 0x2b) ?
+				SENSOR_OUTPUT_FORMAT_RAW_B :
+				SENSOR_OUTPUT_FORMAT_RAW8_B;
 		}
 	}
 }
@@ -498,26 +460,6 @@ static int g_gain_range_by_scenario(struct adaptor_ctx *ctx, void *arg)
 	return 0;
 }
 
-static int g_dig_gain_range_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_gain_range_by_scenario *info = arg;
-	union feature_para para;
-	u32 len;
-
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DIG_GAIN_RANGE_BY_SCENARIO,
-		para.u8, &len);
-
-	info->min_gain = para.u64[1];
-	info->max_gain = para.u64[2];
-
-	return 0;
-}
-
 static int g_min_shutter_by_scenario(struct adaptor_ctx *ctx, void *arg)
 {
 	struct mtk_min_shutter_by_scenario *info = arg;
@@ -563,10 +505,9 @@ static int g_crop_by_scenario(struct adaptor_ctx *ctx, void *arg)
 static int g_vcinfo_by_scenario(struct adaptor_ctx *ctx, void *arg)
 {
 	struct mtk_vcinfo_by_scenario *info = arg;
-	MSDK_SENSOR_INFO_STRUCT *sinfo = NULL;
-	MSDK_SENSOR_CONFIG_STRUCT *config = NULL;
-	struct SENSOR_VC_INFO2_STRUCT *vcinfo2 = NULL;
-
+	MSDK_SENSOR_INFO_STRUCT sinfo;
+	MSDK_SENSOR_CONFIG_STRUCT config;
+	struct SENSOR_VC_INFO2_STRUCT vcinfo2;
 #ifdef IMGSENSOR_VC_ROUTING
 	struct mtk_mbus_frame_desc fd;
 
@@ -576,35 +517,24 @@ static int g_vcinfo_by_scenario(struct adaptor_ctx *ctx, void *arg)
 	u32 len;
 
 	para.u64[0] = info->scenario_id;
+	para.u64[1] = (u64)&vcinfo2;
 #endif
 
-	sinfo = kmalloc(sizeof(MSDK_SENSOR_INFO_STRUCT), GFP_KERNEL);
-	config = kmalloc(sizeof(MSDK_SENSOR_CONFIG_STRUCT), GFP_KERNEL);
-	vcinfo2 = kmalloc(sizeof(struct SENSOR_VC_INFO2_STRUCT), GFP_KERNEL);
+	memset(&sinfo, 0, sizeof(sinfo));
+	memset(&config, 0, sizeof(config));
+	memset(&vcinfo2, 0, sizeof(vcinfo2));
 
-	if (unlikely(sinfo == NULL) || unlikely(config == NULL) || unlikely(vcinfo2 == NULL)) {
-		adaptor_logi(ctx, "[%s] kmalloc fail\n", __func__);
-		kfree(sinfo);
-		kfree(config);
-		kfree(vcinfo2);
-		return -ENOIOCTLCMD;
-	}
-	memset(sinfo, 0, sizeof(MSDK_SENSOR_INFO_STRUCT));
-	memset(config, 0, sizeof(MSDK_SENSOR_CONFIG_STRUCT));
-	memset(vcinfo2, 0, sizeof(struct SENSOR_VC_INFO2_STRUCT));
-
-	subdrv_call(ctx, get_info, info->scenario_id, sinfo, config);
+	subdrv_call(ctx, get_info, info->scenario_id, &sinfo, &config);
 
 #ifdef IMGSENSOR_VC_ROUTING
 	subdrv_call(ctx, get_frame_desc, info->scenario_id, &fd);
-	frame_desc_to_vcinfo2(&fd, vcinfo2);
+	frame_desc_to_vcinfo2(&fd, &vcinfo2);
 #else
-	para.u64[1] = (u64)vcinfo2;
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_GET_VC_INFO2,
 		para.u8, &len);
 
-	if (!vcinfo2->updated) {
+	if (!vcinfo2.updated) {
 		struct SENSOR_VC_INFO_STRUCT vcinfo;
 
 		para.u64[1] = (u64)&vcinfo;
@@ -612,23 +542,16 @@ static int g_vcinfo_by_scenario(struct adaptor_ctx *ctx, void *arg)
 		subdrv_call(ctx, feature_control,
 			SENSOR_FEATURE_GET_VC_INFO,
 			para.u8, &len);
-		vcinfo_to_vcinfo2(&vcinfo, vcinfo2);
+		vcinfo_to_vcinfo2(&vcinfo, &vcinfo2);
 	}
 #endif
 
-	vcinfo2_fill_output_format(vcinfo2, sinfo->SensorOutputDataFormat);
-	vcinfo2_fill_pad(vcinfo2);
+	vcinfo2_fill_output_format(&vcinfo2, sinfo.SensorOutputDataFormat);
+	vcinfo2_fill_pad(&vcinfo2);
 
-	kfree(sinfo);
-	kfree(config);
-
-	if (copy_to_user((void *)info->p_vcinfo, vcinfo2, sizeof(struct SENSOR_VC_INFO2_STRUCT))) {
-		kfree(vcinfo2);
-		adaptor_logi(ctx, "[%s] copy_to_user fail\n", __func__);
+	if (copy_to_user((void *)info->p_vcinfo, &vcinfo2, sizeof(vcinfo2)))
 		return -EFAULT;
-	}
 
-	kfree(vcinfo2);
 	return 0;
 }
 
@@ -679,13 +602,13 @@ static int g_pclk(struct adaptor_ctx *ctx, void *arg)
 	union feature_para para;
 	u32 len;
 
-	para.u64[0] = 0;
+	para.u32[0] = 0;
 
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_GET_PIXEL_CLOCK_FREQ,
 		para.u8, &len);
 
-	*info = para.u64[0];
+	*info = para.u32[0];
 
 	return 0;
 }
@@ -747,23 +670,6 @@ static int g_base_gain_iso_n_step(struct adaptor_ctx *ctx, void *arg)
 	return 0;
 }
 
-static int g_dig_gain_step(struct adaptor_ctx *ctx, void *arg)
-{
-	u32 *info = arg;
-	union feature_para para;
-	u32 len;
-
-	para.u32[0] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DIG_GAIN_STEP,
-		para.u8, &len);
-
-	*info = para.u32[0];
-
-	return 0;
-}
-
 static int g_offset_to_start_of_exposure(struct adaptor_ctx *ctx, void *arg)
 {
 	u32 *info = arg;
@@ -807,7 +713,6 @@ static int g_ana_gain_table(struct adaptor_ctx *ctx, void *arg)
 	u32 len;
 	struct workbuf workbuf;
 	int ret;
-	u64 table_sz = 0;
 
 	if (!info->size || !info->p_buf)
 		return -EINVAL;
@@ -819,26 +724,6 @@ static int g_ana_gain_table(struct adaptor_ctx *ctx, void *arg)
 	if (ret)
 		return ret;
 
-	/* Get size */
-	para.u64[0] = 0;
-	para.u64[1] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_ANA_GAIN_TABLE,
-		para.u8, &len);
-
-	table_sz = para.u64[0];
-
-	/* Size validation */
-	if (info->size < table_sz){
-		pr_err("buffer size is not sufficient for ANA gain table\n");
-		ret = workbuf_put(&workbuf);
-		if (ret)
-			return ret;
-		return -EINVAL;
-	}
-
-	/* Get table */
 	para.u64[0] = info->size;
 	para.u64[1] = (u64)workbuf.kbuf;
 
@@ -1014,9 +899,11 @@ static int g_feature_info(struct adaptor_ctx *ctx, void *arg)
 		info->scenario_id, workbuf1.kbuf, workbuf2.kbuf);
 
 	ret = workbuf_put(&workbuf1);
-	ret |= workbuf_put(&workbuf2);
+
+	ret = workbuf_put(&workbuf2);
+
 	if (ret)
-		return -EFAULT;
+		return ret;
 
 	if (info->p_resolution)
 		ret = g_resolution(ctx, info->p_resolution);
@@ -1038,9 +925,6 @@ static int g_4cell_data(struct adaptor_ctx *ctx, void *arg)
 
 	para.u64[0] = info->type;
 	para.u64[1] = (u64)workbuf.kbuf;
-	para.u64[2] = info->size;
-	adaptor_logd(ctx, "[%s] type: %llu, size: %llu\n",
-		__func__, para.u64[0], para.u64[2]);
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_GET_4CELL_DATA,
 		para.u8, &len);
@@ -1060,10 +944,8 @@ static int g_preload_eeprom_data(struct adaptor_ctx *ctx, void *arg)
 
 	para.u32[0] = 0;
 
-	adaptor_logi(ctx, "[%s] +\n", __func__);
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_PRELOAD_EEPROM_DATA, para.u8, &len);
-	adaptor_logi(ctx, "[%s] -\n", __func__);
 
 	*info = para.u32[0];
 
@@ -1073,8 +955,8 @@ static int g_preload_eeprom_data(struct adaptor_ctx *ctx, void *arg)
 static int g_ae_frame_mode_for_le(struct adaptor_ctx *ctx, void *arg)
 {
 	//subdrv_call(ctx, feature_control,
-	//	SENSOR_FEATURE_GET_AE_FRAME_MODE_FOR_LE,
-	//	0, arg);
+	//		SENSOR_FEATURE_GET_AE_FRAME_MODE_FOR_LE,
+	//		0, arg);
 
 	return 0;
 }
@@ -1164,8 +1046,6 @@ static int g_sensor_info(struct adaptor_ctx *ctx, void *arg)
 			&info->orientation);
 	of_property_read_u32(ctx->dev->of_node, "h_fov", &info->horizontalFov);
 	of_property_read_u32(ctx->dev->of_node, "v_fov", &info->verticalFov);
-
-	info->dts_idx = ctx->dts_idx;
 
 	return 0;
 }
@@ -1259,7 +1139,6 @@ static int g_seamless_switch_scenario(struct adaptor_ctx *ctx, void *arg)
 	int ret = 0, i = 0;
 	union feature_para para;
 	u32 len, count = 0;
-	unsigned int ret_for_copy_to_user = 0;
 
 	if (!ctx || !target)
 		return -EINVAL;
@@ -1277,135 +1156,20 @@ static int g_seamless_switch_scenario(struct adaptor_ctx *ctx, void *arg)
 
 	while (count < SENSOR_SCENARIO_ID_MAX &&
 		target_scenario_ids[count] != SENSOR_SCENARIO_ID_NONE) {
-		adaptor_logd(ctx, "src %u target %u\n",
+		dev_info(ctx->dev, "[%s] src %u target %u\n", __func__,
 				target->scenario_id,
 				target_scenario_ids[count]);
 		++count;
 	}
-
-	ret_for_copy_to_user = copy_to_user(target->target_scenario_ids,
-				 target_scenario_ids, sizeof(target_scenario_ids));
-	if (ret_for_copy_to_user)
-		dev_info(ctx->dev, "ret_for_copy_to_user: %d\n", ret_for_copy_to_user);
+	if (copy_to_user(target->target_scenario_ids,
+				 target_scenario_ids, sizeof(target_scenario_ids)))
+		return -EFAULT;
 
 	target->count = count;
 
 	return ret;
 }
 
-static int g_dcg_gain_ratio_table_size_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_DCG_gain_ratio_table *info = arg;
-	union feature_para para;
-	u32 len;
-
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DCG_GAIN_RATIO_TABLE_BY_SCENARIO,
-		para.u8, &len);
-
-	info->size = para.u64[1];
-
-	return 0;
-}
-
-static int g_dcg_gain_ratio_table_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_DCG_gain_ratio_table *info = arg;
-	union feature_para para;
-	u32 len;
-	struct workbuf workbuf;
-	int ret;
-	u64 table_sz = 0;
-
-	if (!info->size || !info->p_buf)
-		return -EINVAL;
-
-	if (info->size > GAIN_TBL_SIZE)
-		return -E2BIG;
-
-	ret = workbuf_get(&workbuf, info->p_buf, info->size, F_ZERO | F_WRITE);
-	if (ret)
-		return ret;
-
-	/* Get size */
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DCG_GAIN_RATIO_TABLE_BY_SCENARIO,
-		para.u8, &len);
-
-	table_sz = para.u64[1];
-
-	/* Size validation */
-	if (info->size < table_sz){
-		pr_err("buffer size is not sufficient for DCG gain ratio table\n");
-		ret = workbuf_put(&workbuf);
-		if (ret)
-			return ret;
-		return -EINVAL;
-	}
-
-	/* Get table */
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = info->size;
-	para.u64[2] = (u64)workbuf.kbuf;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DCG_GAIN_RATIO_TABLE_BY_SCENARIO,
-		para.u8, &len);
-
-	ret = workbuf_put(&workbuf);
-	if (ret)
-		return ret;
-
-	return 0;
-}
-
-static int g_dcg_gain_ratio_range_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_DCG_gain_ratio_range_by_scenario *info = arg;
-	union feature_para para;
-	u32 len;
-
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DCG_GAIN_RATIO_RANGE_BY_SCENARIO,
-		para.u8, &len);
-
-	info->min_gain_ratio = para.u64[1];
-	info->max_gain_ratio = para.u64[2];
-
-	return 0;
-}
-
-static int g_dcg_type_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_DCG_type_by_scenario *info = arg;
-	union feature_para para;
-	u32 len;
-
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = 0;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_DCG_TYPE_BY_SCENARIO,
-		para.u8, &len);
-
-	info->dcg_mode = para.u64[1];
-	info->dcg_gain_mode = para.u64[2];
-
-	return 0;
-}
 
 static int g_fine_integ_line_by_scenario(struct adaptor_ctx *ctx, void *arg)
 {
@@ -1423,7 +1187,6 @@ static int g_fine_integ_line_by_scenario(struct adaptor_ctx *ctx, void *arg)
 
 	return 0;
 }
-
 
 static int g_fsync_frame_length_info(struct adaptor_ctx *ctx, void *arg)
 {
@@ -1590,24 +1353,6 @@ static int s_lsc_tbl(struct adaptor_ctx *ctx, void *arg)
 	return 0;
 }
 
-static int g_rgbw_output_mode(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_cap *info = arg;
-	union feature_para para;
-	u32 len, tmp = 0;
-
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = (u64)&tmp;
-
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_SENSOR_RGBW_OUTPUT_MODE,
-		para.u8, &len);
-
-	info->cap = tmp;
-
-	return 0;
-}
-
 static int s_control(struct adaptor_ctx *ctx, void *arg)
 {
 	struct mtk_sensor_control *info = arg;
@@ -1628,7 +1373,6 @@ static int s_control(struct adaptor_ctx *ctx, void *arg)
 
 	subdrv_call(ctx, control,
 		info->scenario_id, workbuf1.kbuf, workbuf2.kbuf);
-
 	workbuf_put_ret = workbuf_put(&workbuf1);
 	workbuf_put_ret = workbuf_put(&workbuf2);
 
@@ -1639,137 +1383,300 @@ static int s_tg(struct adaptor_ctx *ctx, void *arg)
 {
 	int *p_tg = arg;
 
-	dev_info(ctx->dev, "notify frame-sync module of TG %d\n", *p_tg);
+	dev_info(ctx->dev, "notify frame-sync module of TG\n", *p_tg);
+
+	return 0;
+}
+//Renjianlin add for camerasn
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+static int g_get_camerasn(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_get_camera_sn *temp = arg;
+	subdrv_call(ctx, feature_control,
+	SENSOR_FEATURE_GET_EEPROM_COMDATA,
+	temp->data,&(temp->len));
+	return 0;
+}
+
+static int g_get_camera_eeprom_common_data(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_get_eeprom_common_data *temp = arg;
+	unsigned int  arg_length = sizeof(struct oplus_get_eeprom_common_data);
+	subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_EEPROM_COMDATA,
+		temp->header, &arg_length);
+	return 0;
+}
+
+static int g_get_stereo_data(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_calc_eeprom_info *info = arg;
+	struct workbuf workbuf;
+	int ret;
+
+	ret = workbuf_get(&workbuf, info->p_buf, info->size, F_READ | F_WRITE);
+	if (ret)
+		return ret;
+
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_EEPROM_STEREODATA,
+		workbuf.kbuf, &(info->size));
+	if (ret)
+		return ret;
+
+	ret = workbuf_put(&workbuf);
+	if (ret)
+		return ret;
 
 	return 0;
 }
 
-static int s_sensor_profile_en(struct adaptor_ctx *ctx, void *arg)
+static int g_get_unique_sensorid(struct adaptor_ctx *ctx, void *arg)
 {
-	int *en = arg;
-	struct subdrv_ctx *subctx = &ctx->subctx;
+	struct oplus_get_unique_sensorid *data = arg;
+	struct workbuf workbuf;
+	int ret;
 
-	if (subctx == NULL) {
-		dev_info(ctx->dev, "subdrv_ctx is NULL\n");
-		return -EFAULT;
-	}
+	ret = workbuf_get(&workbuf, data->p_buf, data->size,  F_ZERO | F_WRITE);
+	if (ret)
+		return ret;
 
-	if (en == NULL) {
-		dev_info(ctx->dev, "en is NULL\n");
-		return -EFAULT;
-	}
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_UNIQUE_SENSORID,
+		workbuf.kbuf, &(data->size));
+	if (ret)
+		return ret;
 
-	subctx->power_on_profile_en =  (*en) ? true : false;
-
-	dev_info(ctx->dev, "en: %d, power_on_profile_en  is %d\n",
-				*en, subctx->power_on_profile_en);
+	ret = workbuf_put(&workbuf);
+	if (ret)
+		return ret;
 
 	return 0;
 }
 
-static int s_sentest_lbmf_delay_do_ae_en(struct adaptor_ctx *ctx, void *arg)
+static int g_set_cali_data(struct adaptor_ctx *ctx, void *arg)
 {
-	int *en = arg;
+	struct oplus_set_cali_data *info = arg;
+	struct workbuf workbuf;
+	int ret;
+	ret = workbuf_get(&workbuf, info->p_buf, (info->size) + 2, F_READ);
+	if (ret)
+		return ret;
 
-	if (en == NULL) {
-		dev_info(ctx->dev, "en is NULL\n");
-		return -EFAULT;
-	}
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_SET_CALI_DATA,
+		workbuf.kbuf, &info->size);
+	if (ret)
+		return ret;
 
-	ctx->sentest_lbmf_delay_do_ae_en =  (*en) ? true : false;
-
-	dev_info(ctx->dev, "en: %d, s_sentest_lbmf_delay_do_ae_en  is %d\n",
-				*en, ctx->sentest_lbmf_delay_do_ae_en);
+	ret = workbuf_put(&workbuf);
+	if (ret)
+		return ret;
 
 	return 0;
 }
 
-static int g_sensor_profile(struct adaptor_ctx *ctx, void *arg)
+static int g_cloud_otp_info(struct adaptor_ctx *ctx, void *arg)
 {
-	struct subdrv_ctx *subctx = &ctx->subctx;
-	struct mtk_sensor_profile *user_sensor_profile = arg;
-	struct mtk_sensor_profile sensor_profile;
-
-	if (subctx == NULL) {
-		dev_info(ctx->dev, "[%s] subdrv_ctx is NULL\n", __func__);
-		return -EFAULT;
-	}
-
-	if (user_sensor_profile == NULL) {
-		dev_info(ctx->dev, "[%s] sensor_profile is NULL\n", __func__);
-		return -EFAULT;
-	}
-
-	if (!subctx->power_on_profile_en) {
-		memset((void *)user_sensor_profile, 0, sizeof(sensor_profile));
-		dev_info(ctx->dev,
-			"[%s] power_on_profile_en is not enabled, init the sensor_profile\n"
-			, __func__);
-
-		return -EFAULT;
-	}
-
-	sensor_profile = subctx->sensor_pw_on_profile;
-
-	user_sensor_profile->i2c_init_period = sensor_profile.i2c_init_period;
-	user_sensor_profile->i2c_init_table_len = sensor_profile.i2c_init_table_len;
-	user_sensor_profile->i2c_cfg_period = sensor_profile.i2c_cfg_period;
-	user_sensor_profile->i2c_cfg_table_len = sensor_profile.i2c_cfg_table_len;
-	user_sensor_profile->hw_power_on_period = sensor_profile.hw_power_on_period;
-
-	dev_info(ctx->dev, "sensor_profile copy_to_user is done\n");
-
-	return 0;
-}
-
-static int g_multi_exp_gain_range_by_scenario(struct adaptor_ctx *ctx, void *arg)
-{
-	struct mtk_multi_exp_gain_range_by_scenario *info = arg;
-	struct mtk_multi_exp_gain_range gain_range;
+	struct oplus_cloud_otp_info *info = arg;
 	union feature_para para;
 	u32 len;
-
-	memset(&gain_range, 0, sizeof(struct mtk_multi_exp_gain_range));
-	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = (u64)gain_range.exposure;
+	struct SENSOR_OTP_INFO_STRUCT cloudinfo;
+	para.u64[0] = info->otp_type;
+	para.u64[1] = (u64)&cloudinfo;
+	memset(&cloudinfo, 0, sizeof(cloudinfo));
 
 	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_MULTI_EXP_GAIN_RANGE_BY_SCENARIO,
+		SENSOR_FEATURE_GET_CLOUD_OTP_INFO,
 		para.u8, &len);
-
-	info->exp_cnt = para.u64[1];
-	if (copy_to_user((void *)info->multi_exp_gain_range,
-			&gain_range, sizeof(struct mtk_multi_exp_gain_range)))
+	if (copy_to_user((void *)info->p_cloud_info, &cloudinfo, sizeof(cloudinfo)))
 		return -EFAULT;
+	return 0;
+}
+
+static int g_get_eeprom_probe_state(struct adaptor_ctx *ctx, void *arg)
+{
+	int ret;
+	u32 len;
+	int *eeprom_probe_state = arg;
+	union feature_para para;
+	para.u32[0] = 0;
+	ret = subdrv_call(ctx, feature_control, SENSOR_FEATURE_GET_EEPROM_PROBE_STATE, para.u8, &len);
+	*eeprom_probe_state = para.u32[0];
+
+	if (ret)
+		return ret;
 
 	return 0;
 }
 
-static int g_multi_exp_shutter_range_by_scenario(struct adaptor_ctx *ctx, void *arg)
+static int g_get_otp_data(struct adaptor_ctx *ctx, void *arg)
 {
-	struct mtk_multi_exp_shutter_range_by_scenario *info = arg;
-	struct mtk_multi_exp_shutter_range shutter_range;
+	struct oplus_calc_eeprom_info *info = arg;
+	struct workbuf workbuf;
+	int ret;
+
+	ret = workbuf_get(&workbuf, info->p_buf, info->size, F_ZERO | F_WRITE);
+	if (ret)
+		return ret;
+
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_SENSOR_OTP_ALL,
+		workbuf.kbuf, &(info->size));
+	if (ret)
+		return ret;
+
+	ret = workbuf_put(&workbuf);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static int g_get_distortionparams_data(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_distortion_data *data = arg;
+	struct workbuf workbuf;
+	int ret;
+
+	ret = workbuf_get(&workbuf, data->p_buf, data->size,  F_ZERO | F_WRITE);
+	if (ret)
+		return ret;
+
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_DISTORTIONPARAMS,
+		workbuf.kbuf, &(data->size));
+	if (ret)
+		return ret;
+
+	ret = workbuf_put(&workbuf);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static int s_calibration_eeprom(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_calc_eeprom_info *info = arg;
+	struct workbuf workbuf;
+	int ret;
+
+	ret = workbuf_get(&workbuf, info->p_buf, info->size, F_READ);
+	if (ret)
+		return ret;
+
+	ret = subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_SET_SENSOR_OTP,
+		workbuf.kbuf, &info->size);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+
+int cam_aon_irq_power_up(struct adaptor_ctx *ctx, void *arg)
+{
+	int i = 0;
+	dev_dbg(ctx->dev,"cam_aon_irq_power_up E");
+	if(arg != NULL){
+		if (copy_from_user(&ctx->pid,
+			(void __user *) arg,sizeof(int))) {
+			dev_err(ctx->dev, "Failed Copy from User");
+		}
+		dev_dbg(ctx->dev,"pid: %d", ctx->pid);
+	}
+
+	dev_dbg(ctx->dev, "%s aon_power_status = %d irq:%d\n", __func__, aon_power_status, gpio_to_irq(ctx->aon_irq_gpio));
+
+	mutex_lock(&ctx->hw_mutex);
+	if (aon_power_status) {
+		mutex_unlock(&ctx->hw_mutex);
+		dev_info(ctx->dev, "%s already powered skip, aon_power_status = %d\n", __func__, aon_power_status);
+		return 0;
+	}
+	enable_irq(gpio_to_irq(ctx->aon_irq_gpio));
+	enable_irq_wake(gpio_to_irq(ctx->aon_irq_gpio));
+	adaptor_hw_aon_power_on(ctx);
+	ctx->irq_cnt = 0;
+	aon_power_status = 1;
+	adaptor_i2c_wr_regs_u8(ctx->subctx.i2c_client, ctx->subctx.i2c_write_id >> 1, ctx->subctx.aonhemd_setting_table, ctx->subctx.aonhemd_setting_len);
+	msleep(5);
+
+	for (i = 0; i < ctx->subdrv->aon_pw_seq_cnt; i++) {
+		const struct subdrv_pw_seq_entry *ent;
+		struct adaptor_hw_ops *op;
+		ent = &ctx->subdrv->aon_pw_seq[i];
+		op = &ctx->hw_ops[ent->id];
+		if (!op->unset) {
+			dev_dbg(ctx->dev, "cannot unset comp %d val %d\n",
+				ent->id, ent->val);
+			continue;
+		}
+		if (ent->id == HW_ID_MCLK) {
+			dev_info(ctx->dev, "mclk unset");
+			op->unset(ctx, op->data, ent->val);
+		}
+	}
+	mutex_unlock(&ctx->hw_mutex);
+	dev_dbg(ctx->dev,"cam_aon_irq_power_up X");
+	return 0;
+}
+
+int cam_aon_irq_power_down(struct adaptor_ctx *ctx, void *arg)
+{
+	dev_dbg(ctx->dev,"cam_aon_irq_power_down E");
+	mutex_lock(&ctx->hw_mutex);
+	if (aon_power_status == 0) {
+		mutex_unlock(&ctx->hw_mutex);
+		dev_info(ctx->dev, "%s skip due to aon_power_status = %d\n", __func__, aon_power_status);
+		return 0;
+	}
+
+	adaptor_hw_aon_power_off(ctx);
+	aon_power_status = 0;
+	disable_irq_wake(gpio_to_irq(ctx->aon_irq_gpio));
+	disable_irq(gpio_to_irq(ctx->aon_irq_gpio));
+	ctx->irq_cnt = 0;
+	mutex_unlock(&ctx->hw_mutex);
+	dev_dbg(ctx->dev,"cam_aon_irq_power_down X");
+	return 0;
+}
+
+int cam_aon_irq_query_info(struct adaptor_ctx *ctx, void *arg) {
+	int sensorid = 0;
+	if(ctx != NULL)
+	{
+		sensorid = ctx->subdrv->id;
+		if(sensorid == IMX709_SENSOR_ID_22017 || sensorid == IMX709_SENSOR_ID) {
+			if(copy_to_user((void __user *)arg, &sensorid,sizeof(sensorid))) {
+				dev_err(ctx->dev,"Failed to copy to user_ptr=%pK",(void __user *)arg);
+			}
+		}
+	}
+	aon_power_status = 0;
+	return 0;
+}
+static int g_sensor_setting_info(struct adaptor_ctx *ctx, void *arg)
+{
+	struct oplus_sensor_setting_info *info = arg;
 	union feature_para para;
 	u32 len;
-
-	memset(&shutter_range, 0, sizeof(struct mtk_multi_exp_shutter_range));
+	struct SENSOR_SETTING_INFO_STRUCT sensorinfo;
 	para.u64[0] = info->scenario_id;
-	para.u64[1] = 0;
-	para.u64[2] = (u64)shutter_range.exposure;
+	para.u64[1] = (u64)&sensorinfo;
+	memset(&sensorinfo, 0, sizeof(sensorinfo));
 
 	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_GET_MULTI_EXP_SHUTTER_RANGE_BY_SCENARIO,
+		SENSOR_FEATURE_GET_SENSOR_SETTING_INFO,
 		para.u8, &len);
-
-	info->exp_cnt = para.u64[1];
-	if (copy_to_user((void *)info->multi_exp_shutter_range,
-			&shutter_range, sizeof(struct mtk_multi_exp_shutter_range)))
+	if (copy_to_user((void *)info->p_sensor_info, &sensorinfo, sizeof(sensorinfo)))
 		return -EFAULT;
-
 	return 0;
 }
 
+#endif
 struct ioctl_entry {
 	unsigned int cmd;
 	int (*func)(struct adaptor_ctx *ctx, void *arg);
@@ -1812,21 +1719,22 @@ static const struct ioctl_entry ioctl_list[] = {
 	{VIDIOC_MTK_G_CUSTOM_READOUT_BY_SCENARIO, g_custom_readout},
 	{VIDIOC_MTK_G_STAGGER_SCENARIO, g_stagger_scenario_ioctl},
 	{VIDIOC_MTK_G_MAX_EXPOSURE, g_max_exposure_ioctl},
+	//Renjianlin add for camerasn
+	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	{VIDIOC_MTK_G_CAMERA_SN,g_get_camerasn},
+	{VIDIOC_MTK_G_STEREO_DATA, g_get_stereo_data},
+	{VIDIOC_MTK_G_OTP_DATA, g_get_otp_data},
+	{VIDIOC_MTK_G_DISTORTIONPARAMS_DATA, g_get_distortionparams_data},
+	{VIDIOC_MTK_G_CAMERA_EEPROM_COMMON, g_get_camera_eeprom_common_data},
+	{VIDIOC_MTK_G_SENSOR_SETTING_INFO, g_sensor_setting_info},
+	{VIDIOC_MTK_G_UNIQUE_SENSORID, g_get_unique_sensorid},
+	{VIDIOC_MTK_G_EEPROM_PROBE_STATE, g_get_eeprom_probe_state},
+	{VIDIOC_MTK_G_CLOUD_OTP_INFO, g_cloud_otp_info},
+	#endif
 	{VIDIOC_MTK_G_OUTPUT_FORMAT_BY_SCENARIO, g_output_format_by_scenario},
 	{VIDIOC_MTK_G_FINE_INTEG_LINE_BY_SCENARIO, g_fine_integ_line_by_scenario},
 	{VIDIOC_MTK_G_MAX_EXPOSURE_LINE, g_max_exposure_line_ioctl},
-	{VIDIOC_MTK_G_RGBW_OUTPUT_MODE, g_rgbw_output_mode},
-	{VIDIOC_MTK_G_DIG_GAIN_RANGE_BY_SCENARIO, g_dig_gain_range_by_scenario},
-	{VIDIOC_MTK_G_DIG_GAIN_STEP, g_dig_gain_step},
 	{VIDIOC_MTK_G_FS_FRAME_LENGTH_INFO, g_fsync_frame_length_info},
-	{VIDIOC_MTK_G_SENSOR_PROFILE, g_sensor_profile},
-	{VIDIOC_MTK_G_DCG_GAIN_RATIO_TABLE_SIZE_BY_SCENARIO,
-		g_dcg_gain_ratio_table_size_by_scenario},
-	{VIDIOC_MTK_G_DCG_GAIN_RATIO_TABLE_BY_SCENARIO, g_dcg_gain_ratio_table_by_scenario},
-	{VIDIOC_MTK_G_DCG_GAIN_RATIO_RANGE_BY_SCENARIO, g_dcg_gain_ratio_range_by_scenario},
-	{VIDIOC_MTK_G_DCG_TYPE_BY_SCENARIO, g_dcg_type_by_scenario},
-	{VIDIOC_MTK_G_MULTI_EXP_GAIN_RANGE_BY_SCENARIO, g_multi_exp_gain_range_by_scenario},
-	{VIDIOC_MTK_G_MULTI_EXP_SHUTTER_RANGE_BY_SCENARIO, g_multi_exp_shutter_range_by_scenario},
 	/* SET */
 	{VIDIOC_MTK_S_VIDEO_FRAMERATE, s_video_framerate},
 	{VIDIOC_MTK_S_MAX_FPS_BY_SCENARIO, s_max_fps_by_scenario},
@@ -1838,19 +1746,19 @@ static const struct ioctl_entry ioctl_list[] = {
 	{VIDIOC_MTK_S_LSC_TBL, s_lsc_tbl},
 	{VIDIOC_MTK_S_CONTROL, s_control},
 	{VIDIOC_MTK_S_TG, s_tg},
-	{VIDIOC_MTK_S_SENSOR_PROFILE_EN, s_sensor_profile_en},
-	{VIDIOC_MTK_S_SENTEST_LBMF_DELAY_DO_AE_EN, s_sentest_lbmf_delay_do_ae_en},
+	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	{VIDIOC_MTK_S_CALIBRATION_EEPROM, s_calibration_eeprom},
+	{VIDIOC_MTK_S_AON_HE_POWER_UP, cam_aon_irq_power_up},
+	{VIDIOC_MTK_S_AON_HE_POWER_DOWN, cam_aon_irq_power_down},
+	{VIDIOC_MTK_S_AON_HE_QUERY_INFO, cam_aon_irq_query_info},
+	{VIDIOC_MTK_S_CALI_DATA, g_set_cali_data},
+	#endif
 };
-
-#ifdef OPLUS_FEATURE_CAMERA_COMMON
-#include "oplus_22p_adaptor-ioctl.h"
-#endif /* OPLUS_FEATURE_CAMERA_COMMON */
 
 long adaptor_ioctl(struct v4l2_subdev *sd, unsigned int cmd, void *arg)
 {
 	int i, ret = -ENOIOCTLCMD;
 	struct adaptor_ctx *ctx = sd_to_ctx(sd);
-
 	/* dispatch ioctl request */
 	for (i = 0; i < ARRAY_SIZE(ioctl_list); i++) {
 		if (ioctl_list[i].cmd == cmd) {
@@ -1858,10 +1766,6 @@ long adaptor_ioctl(struct v4l2_subdev *sd, unsigned int cmd, void *arg)
 			break;
 		}
 	}
-
-#ifdef OPLUS_FEATURE_CAMERA_COMMON
-        oplus_22p_adaptor_ioctl(sd, cmd, arg, &ret);
-#endif /* OPLUS_FEATURE_CAMERA_COMM */
 
 	return ret;
 }

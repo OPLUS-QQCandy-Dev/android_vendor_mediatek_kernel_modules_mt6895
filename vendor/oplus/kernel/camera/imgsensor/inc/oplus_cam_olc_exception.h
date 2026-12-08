@@ -8,10 +8,6 @@
 #define CAM_RESERVED_ID 	0x100
 #define CAM_MODULE_ID 		0x25
 #define PAYLOAD_LENGTH		1024
-
-#include <media/v4l2-ctrls.h>
-#include <media/v4l2-fwnode.h>
-#include <media/v4l2-subdev.h>
 typedef enum {
 	EXCEP_CLOCK,
 	EXCEP_VOLTAGE,
@@ -26,12 +22,6 @@ struct cam_fb_conf {
 	unsigned char* fb_field;
 	unsigned char* fb_event_id;
 	long long	record_time;
-};
-
-struct olc_params {
-    char name[52]; /*same as media/v4l2-subdev.h struct v4l2_subdev*/
-    u64 frame_time;
-    u64 time_after_sof;
 };
 
 int cam_olc_raise_exception(int excep_tpye, unsigned char* pay_load);

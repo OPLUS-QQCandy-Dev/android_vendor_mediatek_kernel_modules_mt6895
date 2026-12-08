@@ -4,7 +4,7 @@
  */
 
 #include "frame_sync_util.h"
-#include "frame_monitor.h"
+#include "frame_sync_def.h"
 
 
 /******************************************************************************/
@@ -14,7 +14,6 @@
 
 #define REDUCE_FS_UTIL_LOG
 #define PFX "FrameSyncUtil"
-#define FS_LOG_DBG_DEF_CAT LOG_FS_UTIL
 /******************************************************************************/
 
 
@@ -24,146 +23,70 @@
 /******************************************************************************/
 // Frame Sync Utilities function
 /******************************************************************************/
-void fs_util_calc_act_fl(const unsigned long long ts_arr[],
-	unsigned int act_fl_arr[], const unsigned int arr_len,
-	const unsigned int tick_factor)
+inline unsigned int calcLineTimeInNs(
+	const unsigned int pclk, const unsigned int linelength)
 {
-	unsigned int i;
+	unsigned int val = 0;
 
-	/* error handling */
-	if (unlikely((ts_arr == NULL) || (act_fl_arr == NULL)))
-		return;
+	if ((pclk / 1000) == 0)
+		return 0;
 
-	for (i = 0; i < (arr_len - 1); ++i) {
-		fs_timestamp_t tick_a, tick_b;
+	val = ((unsigned long long)linelength * 1000000 + ((pclk / 1000) - 1))
+		/ (pclk / 1000);
 
-		/* check if tick factor is valid */
-		if (unlikely(tick_factor == 0))
-			break;
-
-		/* update actual frame length by timestamp diff */
-		tick_a = (tick_factor * ts_arr[i]);
-		tick_b = (tick_factor * ts_arr[i+1]);
-
-		act_fl_arr[i] = (tick_b != 0)
-			? ((tick_a - tick_b) / tick_factor) : 0;
-	}
-}
-
-
-void fs_util_tsrec_dynamic_msg_connector(const unsigned int idx,
-	const unsigned int log_str_len, char *log_buf, int len,
-	const char *caller)
-{
-#if defined(USING_TSREC)
-	const struct mtk_cam_seninf_tsrec_timestamp_info
-		*p_ts_info = frm_get_tsrec_timestamp_info_ptr(idx);
-	const unsigned int exp_id = TSREC_1ST_EXP_ID;
-
-	if (frm_get_ts_src_type() != FS_TS_SRC_TSREC)
-		return;
-	if (unlikely(p_ts_info == NULL)) {
-		LOG_MUST(
-			"[%s] ERROR: USING_TSREC timestamp, but get p_ts_info:%p, skip dump tsrec ts info\n",
-			caller, p_ts_info);
-		return;
-	}
-
-	/* print TSREC info */
-	FS_SNPRF(log_str_len, log_buf, len,
-		", tsrec[(%u/inf:%u,irq(%llu/%llu)(+%llu)):(0:(%llu/%llu/%llu/%llu)/1:(%llu/%llu/%llu/%llu)/2:(%llu/%llu/%llu/%llu))]",
-		p_ts_info->tsrec_no, p_ts_info->seninf_idx,
-		p_ts_info->irq_sys_time_ns/1000,
-		p_ts_info->irq_tsrec_ts_us,
-		(convert_tick_2_timestamp(
-			(p_ts_info->tsrec_curr_tick
-				- (p_ts_info->exp_recs[exp_id].ts_us[0]
-					* p_ts_info->tick_factor)),
-			p_ts_info->tick_factor)),
-		p_ts_info->exp_recs[0].ts_us[0],
-		p_ts_info->exp_recs[0].ts_us[1],
-		p_ts_info->exp_recs[0].ts_us[2],
-		p_ts_info->exp_recs[0].ts_us[3],
-		p_ts_info->exp_recs[1].ts_us[0],
-		p_ts_info->exp_recs[1].ts_us[1],
-		p_ts_info->exp_recs[1].ts_us[2],
-		p_ts_info->exp_recs[1].ts_us[3],
-		p_ts_info->exp_recs[2].ts_us[0],
-		p_ts_info->exp_recs[2].ts_us[1],
-		p_ts_info->exp_recs[2].ts_us[2],
-		p_ts_info->exp_recs[2].ts_us[3]);
+#if !defined(REDUCE_FS_UTIL_LOG)
+	LOG_INF(
+		"lineTime(ns):%u (linelength:%u, pclk:%u)\n",
+		val, linelength, pclk);
 #endif
+
+	return val;
 }
 
 
-/*
- * return: (0/1) or 0xFFFFFFFF
- *     0xFFFFFFFF: when check_idx_valid() return error
- */
-unsigned int check_bit_atomic(const unsigned int idx,
-	const FS_Atomic_T *p_fs_atomic_val)
+inline unsigned int convert2TotalTime(
+	const unsigned int lineTimeInNs, const unsigned int lc)
 {
-	const unsigned int ret = check_idx_valid(idx);
-	unsigned int result = 0;
+	if (lineTimeInNs == 0)
+		return 0;
 
-	if (unlikely(ret == 0))
-		return 0xFFFFFFFF;
-
-	result = FS_ATOMIC_READ(p_fs_atomic_val);
-	result = ((result >> idx) & 1UL);
-
-	return result;
+	return (unsigned int)((unsigned long long)(lc)
+				* lineTimeInNs / 1000);
 }
 
 
-/*
- * return: 1 or 0xFFFFFFFF
- *     0xFFFFFFFF: when check_idx_valid() return error
- */
-unsigned int write_bit_atomic(const unsigned int idx, const unsigned int en,
-	FS_Atomic_T *p_fs_atomic_val)
+inline unsigned int convert2LineCount(
+	const unsigned int lineTimeInNs, const unsigned int val)
 {
-	const unsigned int ret = check_idx_valid(idx);
+	if (lineTimeInNs == 0)
+		return 0;
 
-	if (unlikely(ret == 0))
-		return 0xFFFFFFFF;
-
-	/* en > 0 => set ; en == 0 => clear */
-	if (en > 0)
-		FS_ATOMIC_FETCH_OR((1UL << idx), p_fs_atomic_val);
-	else
-		FS_ATOMIC_FETCH_AND((~(1UL << idx)), p_fs_atomic_val);
-
-	return ret;
+	return ((1000 * (unsigned long long)val) / lineTimeInNs) +
+		((1000 * (unsigned long long)val) % lineTimeInNs ? 1 : 0);
 }
 
 
-unsigned int chk_xchg_bit_atomic(const unsigned int idx, const unsigned int en,
-	FS_Atomic_T *p_fs_atomic_val)
+inline unsigned int convert_timestamp_2_tick(
+	const unsigned int timestamp, const unsigned int tick_factor)
 {
-	unsigned int bit_needs_to_be_changed;
-	int val_ori, val_target;
+	return (tick_factor) ? (timestamp * tick_factor) : timestamp;
+}
 
-	do {
-		val_ori = FS_ATOMIC_READ(p_fs_atomic_val);
-		if (en) {
-			/* !!! want to set bit !!! */
-			/* if bit status: 0, set it to 1 (need to setup data) */
-			bit_needs_to_be_changed =
-				(((val_ori >> idx) & 1UL) == 0) ? 1 : 0;
 
-			val_target = (val_ori | (1UL << idx));
-		} else {
-			/* !!! want to clr bit !!! */
-			/* if bit status: 1, set it to 1 (need to clear data) */
-			bit_needs_to_be_changed =
-				(((val_ori >> idx) & 1UL) == 1) ? 1 : 0;
+inline unsigned int convert_tick_2_timestamp(
+	const unsigned int tick, const unsigned int tick_factor)
+{
+	return (tick_factor) ? (tick / tick_factor) : tick;
+}
 
-			val_target = (val_ori & (~(1UL << idx)));
-		}
-	} while (FS_ATOMIC_CMPXCHG(val_ori, val_target, p_fs_atomic_val) == 0);
 
-	return bit_needs_to_be_changed;
+inline unsigned int calc_time_after_sof(
+	const unsigned int timestamp,
+	const unsigned int tick, const unsigned int tick_factor)
+{
+	return (tick_factor != 0)
+		? ((tick - convert_timestamp_2_tick(timestamp, tick_factor))
+			/ tick_factor) : 0;
 }
 
 
@@ -173,17 +96,10 @@ unsigned int chk_xchg_bit_atomic(const unsigned int idx, const unsigned int en,
  * @0: tick_a is after tick_b (assuming the interval is a short period)
  */
 inline unsigned int check_tick_b_after_a(
-	const unsigned long long tick_a_, const unsigned long long tick_b_)
+	const unsigned int tick_a, const unsigned int tick_b)
 {
-#if defined(TS_TICK_64_BITS)
-	unsigned long long tick_a = tick_a_, tick_b = tick_b_;
-	unsigned long long tick_diff = (tick_b - tick_a);
-	unsigned long long tick_half = 0, tick_max = (unsigned long long)(-1);
-#else
-	unsigned int tick_a = tick_a_, tick_b = tick_b_;
 	unsigned int tick_diff = (tick_b - tick_a);
-	unsigned int tick_half = 0, tick_max = (unsigned int)(-1);
-#endif
+	unsigned int tick_half = 0, tick_max = (0 - 1); // 0xFFFFFFFF
 
 	if (tick_a == tick_b)
 		return 0;
@@ -193,11 +109,7 @@ inline unsigned int check_tick_b_after_a(
 
 #if !defined(REDUCE_FS_UTIL_LOG)
 	LOG_INF(
-#if defined(TS_TICK_64_BITS)
-		"[Tick] (b-a)=%llu (a:%llu/b:%llu), max:%llu, half:%llu, ret:%u\n",
-#else
 		"[Tick] (b-a)=%u (a:%u/b:%u), max:%u, half:%u, ret:%u\n",
-#endif
 		(tick_b-tick_a), tick_a, tick_b,
 		tick_max, tick_half,
 		(tick_diff < tick_half) ? 1 : 0
@@ -209,10 +121,10 @@ inline unsigned int check_tick_b_after_a(
 
 
 inline unsigned int check_timestamp_b_after_a(
-	const unsigned long long ts_a, const unsigned long long ts_b,
+	const unsigned int ts_a, const unsigned int ts_b,
 	const unsigned int tick_factor)
 {
-	unsigned long long tick_a, tick_b;
+	unsigned int tick_a, tick_b;
 
 	tick_a = convert_timestamp_2_tick(ts_a, tick_factor);
 	tick_b = convert_timestamp_2_tick(ts_b, tick_factor);
@@ -221,11 +133,11 @@ inline unsigned int check_timestamp_b_after_a(
 }
 
 
-inline unsigned long long get_two_timestamp_diff(
-	const unsigned long long ts_a, const unsigned long long ts_b,
+inline unsigned int get_two_timestamp_diff(
+	const unsigned int ts_a, const unsigned int ts_b,
 	const unsigned int tick_factor)
 {
-	unsigned long long tick_a, tick_b;
+	unsigned int tick_a, tick_b;
 
 	if (tick_factor == 0) {
 		LOG_MUST(
@@ -244,9 +156,9 @@ inline unsigned long long get_two_timestamp_diff(
 
 
 void get_array_data_from_new_to_old(
-	const unsigned long long *in_data,
+	const unsigned int *in_data,
 	const unsigned int newest_idx, const unsigned int len,
-	unsigned long long *res_data)
+	unsigned int *res_data)
 {
 	unsigned int i = 0, idx = 0;
 
@@ -279,10 +191,10 @@ int get_ts_diff_table_idx(const unsigned int idx_a, const unsigned int idx_b)
 
 
 static void find_latest_n_timestamps(
-	const unsigned long long *ts_a_arr, const unsigned long long *ts_b_arr,
+	const unsigned int *ts_a_arr, const unsigned int *ts_b_arr,
 	const unsigned int ts_arr_len, const unsigned int ts_ordered_cnt,
 	const unsigned int tick_factor,
-	unsigned long long *ts_ordered_arr, unsigned long long *ts_label_arr)
+	unsigned int *ts_ordered_arr, unsigned int *ts_label_arr)
 {
 	unsigned int i = 0, j = 0, k = 0;
 
@@ -331,14 +243,13 @@ static void find_latest_n_timestamps(
  *     positive: find out two target timestamp diff.
  *     negative: can NOT find out target timestamp diff.
  */
-long long find_two_sensor_timestamp_diff(
-	const unsigned long long *ts_a_arr, const unsigned long long *ts_b_arr,
+int find_two_sensor_timestamp_diff(
+	const unsigned int *ts_a_arr, const unsigned int *ts_b_arr,
 	const unsigned int ts_arr_len, const unsigned int tick_factor)
 {
-	long long diff[3] = {-1}, out_diff = 0, min_diff = 0x7FFFFFFFFFFFFFFF;
-	unsigned long long ts_ordered[4] = {0}, ts_label[4] = {0};
+	int i = 0, diff[3] = {-1}, out_diff = 0, min_diff = 2147483647;
+	unsigned int ts_ordered[4] = {0}, ts_label[4] = {0};
 	unsigned int valid = 1;
-	int i = 0;
 
 
 	/* non-valid input checking */
@@ -362,7 +273,7 @@ long long find_two_sensor_timestamp_diff(
 				ts_ordered[i], ts_ordered[i+1], tick_factor)) {
 
 			LOG_MUST(
-				"WARNING: ts_arr data seems not from new to old, ts_ordered:(%llu/%llu/%llu/%llu), ts_label:(%llu/%llu/%llu/%llu), skip for updating TS diff, return -1 [ts(a:(%llu/%llu/%llu/%llu)/(b:(%llu/%llu/%llu/%llu)), a:1/b:2]\n",
+				"WARNING: ts_arr data seems not from new to old, ts_ordered:(%u/%u/%u/%u), ts_label:(%u/%u/%u/%u), skip for updating TS diff, return -1 [ts(a:(%u/%u/%u/%u)/(b:(%u/%u/%u/%u)), a:1/b:2]\n",
 				ts_ordered[0], ts_ordered[1], ts_ordered[2], ts_ordered[3],
 				ts_label[0], ts_label[1], ts_label[2], ts_label[3],
 				ts_a_arr[0], ts_a_arr[1], ts_a_arr[2], ts_a_arr[3],
@@ -386,7 +297,7 @@ long long find_two_sensor_timestamp_diff(
 	out_diff = (valid) ? min_diff : (-1);
 
 	LOG_INF(
-		"diff:%lld(%llu/%llu/%llu, min_diff:%llu(valid:%u)), ts_ordered:(%llu/%llu/%llu/%llu), ts_label:(%llu/%llu/%llu/%llu) [ts(a:(%llu/%llu/%llu/%llu)/(b:(%llu/%llu/%llu/%llu)), a:1/b:2, len/factor:(%u/%u)]\n",
+		"diff:%d(%u/%u/%u, min_diff:%u(valid:%u)), ts_ordered:(%u/%u/%u/%u), ts_label:(%u/%u/%u/%u) [ts(a:(%u/%u/%u/%u)/(b:(%u/%u/%u/%u)), a:1/b:2, len/factor:(%u/%u)]\n",
 		out_diff, diff[0], diff[1], diff[2], min_diff, valid,
 		ts_ordered[0], ts_ordered[1], ts_ordered[2], ts_ordered[3],
 		ts_label[0], ts_label[1], ts_label[2], ts_label[3],
@@ -409,7 +320,7 @@ long long find_two_sensor_timestamp_diff(
  *     len: default it should be equal to TS_DIFF_TABLE_LEN.
  */
 int check_sync_result(
-	const long long *ts_diff_table_arr, const unsigned int mask,
+	const int *ts_diff_table_arr, const unsigned int mask,
 	const unsigned int len, const unsigned int threshold)
 {
 	int ret = -1;

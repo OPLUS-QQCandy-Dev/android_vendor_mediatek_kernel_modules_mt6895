@@ -12,7 +12,6 @@
 #include "adaptor-fsync-ctrls.h"
 #include "adaptor-hw.h"
 #include "adaptor-trace.h"
-#include "adaptor-util.h"
 
 #define ctrl_to_ctx(ctrl) \
 	container_of(ctrl->handler, struct adaptor_ctx, ctrls)
@@ -65,85 +64,15 @@ static int g_pd_pixel_region(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl)
 }
 #endif
 
-static void calc_ae_ctrl_dbg_info_ts_diff(struct adaptor_ctx *ctx, const u64 curr_sys_ts,
-	u32 *p_delta_ae_ctrl_sof_cnt_ms, u32 *p_delta_curr_ae_ctrl_ms)
-{
-	const struct adaptor_ae_ctrl_dbg_info *ae_ctrl_dbg_info = &ctx->ae_ctrl_dbg_info;
-
-	*p_delta_ae_ctrl_sof_cnt_ms =
-		(ae_ctrl_dbg_info->sys_ts_update_sof_cnt_at_g_ae_ctrl != 0)
-		? ((unsigned int)(ae_ctrl_dbg_info->sys_ts_g_ae_ctrl
-				- ae_ctrl_dbg_info->sys_ts_update_sof_cnt_at_g_ae_ctrl)
-			/ 1000000)
-		: 0;
-
-	*p_delta_curr_ae_ctrl_ms =
-		(unsigned int)(curr_sys_ts - ae_ctrl_dbg_info->sys_ts_g_ae_ctrl) / 1000000;
-}
-
-static inline void setup_ae_ctrl_dbg_info(struct adaptor_ctx *ctx)
-{
-	/* record system timestamp info at get ae ctrl */
-	ctx->ae_ctrl_dbg_info.sys_ts_g_ae_ctrl = ktime_get_boottime_ns();
-	ctx->ae_ctrl_dbg_info.sys_ts_update_sof_cnt_at_g_ae_ctrl =
-		ctx->sys_ts_update_sof_cnt;
-}
-
 static void dump_perframe_info(struct adaptor_ctx *ctx, struct mtk_hdr_ae *ae_ctrl)
 {
-	const unsigned long long curr_sys_ts = ktime_get_boottime_ns();
-	unsigned int delta_ae_ctrl_sof_cnt_ms = 0, delta_curr_ae_ctrl_ms = 0;
-	struct mtk_ebd_dump *obj;
-	char *ebd_msg = NULL;
-	int sret;
-
-	calc_ae_ctrl_dbg_info_ts_diff(ctx, curr_sys_ts,
-		&delta_ae_ctrl_sof_cnt_ms, &delta_curr_ae_ctrl_ms);
-
-	mutex_lock(&ctx->ebd_lock);
-	if (ctx->latest_ebd.recv_ts) {
-		obj = &ctx->latest_ebd.record;
-		ebd_msg = kzalloc(ADAPTOR_LOG_BUF_SZ + 1, GFP_KERNEL);
-
-		if (ebd_msg) {
-			sret = snprintf(ebd_msg, ADAPTOR_LOG_BUF_SZ,
-				"| ebd: req#%u req_fd(%s) sys_ts %llu frm_cnt/cit_sft/dol/fll/temp_rg(%u/%u/0x%x/%u/0x%x) cit(%u,%u,%u,%u,%u) again_rg(0x%x,0x%x,0x%x,0x%x,0x%x) dgain_rg(0x%x,0x%x,0x%x,0x%x,0x%x)",
-				ctx->latest_ebd.req_no,
-				ctx->latest_ebd.req_fd_desc,
-				ctx->latest_ebd.recv_ts,
-				obj->frm_cnt, obj->cit_shift, obj->dol, obj->fll, obj->temperature,
-				obj->cit[IMGSENSOR_STAGGER_EXPOSURE_LE],
-				obj->cit[IMGSENSOR_STAGGER_EXPOSURE_ME],
-				obj->cit[IMGSENSOR_STAGGER_EXPOSURE_SE],
-				obj->cit[IMGSENSOR_STAGGER_EXPOSURE_SSE],
-				obj->cit[IMGSENSOR_STAGGER_EXPOSURE_SSSE],
-				obj->again[IMGSENSOR_STAGGER_EXPOSURE_LE],
-				obj->again[IMGSENSOR_STAGGER_EXPOSURE_ME],
-				obj->again[IMGSENSOR_STAGGER_EXPOSURE_SE],
-				obj->again[IMGSENSOR_STAGGER_EXPOSURE_SSE],
-				obj->again[IMGSENSOR_STAGGER_EXPOSURE_SSSE],
-				obj->dgain[IMGSENSOR_STAGGER_EXPOSURE_LE],
-				obj->dgain[IMGSENSOR_STAGGER_EXPOSURE_ME],
-				obj->dgain[IMGSENSOR_STAGGER_EXPOSURE_SE],
-				obj->dgain[IMGSENSOR_STAGGER_EXPOSURE_SSE],
-				obj->dgain[IMGSENSOR_STAGGER_EXPOSURE_SSSE]);
-
-			if (sret <= 0) {
-				adaptor_logi(ctx, "show ebd log failed\n");
-				kfree(ebd_msg);
-				ebd_msg = NULL;
-			}
-		}
-	}
-	mutex_unlock(&ctx->ebd_lock);
-
-	adaptor_logi(ctx,
-		"X! [inf:%d] idx:%d, req_no:%u, sub_sof_no:%u, req_id:%d, [LLLE->SSSE] 64bit s(%llu/%llu/%llu/%llu/%llu) g(%d/%d/%d/%d/%d), w(%llu/%llu/%llu/%llu/%llu,%d/%d/%d/%d/%d) sub_tag:%u, ctx:(fl:(%u,lut:%u/%u/%u)/RG:(%u,%u/%u/%u/%u/%u), min_fl:%u, flick_en:%u, fsync(%d):(%u,%u/%u/%u/%u/%u), mode:(line_time:%u, margin:%u, scen:%u; STG:(rout_l:%u, r_margin:%u, ext_fl:%u)), fast_mode:%u), sys_ts:(%llu->%llu/%llu(+%u)/%llu(+%u))%s\n",
-		ctx->seninf_idx,
+	dev_info(ctx->dev,
+		"[%s][%s] sensor_idx %d, req id %d, sof_cnt:%u, exposure[LLLE->SSSE] %d %d %d %d %d ana_gain[LLLE->SSSE] %d %d %d %d %d, sub_tag:%u, fl:%u, min_fl:%u, flick_en:%u, mode:(line_time:%u, margin:%u, scen:%u; STG:(readout_l:%u, read_margin:%u, ext_fl:%u, fast_mode:%u))\n",
+		ctx->sd.name,
+		(ctx->subdrv) ? (ctx->subdrv->name) : "null",
 		ctx->idx,
-		ctx->sof_cnt,
-		ctx->subctx.sof_no,
 		ae_ctrl->req_id,
+		ctx->sof_cnt,
 		ae_ctrl->exposure.le_exposure,
 		ae_ctrl->exposure.me_exposure,
 		ae_ctrl->exposure.se_exposure,
@@ -154,134 +83,49 @@ static void dump_perframe_info(struct adaptor_ctx *ctx, struct mtk_hdr_ae *ae_ct
 		ae_ctrl->gain.se_gain,
 		ae_ctrl->gain.sse_gain,
 		ae_ctrl->gain.ssse_gain,
-		ae_ctrl->w_exposure.le_exposure,
-		ae_ctrl->w_exposure.me_exposure,
-		ae_ctrl->w_exposure.se_exposure,
-		ae_ctrl->w_exposure.sse_exposure,
-		ae_ctrl->w_exposure.ssse_exposure,
-		ae_ctrl->w_gain.le_gain,
-		ae_ctrl->w_gain.me_gain,
-		ae_ctrl->w_gain.se_gain,
-		ae_ctrl->w_gain.sse_gain,
-		ae_ctrl->w_gain.ssse_gain,
 		ae_ctrl->subsample_tags,
 		ctx->subctx.frame_length,
-		ctx->subctx.frame_length_in_lut[0],
-		ctx->subctx.frame_length_in_lut[1],
-		ctx->subctx.frame_length_in_lut[2],
-		ctx->subctx.frame_length_rg,
-		ctx->subctx.frame_length_in_lut_rg[0],
-		ctx->subctx.frame_length_in_lut_rg[1],
-		ctx->subctx.frame_length_in_lut_rg[2],
-		ctx->subctx.frame_length_in_lut_rg[3],
-		ctx->subctx.frame_length_in_lut_rg[4],
 		ctx->subctx.min_frame_length,
 		ctx->subctx.autoflicker_en,
-		ctx->needs_fsync_assign_fl,
-		ctx->fsync_out_fl,
-		ctx->fsync_out_fl_arr[0],
-		ctx->fsync_out_fl_arr[1],
-		ctx->fsync_out_fl_arr[2],
-		ctx->fsync_out_fl_arr[3],
-		ctx->fsync_out_fl_arr[4],
 		CALC_LINE_TIME_IN_NS(ctx->subctx.pclk, ctx->subctx.line_length),
 		ctx->subctx.margin,
 		ctx->subctx.current_scenario_id,
 		ctx->subctx.readout_length,
 		ctx->subctx.read_margin,
 		ctx->subctx.extend_frame_length_en,
-		ctx->subctx.fast_mode_on,
-		ctx->ae_ctrl_dbg_info.sys_ts_update_sof_cnt_at_g_ae_ctrl,
-		ctx->sys_ts_update_sof_cnt,
-		ctx->ae_ctrl_dbg_info.sys_ts_g_ae_ctrl,
-		delta_ae_ctrl_sof_cnt_ms,
-		curr_sys_ts,
-		delta_curr_ae_ctrl_ms,
-		ebd_msg ? ebd_msg : "");
-
-	kfree(ebd_msg);
+		ctx->subctx.fast_mode_on);
 }
 
 static int set_hdr_exposure_tri(struct adaptor_ctx *ctx, struct mtk_hdr_exposure *info)
 {
 	union feature_para para;
 	u32 len = 0;
+	int ret = 0;
 
 	para.u64[0] = info->le_exposure;
 	para.u64[1] = info->me_exposure;
 	para.u64[2] = info->se_exposure;
 
-	if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(ctx, info->arr, 3)) {
+	ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, info->arr, 3);
+	if (!ret) {
 		/* NOT enable frame-sync || using HW sync solution */
 		subdrv_call(ctx, feature_control,
 			SENSOR_FEATURE_SET_HDR_TRI_SHUTTER,
 			para.u8, &len);
 	}
-	notify_fsync_mgr_set_shutter(ctx, info->arr, 3);
+	notify_fsync_mgr_set_shutter(ctx, info->arr, 3, ret);
 
 	return 0;
-}
-
-static void get_dispatch_gain(struct adaptor_ctx *ctx, u32 tgain, u32 *again, u32 *dgain)
-{
-	int i;
-	u32 ag = tgain;
-	u32 dg = 0;
-	u32 dig_gain_step = ctx->subctx.s_ctx.dig_gain_step;
-	u32 *ana_gain_table = ctx->subctx.s_ctx.ana_gain_table;
-	u32 ana_gain_table_size = ctx->subctx.s_ctx.ana_gain_table_size;
-	u32 ana_gain_table_cnt = 0;
-
-	if (dig_gain_step && ana_gain_table && (tgain > ana_gain_table[0])) {
-		ana_gain_table_cnt = (ana_gain_table_size / sizeof(ana_gain_table[0]));
-		for (i = 1; i < ana_gain_table_cnt; i++) {
-			if (ana_gain_table[i] > tgain) {
-				ag = ana_gain_table[i - 1];
-				dg = (u32) ((u64)tgain * BASE_DGAIN / ag);
-				break;
-			}
-		}
-		if (i == ana_gain_table_cnt) {
-			ag = ana_gain_table[i - 1];
-			dg = (u32) ((u64)tgain * BASE_DGAIN / ag);
-		}
-	}
-
-	if (again)
-		*again = ag;
-	if (dgain)
-		*dgain = dg;
-
-
-	adaptor_logd(ctx,
-		"X! again tlb cnt = %u sz(%u), gain(t/a/d) = %u / %u / %u\n",
-		ana_gain_table_cnt, ana_gain_table_size, tgain, ag, dg);
-
 }
 
 static int set_hdr_gain_tri(struct adaptor_ctx *ctx, struct mtk_hdr_gain *info)
 {
 	union feature_para para;
 	u32 len = 0;
-	u32 again_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
-	u32 dgain_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
 
-	get_dispatch_gain(ctx, info->le_gain, again_exp, dgain_exp);
-	get_dispatch_gain(ctx, info->me_gain, again_exp + 1, dgain_exp + 1);
-	get_dispatch_gain(ctx, info->se_gain, again_exp + 2, dgain_exp + 2);
-
-	// Set dig gain
-	para.u64[0] = (u64)dgain_exp;
-	para.u64[1] = 3;
-	para.u64[2] = 0;
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_SET_MULTI_DIG_GAIN,
-		para.u8, &len);
-
-	// Set ana gain
-	para.u64[0] = again_exp[0];
-	para.u64[1] = again_exp[1];
-	para.u64[2] = again_exp[2];
+	para.u64[0] = info->le_gain;
+	para.u64[1] = info->me_gain;
+	para.u64[2] = info->se_gain;
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_SET_HDR_TRI_GAIN,
 		para.u8, &len);
@@ -293,17 +137,19 @@ static int set_hdr_exposure_dual(struct adaptor_ctx *ctx, struct mtk_hdr_exposur
 {
 	union feature_para para;
 	u32 len = 0;
+	int ret = 0;
 
 	para.u64[0] = info->le_exposure;
 	para.u64[1] = info->me_exposure; // temporailly workaround, 2 exp should be NE/SE
 
-	if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(ctx, info->arr, 2)) {
+	ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, info->arr, 2);
+	if (!ret) {
 		/* NOT enable frame-sync || using HW sync solution */
 		subdrv_call(ctx, feature_control,
 			SENSOR_FEATURE_SET_HDR_SHUTTER,
 			para.u8, &len);
 	}
-	notify_fsync_mgr_set_shutter(ctx, info->arr, 2);
+	notify_fsync_mgr_set_shutter(ctx, info->arr, 2, ret);
 
 	return 0;
 }
@@ -312,254 +158,12 @@ static int set_hdr_gain_dual(struct adaptor_ctx *ctx, struct mtk_hdr_gain *info)
 {
 	union feature_para para;
 	u32 len = 0;
-	u32 again_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
-	u32 dgain_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
 
-	get_dispatch_gain(ctx, info->le_gain, again_exp, dgain_exp);
-	// temporailly workaround, 2 exp should be NE/SE
-	get_dispatch_gain(ctx, info->me_gain, again_exp + 1, dgain_exp + 1);
-
-	// Set dig gain
-	para.u64[0] = (u64)dgain_exp;
-	para.u64[1] = 2;
-	para.u64[2] = 0;
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_SET_MULTI_DIG_GAIN,
-		para.u8, &len);
-
-	// Set ana gain
-	para.u64[0] = again_exp[0];
-	para.u64[1] = again_exp[1];
+	para.u64[0] = info->le_gain;
+	para.u64[1] = info->me_gain; // temporailly workaround, 2 exp should be NE/SE
 	subdrv_call(ctx, feature_control,
 		SENSOR_FEATURE_SET_DUAL_GAIN,
 		para.u8, &len);
-
-	return 0;
-}
-
-/*
- * Get the rest time for ensure the seamless remain time meets 25ms
- */
-static u64 get_ext_ftime_for_hdr_seamless(struct adaptor_ctx *ctx,
-					  const u32 exp_count,
-					  struct mtk_hdr_ae *ae_ctrl)
-{
-	const static u64 seamless_thr_ns = 25000000;
-	u32 ecnt = exp_count;
-	u64 ext_ftime = 0;
-	u64 tline_ns = ctx->cur_mode->linetime_in_ns;
-	u32 e_margin = ctx->subctx.margin * exp_count;
-	u32 acc_lines = 0;
-	u64 t_last_exp_2_next = 0;
-	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
-
-	hdr_mode = (ctx->subctx.s_ctx.mode == NULL)
-		? HDR_NONE
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].hdr_mode;
-
-	if (hdr_mode == HDR_RAW_STAGGER) {
-		// apply extend logic only in stagger mode
-		while (exp_count && (--ecnt)) {
-			acc_lines += (e_margin +
-				FINE_INTEG_CONVERT(ae_ctrl->exposure.arr[ecnt],
-						   ctx->cur_mode->fine_intg_line));
-		}
-
-		if (acc_lines && (ctx->subctx.frame_length > acc_lines)) {
-			t_last_exp_2_next = (ctx->subctx.frame_length - acc_lines) * tline_ns;
-			if (t_last_exp_2_next < seamless_thr_ns)
-				ext_ftime = seamless_thr_ns - t_last_exp_2_next;
-			if (ext_ftime > seamless_thr_ns) {
-				adaptor_logi(ctx,
-					"calculate ext_ftime (%llu) is large than threshold (%llu)\n",
-					ext_ftime, seamless_thr_ns);
-				ext_ftime = seamless_thr_ns;
-			}
-		}
-	}
-
-	adaptor_logi(ctx,
-		"X! hdr_mode/exp_cnt/tline/exp_margin/acc_lines/fll/last_exp_2_next/result (%u/%u/%llu/%u/%u/%u/%llu/%llu)\n",
-		hdr_mode, exp_count, tline_ns, e_margin, acc_lines,
-		ctx->subctx.frame_length, t_last_exp_2_next, ext_ftime);
-
-	// extend frame time in ns
-	return ext_ftime;
-}
-
-static int do_set_dcg_ae_ctrl(struct adaptor_ctx *ctx,
-						  struct mtk_hdr_ae *ae_ctrl)
-{
-	union feature_para para;
-	u32 len = 0, exp_count = 0, scenario_exp_cnt = 0, dcg_gain = 0;
-	struct subdrv_mode_struct *mode_info = &ctx->subctx.s_ctx.mode[ctx->cur_mode->id];
-	enum IMGSENSOR_DCG_GAIN_MODE dcg_gain_mode = mode_info->dcg_info.dcg_gain_mode;
-	enum IMGSENSOR_DCG_GAIN_BASE dcg_gain_base = mode_info->dcg_info.dcg_gain_base;
-	// enum IMGSENSOR_DCG_MODE dcg_mode = mode_info->dcg_info.dcg_mode;
-	u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
-	u32 again_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
-	u32 dgain_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
-
-	adaptor_logd(ctx, "E!\n");
-
-	setup_ae_ctrl_dbg_info(ctx);
-
-	/* update ctx req id */
-	ctx->req_id = ae_ctrl->req_id;
-
-	ctx->subctx.ae_ctrl_gph_en = 1;
-	while (exp_count < IMGSENSOR_STAGGER_EXPOSURE_CNT &&
-		ae_ctrl->exposure.arr[exp_count] != 0)
-		exp_count++;
-
-	switch (dcg_gain_base) {
-	case (IMGSENSOR_DCG_GAIN_LCG_BASE):
-	{
-		if (exp_count == 2)
-			dcg_gain = ae_ctrl->gain.me_gain;
-		else if (exp_count == 3)
-			dcg_gain = ae_ctrl->gain.se_gain;
-	}
-		break;
-	case (IMGSENSOR_DCG_GAIN_MCG_BASE):
-	{
-		dcg_gain = ae_ctrl->gain.me_gain;
-	}
-		break;
-	case (IMGSENSOR_DCG_GAIN_HCG_BASE):
-	default:
-		dcg_gain = ae_ctrl->gain.le_gain;
-		break;
-	}
-
-	/* get scenario exp_cnt */
-	scenario_exp_cnt = g_scenario_exposure_cnt(ctx, ctx->subctx.current_scenario_id);
-	if (scenario_exp_cnt != exp_count) {
-		adaptor_logi(ctx,
-			"[warn] scenario_exp_cnt:%u,but ae_exp_count:%u\n",
-			scenario_exp_cnt, exp_count);
-		exp_count = scenario_exp_cnt;
-	}
-
-	switch (dcg_gain_mode) {
-	case IMGSENSOR_DCG_DIRECT_MODE:
-	{
-		switch (exp_count) {
-		case 3:
-		{
-			ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_exposure");
-			fsync_exp[0] = ae_ctrl->exposure.le_exposure;
-			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-					ctx, fsync_exp, 1)) {
-				/* NOT enable frame-sync || using HW sync solution */
-				para.u64[0] = ae_ctrl->exposure.le_exposure;
-				subdrv_call(ctx, feature_control,
-							SENSOR_FEATURE_SET_ESHUTTER,
-							para.u8, &len);
-			}
-			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
-			ADAPTOR_SYSTRACE_END();
-
-			ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_gain_tri");
-			set_hdr_gain_tri(ctx, &ae_ctrl->gain);
-			ADAPTOR_SYSTRACE_END();
-		}
-			break;
-		case 2:
-		{
-			ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_exposure");
-			fsync_exp[0] = ae_ctrl->exposure.le_exposure;
-			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-					ctx, fsync_exp, 1)) {
-				/* NOT enable frame-sync || using HW sync solution */
-				para.u64[0] = ae_ctrl->exposure.le_exposure;
-				subdrv_call(ctx, feature_control,
-							SENSOR_FEATURE_SET_ESHUTTER,
-							para.u8, &len);
-			}
-			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
-			ADAPTOR_SYSTRACE_END();
-
-			ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_gain_dual");
-			set_hdr_gain_dual(ctx, &ae_ctrl->gain);
-			ADAPTOR_SYSTRACE_END();
-		}
-			break;
-		default:
-		{
-			adaptor_logi(ctx,
-				"[error] unknown dcg exp cnt,exp_cnt:%u",
-				exp_count);
-		}
-			break;
-		}
-	}
-		break;
-	case IMGSENSOR_DCG_RATIO_MODE:
-	{
-		/* notify subsample tags if set */
-		if (ae_ctrl->subsample_tags) {
-			notify_fsync_mgr_subsample_tag(ctx,
-						ae_ctrl->subsample_tags);
-		}
-
-		ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_exposure");
-		fsync_exp[0] = ae_ctrl->exposure.le_exposure;
-		if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-				ctx, fsync_exp, 1)) {
-			/* NOT enable frame-sync || using HW sync solution */
-			para.u64[0] = ae_ctrl->exposure.le_exposure;
-			subdrv_call(ctx, feature_control,
-						SENSOR_FEATURE_SET_ESHUTTER,
-						para.u8, &len);
-		}
-		notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
-		ADAPTOR_SYSTRACE_END();
-
-		get_dispatch_gain(ctx, dcg_gain, again_exp, dgain_exp);
-
-		// Set dig gain
-		para.u64[0] = (u64)dgain_exp;
-		para.u64[1] = 1;
-		para.u64[2] = 0;
-		subdrv_call(ctx, feature_control,
-			SENSOR_FEATURE_SET_MULTI_DIG_GAIN,
-			para.u8, &len);
-
-		// Set ana gain
-		para.u64[0] = again_exp[0];
-		para.u64[1] = 0;
-		para.u64[2] = 0;
-
-		ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_gain");
-		subdrv_call(ctx, feature_control,
-					SENSOR_FEATURE_SET_GAIN,
-					para.u8, &len);
-
-		ADAPTOR_SYSTRACE_END();
-	}
-		break;
-	}
-	if (ae_ctrl->actions & IMGSENSOR_EXTEND_FRAME_LENGTH_TO_DOL) {
-		para.u64[0] = get_ext_ftime_for_hdr_seamless(ctx, exp_count, ae_ctrl);
-		ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_extend_frame_length");
-		subdrv_call(ctx, feature_control,
-					SENSOR_FEATURE_SET_SEAMLESS_EXTEND_FRAME_LENGTH,
-					para.u8, &len);
-		ADAPTOR_SYSTRACE_END();
-
-		notify_fsync_mgr_set_extend_framelength(ctx, 0);
-	}
-	if (ae_ctrl->actions & IMGSENSOR_EXTEND_FRAME_LENGTH_TO_DOL_DISABLE) {
-		ctx->subctx.extend_frame_length_en = FALSE;
-		adaptor_logi(ctx, "Disabled extend framelength.");
-	}
-	ctx->exposure->val = FINE_INTEG_CONVERT(ae_ctrl->exposure.le_exposure, ctx->cur_mode->fine_intg_line);
-	ctx->analogue_gain->val = ae_ctrl->gain.le_gain;
-	ctx->subctx.ae_ctrl_gph_en = 0;
-	dump_perframe_info(ctx, ae_ctrl);
-
-	adaptor_logd(ctx, "X!\n");
 
 	return 0;
 }
@@ -570,15 +174,6 @@ static int do_set_ae_ctrl(struct adaptor_ctx *ctx,
 	union feature_para para;
 	u32 len = 0, exp_count = 0, scenario_exp_cnt = 0;
 
-	adaptor_logd(ctx, "E!\n");
-
-	if (!ctx) {
-		pr_info("[%s] ctx might be null!\n", __func__);
-		return -EINVAL;
-	}
-
-	setup_ae_ctrl_dbg_info(ctx);
-
 	/* update ctx req id */
 	ctx->req_id = ae_ctrl->req_id;
 
@@ -588,13 +183,13 @@ static int do_set_ae_ctrl(struct adaptor_ctx *ctx,
 		exp_count++;
 
 	/* get scenario exp_cnt */
-	scenario_exp_cnt = g_scenario_exposure_cnt(ctx, ctx->subctx.current_scenario_id);
+	scenario_exp_cnt = g_scenario_exposure_cnt(ctx, ctx->cur_mode->id);
 	if (scenario_exp_cnt != exp_count) {
-		adaptor_logi(ctx,
-			"[warn] scenario_exp_cnt:%u,but ae_exp_count:%u\n",
-			scenario_exp_cnt, exp_count);
+		dev_info(ctx->dev, "warn: scenario_exp_cnt=%u, but ae_exp_count=%u\n",
+			 scenario_exp_cnt, exp_count);
 		exp_count = scenario_exp_cnt;
 	}
+
 	switch (exp_count) {
 	case 3:
 	{
@@ -621,9 +216,8 @@ static int do_set_ae_ctrl(struct adaptor_ctx *ctx,
 	case 1:
 	default:
 	{
-		u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
-		u32 again_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
-		u32 dgain_exp[IMGSENSOR_STAGGER_EXPOSURE_CNT] = {0};
+		u32 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
+		int ret = 0;
 
 		/* notify subsample tags if set */
 		if (ae_ctrl->subsample_tags) {
@@ -633,29 +227,18 @@ static int do_set_ae_ctrl(struct adaptor_ctx *ctx,
 
 		ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_exposure");
 		fsync_exp[0] = ae_ctrl->exposure.le_exposure;
-		if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-				ctx, fsync_exp, 1)) {
+		ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, fsync_exp, 1);
+		if (!ret) {
 			/* NOT enable frame-sync || using HW sync solution */
 			para.u64[0] = ae_ctrl->exposure.le_exposure;
 			subdrv_call(ctx, feature_control,
 						SENSOR_FEATURE_SET_ESHUTTER,
 						para.u8, &len);
 		}
-		notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
+		notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1, ret);
 		ADAPTOR_SYSTRACE_END();
 
-		get_dispatch_gain(ctx, ae_ctrl->gain.le_gain, again_exp, dgain_exp);
-
-		// Set dig gain
-		para.u64[0] = (u64)dgain_exp;
-		para.u64[1] = 1;
-		para.u64[2] = 0;
-		subdrv_call(ctx, feature_control,
-			SENSOR_FEATURE_SET_MULTI_DIG_GAIN,
-			para.u8, &len);
-
-		// Set ana gain
-		para.u64[0] = again_exp[0];
+		para.u64[0] = ae_ctrl->gain.le_gain;
 		para.u64[1] = 0;
 		para.u64[2] = 0;
 
@@ -663,107 +246,26 @@ static int do_set_ae_ctrl(struct adaptor_ctx *ctx,
 		subdrv_call(ctx, feature_control,
 					SENSOR_FEATURE_SET_GAIN,
 					para.u8, &len);
-
 		ADAPTOR_SYSTRACE_END();
 	}
 		break;
 	}
 
 	if (ae_ctrl->actions & IMGSENSOR_EXTEND_FRAME_LENGTH_TO_DOL) {
-		para.u64[0] = get_ext_ftime_for_hdr_seamless(ctx, exp_count, ae_ctrl);
+		para.u64[0] = 0;
 		ADAPTOR_SYSTRACE_BEGIN("imgsensor::set_extend_frame_length");
 		subdrv_call(ctx, feature_control,
 					SENSOR_FEATURE_SET_SEAMLESS_EXTEND_FRAME_LENGTH,
 					para.u8, &len);
 		ADAPTOR_SYSTRACE_END();
 
-		notify_fsync_mgr_set_extend_framelength(ctx, 0);
+		notify_fsync_mgr_set_extend_framelength(ctx, para.u64[0]);
 	}
-	if (ae_ctrl->actions & IMGSENSOR_EXTEND_FRAME_LENGTH_TO_DOL_DISABLE) {
-		ctx->subctx.extend_frame_length_en = FALSE;
-		adaptor_logi(ctx, "Disabled extend framelength.");
-	}
-	ctx->exposure->val = FINE_INTEG_CONVERT(ae_ctrl->exposure.le_exposure, ctx->cur_mode->fine_intg_line);
+
+	ctx->exposure->val = ae_ctrl->exposure.le_exposure;
 	ctx->analogue_gain->val = ae_ctrl->gain.le_gain;
 	ctx->subctx.ae_ctrl_gph_en = 0;
 	dump_perframe_info(ctx, ae_ctrl);
-
-	adaptor_logd(ctx, "X!\n");
-
-	return 0;
-}
-
-
-static void delay_do_set_ae_ctrl(struct kthread_work *work)
-{
-	struct adaptor_work *_adaptor_work = NULL;
-	struct adaptor_ctx *ctx = NULL;
-	u64 time_boot = ktime_get_boottime_ns();
-	_adaptor_work = container_of(work, struct adaptor_work, dwork.work);
-
-	if (_adaptor_work) {
-		ctx = _adaptor_work->ctx;
-		adaptor_logi(ctx, "E! start:%llu\n", time_boot);
-		if (ctx) {
-			adaptor_logi(ctx, "start working\n");
-			do_set_ae_ctrl(ctx, &_adaptor_work->ae_ctrl);
-		}
-
-		kfree(_adaptor_work);
-	}
-}
-
-static u64 get_lbmf_lut_a_delay_time(struct adaptor_ctx *ctx)
-{
-	u64 delay_ms = 0;
-
-	if (ctx == NULL) {
-		pr_info("[%s] ctx is NULL, skip fucntion\n", __func__);
-		return 0;
-	}
-
-	delay_ms = ctx->subctx.frame_length_in_lut[0] *
-				CALC_LINE_TIME_IN_NS(ctx->subctx.pclk, ctx->subctx.line_length);
-	delay_ms /= 1000000;
-
-	return delay_ms;
-}
-
-static int push_do_ae_ctrl_delay_work(struct adaptor_ctx *ctx,
-	 const u64 delay_ms)
-{
-	struct adaptor_work *_adaptor_work = NULL;
-
-	u64 time_boot = ktime_get_boottime_ns();
-	_adaptor_work = kmalloc(sizeof(struct adaptor_work), GFP_ATOMIC);
-
-	if (_adaptor_work == NULL) {
-		adaptor_logi(ctx, "X! [error] _adaptor_work kmalloc failed\n");
-		return 0;
-	}
-
-	if (!ctx->is_streaming) {
-		adaptor_logi(ctx,
-			"X! ctx->is_streaming if %d, skip the func\n",
-			ctx->is_streaming);
-		kfree(_adaptor_work);
-		return 0;
-	}
-
-	kthread_init_delayed_work(&_adaptor_work->dwork, delay_do_set_ae_ctrl);
-
-	_adaptor_work->ctx = ctx;
-	memcpy((void *)&_adaptor_work->ae_ctrl, (void *)ctx->hdr_ae_ctrl->p_new.p,
-			sizeof(struct mtk_hdr_ae));
-
-	kthread_queue_delayed_work(&ctx->adaptor_worker,
-							   &_adaptor_work->dwork,
-							   msecs_to_jiffies(delay_ms));
-
-	adaptor_logi(ctx,
-		"X! queue worker_done,start boot time:%llu\n",
-		time_boot);
-
 	return 0;
 }
 
@@ -771,33 +273,15 @@ static int s_ae_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
 	struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
-	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
-
-	adaptor_logd(ctx, "E!\n");
-
-	hdr_mode = (ctx->subctx.s_ctx.mode == NULL)
-		? HDR_NONE
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].hdr_mode;
 
 	memcpy(&ctx->ae_memento, ae_ctrl,
 		   sizeof(ctx->ae_memento));
 	if (!ctx->is_streaming) {
-		/* update timeout value upon streaming off */
-		update_shutter_for_timeout_by_ae_ctrl(ctx, &ctx->ae_memento);
-		adaptor_logi(ctx, "streaming off, set restore ae_ctrl later\n");
+		//dev_info(ctx->dev, "%s streaming off, retore ae_ctrl later\n", __func__);
 		return 0;
 	}
 
-	switch (hdr_mode) {
-	case HDR_RAW_DCG_RAW:
-	case HDR_RAW_DCG_COMPOSE:
-		return do_set_dcg_ae_ctrl(ctx, ae_ctrl);
-	default:
-		if (ctx->sentest_lbmf_delay_do_ae_en)
-			return push_do_ae_ctrl_delay_work(ctx, get_lbmf_lut_a_delay_time(ctx));
-		else
-			return do_set_ae_ctrl(ctx, ae_ctrl);
-	}
+	return do_set_ae_ctrl(ctx, ae_ctrl);
 }
 
 static int _sensor_reset_s_stream(struct v4l2_ctrl *ctrl)
@@ -805,10 +289,9 @@ static int _sensor_reset_s_stream(struct v4l2_ctrl *ctrl)
 	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
 	u64 data[4];
 	u32 len;
-
-	adaptor_logd(ctx,
-		"E! val: %d, stream_off_state: %d\n",
-		ctrl->val, ctx->is_sensor_reset_stream_off);
+	//dev_info(ctx->dev, "%s val: %d, stream_off_state: %d\n",
+	//	 __func__, ctrl->val,
+	//	 ctx->is_sensor_reset_stream_off);
 
 	if (ctrl->val && ctx->is_sensor_reset_stream_off) {
 		subdrv_call(ctx, feature_control,
@@ -844,30 +327,14 @@ static int g_volatile_temperature(struct adaptor_ctx *ctx,
 	return 0;
 }
 
-static unsigned int dt_remap_to_mipi_dt(unsigned int dt_remap)
-{
-	switch (dt_remap) {
-	case MTK_MBUS_FRAME_DESC_REMAP_TO_RAW12:
-		return 0x2c;
-	case MTK_MBUS_FRAME_DESC_REMAP_TO_RAW14:
-		return 0x2d;
-	case MTK_MBUS_FRAME_DESC_REMAP_TO_RAW10:
-	default:
-		return 0x2b;
-	}
-}
-
 static int _get_frame_desc(struct adaptor_ctx *ctx, unsigned int pad,
 		struct mtk_mbus_frame_desc *fd)
 {
 	/* default -1 is the same as subdrv_call get_frame_desc */
 	int ret = -1;
 //	struct adaptor_ctx *ctx = to_ctx(sd);
-
-// to record vc of the different dt. 1: RAW8, 2:RAW10, 3:RAW12, 4:RAW14, 0:others
-	u64 desc_visited[5] = {0};
-	u32 data_type = 0, dt_remap = 0;
-	int write_to = 0, i = -1, j = 0, dt_group = 0;
+	u64 desc_visited = 0x0;
+	int write_to = 0, i = -1, j = 0;
 
 	while (i < SENSOR_SCENARIO_ID_MAX) {
 		struct mtk_mbus_frame_desc fd_tmp = {0};
@@ -881,28 +348,22 @@ static int _get_frame_desc(struct adaptor_ctx *ctx, unsigned int pad,
 		if (!ret) {
 			for (j = 0; write_to < MTK_FRAME_DESC_ENTRY_MAX && j < fd_tmp.num_entries;
 				++j) {
-				dt_remap = fd_tmp.entry[j].bus.csi2.dt_remap_to_type;
-				data_type = (dt_remap == MTK_MBUS_FRAME_DESC_REMAP_NONE)
-						? fd_tmp.entry[j].bus.csi2.data_type
-						: dt_remap_to_mipi_dt(dt_remap);
-				/* dt is between 0x2a ~ 0x2d */
-				dt_group = (data_type >= 0x2a && data_type <= 0x2d)
-					? (data_type - 0x29) : 0;
-				if (desc_visited[dt_group]
+				if (desc_visited
 					& ((u64)(0x1) << fd_tmp.entry[j].bus.csi2.user_data_desc))
 					continue;
-				desc_visited[dt_group] |=
-					((u64)(0x1) << fd_tmp.entry[j].bus.csi2.user_data_desc);
 
-				adaptor_logi(ctx, "scenario %u desc %d/0x%x/%d/%d/%d\n",
+				dev_info(ctx->dev, "[%s] scenario %u desc %d/%d/%d/%d\n", __func__,
 						scenario_id,
 						fd_tmp.entry[j].bus.csi2.user_data_desc,
-						data_type,
 						i, j, fd_tmp.num_entries);
 				memcpy(&fd->entry[write_to++], &fd_tmp.entry[j],
 					   sizeof(struct mtk_mbus_frame_desc_entry));
+
+				desc_visited |=
+					((u64)(0x1) << fd_tmp.entry[j].bus.csi2.user_data_desc);
 			}
 		}
+
 		++i;
 	}
 
@@ -912,283 +373,29 @@ static int _get_frame_desc(struct adaptor_ctx *ctx, unsigned int pad,
 	return ret;
 }
 
-static const char * const state_names[] = {
-	ADAPTOR_STATE_NAMES
-};
-
-static int _aov_switch_i2c_bus_scl_aux(struct v4l2_ctrl *ctrl)
+static int get_sensor_mode_info(struct adaptor_ctx *ctx, u32 mode_id,
+				struct mtk_sensor_mode_info *info)
 {
-	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
 	int ret = 0;
-	enum mtk_cam_sensor_i2c_bus_scl aux =
-		(enum mtk_cam_sensor_i2c_bus_scl)ctrl->val;
 
-	// aux as aux function number corresponding to gpio table.
-	switch (aux) {
-	case SCL4:
-	case SCL13:
-		if (!ctx->pinctrl || !ctx->state[STATE_SCL_AP]) {
-			dev_info(ctx->dev,
-			"[%s] error: ctx->pinctrl = 0x%p ctx->state[STATE_SCL_AP] = 0x%p\n",
-			__func__, ctx->pinctrl, ctx->state[STATE_SCL_AP]);
-			return -EINVAL;
-		}
-		ret = pinctrl_select_state(ctx->pinctrl, ctx->state[STATE_SCL_AP]);
-		if (ret < 0) {
-			adaptor_logi(ctx,
-				"X! select(%s)(fail) %d\n",
-				state_names[STATE_SCL_AP], ret);
-			return ret;
-		}
-		adaptor_logi(ctx,
-			"X! select(%s)(correct)\n", state_names[STATE_SCL_AP]);
-		ctx->is_i2c_bus_scp = false;
-		break;
-	case SCL7:
-	case SCL3:
-		if (!ctx->pinctrl || !ctx->state[STATE_SCL_SCP]) {
-			dev_info(ctx->dev,
-			"[%s] error: ctx->pinctrl = 0x%p ctx->state[STATE_SCL_SCP] = 0x%p\n",
-			__func__, ctx->pinctrl, ctx->state[STATE_SCL_SCP]);
-			return -EINVAL;
-		}
-		ret = pinctrl_select_state(ctx->pinctrl, ctx->state[STATE_SCL_SCP]);
-		if (ret < 0) {
-			adaptor_logi(ctx,
-				"X! select(%s)(fail) %d\n",
-				state_names[STATE_SCL_SCP], ret);
-			return ret;
-		}
-		adaptor_logi(ctx,
-			"X! select(%s)(correct)\n", state_names[STATE_SCL_SCP]);
-		ctx->is_i2c_bus_scp = true;
-		break;
-	default:
-		adaptor_logi(ctx,
-			"X! i2c bus aux function not support(%d)\n", ctrl->val);
-		return -EINVAL;
+	/* Test arguments */
+	if (unlikely(info == NULL)) {
+		ret = -EINVAL;
+		adaptor_logi(ctx, "ERROR: invalid argumet info is nullptr\n");
+		return ret;
 	}
+	if (unlikely(mode_id >= SENSOR_SCENARIO_ID_MAX)) {
+		ret = -EINVAL;
+		adaptor_logi(ctx, "ERROR: invalid argumet scenario %u\n", mode_id);
+		return ret;
+	}
+
+	info->scenario_id = mode_id;
+	info->mode_exposure_num = g_scenario_exposure_cnt(ctx, mode_id);
 
 	return 0;
 }
 
-static int _aov_switch_i2c_bus_sda_aux(struct v4l2_ctrl *ctrl)
-{
-	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
-	int ret = 0;
-	enum mtk_cam_sensor_i2c_bus_sda aux =
-		(enum mtk_cam_sensor_i2c_bus_sda)ctrl->val;
-
-	// aux as aux function number corresponding to gpio table.
-	switch (aux) {
-	case SDA4:
-	case SDA13:
-		if (!ctx->pinctrl || !ctx->state[STATE_SDA_AP]) {
-			dev_info(ctx->dev,
-			"[%s] error: ctx->pinctrl = 0x%p ctx->state[STATE_SDA_AP] = 0x%p\n",
-			__func__, ctx->pinctrl, ctx->state[STATE_SDA_AP]);
-			return -EINVAL;
-		}
-		ret = pinctrl_select_state(ctx->pinctrl, ctx->state[STATE_SDA_AP]);
-		if (ret < 0) {
-			adaptor_logi(ctx,
-				"X! select(%s)(fail) %d\n",
-				state_names[STATE_SDA_AP], ret);
-			return ret;
-		}
-		adaptor_logi(ctx,
-			"X! select(%s)(correct)\n", state_names[STATE_SDA_AP]);
-		ctx->is_i2c_bus_scp = false;
-		break;
-	case SDA7:
-	case SDA3:
-		if (!ctx->pinctrl || !ctx->state[STATE_SDA_SCP]) {
-			dev_info(ctx->dev,
-			"[%s] error: ctx->pinctrl = 0x%p ctx->state[STATE_SDA_SCP] = 0x%p\n",
-			__func__, ctx->pinctrl, ctx->state[STATE_SDA_SCP]);
-			return -EINVAL;
-		}
-		ret = pinctrl_select_state(ctx->pinctrl, ctx->state[STATE_SDA_SCP]);
-		if (ret < 0) {
-			adaptor_logi(ctx,
-				"X! select(%s)(fail) %d\n",
-				state_names[STATE_SDA_SCP], ret);
-			return ret;
-		}
-		adaptor_logi(ctx,
-			"X! select(%s)(correct)\n", state_names[STATE_SDA_SCP]);
-		ctx->is_i2c_bus_scp = true;
-		break;
-	default:
-		adaptor_logi(ctx,
-			"X! i2c bus aux function not support(%d)\n", ctrl->val);
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-static int _aov_switch_rx_param(struct v4l2_ctrl *ctrl)
-{
-	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
-	enum mtk_cam_seninf_csi_clk_for_param csi_clk =
-		(enum mtk_cam_seninf_csi_clk_for_param)ctrl->val;
-	union feature_para para;
-	u32 len;
-	struct sensor_mode *mode;
-	u32 i = 0;
-
-	switch (csi_clk) {
-	case CSI_CLK_130:
-		para.u32[0] = 130;
-		break;
-	case CSI_CLK_242:
-		para.u32[0] = 242;
-		break;
-	case CSI_CLK_312:
-		para.u32[0] = 312;
-		break;
-	default:
-		adaptor_logi(ctx, "X! csi clk not support(%d)\n", ctrl->val);
-		return -EINVAL;
-	}
-
-	subdrv_call(ctx, feature_control, SENSOR_FEATURE_SET_AOV_CSI_CLK,
-		para.u8, &len);
-	adaptor_logi(ctx, "csi clk select(%u)\n", csi_clk);
-
-	/* update mode csi_param */
-	for (i = SENSOR_SCENARIO_ID_MIN; i < SENSOR_SCENARIO_ID_MAX; i++) {
-		mode = &ctx->mode[i];
-		mode->id = i;
-		subdrv_call(ctx, get_csi_param, mode->id, &mode->csi_param);
-	}
-	adaptor_logi(ctx, "X! update mode csi_param(done)\n");
-
-	return 0;
-}
-
-static int _aov_switch_pm_ops(struct v4l2_ctrl *ctrl)
-{
-	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
-	enum mtk_cam_sensor_pm_ops pm_ops =
-		(enum mtk_cam_sensor_pm_ops)ctrl->val;
-
-	switch (pm_ops) {
-	case AOV_PM_RELAX:
-		if (ctx->aov_pm_ops_flag == 1) {
-			ctx->aov_pm_ops_flag = 0;
-			__pm_relax(ctx->sensor_ws);
-			adaptor_logi(ctx,
-				"X! switch to __pm_relax(correct),pm_ops_flag(%d)\n",
-				ctx->aov_pm_ops_flag);
-		} else
-			adaptor_logi(ctx,
-				"X! switch to __pm_relax(no need),pm_ops_flag(%d)\n",
-				ctx->aov_pm_ops_flag);
-		break;
-	case AOV_PM_STAY_AWAKE:
-		if (ctx->aov_pm_ops_flag == 0) {
-			ctx->aov_pm_ops_flag = 1;
-			__pm_stay_awake(ctx->sensor_ws);
-			adaptor_logi(ctx,
-				"X! switch to __pm_stay_awake(correct),pm_ops_flag(%d)\n",
-				ctx->aov_pm_ops_flag);
-		} else
-			adaptor_logi(ctx,
-				"X! switch to __pm_stay_awake(no need),pm_ops_flag(%d)\n",
-				ctx->aov_pm_ops_flag);
-		break;
-	case AOV_ABNORMAL_FORCE_SENSOR_PWR_OFF:
-		adaptor_hw_power_off(ctx);
-		adaptor_logi(ctx, "X! adaptor_hw_power_off(done)");
-		break;
-	case AOV_ABNORMAL_FORCE_SENSOR_PWR_ON:
-		adaptor_hw_power_on(ctx);
-		adaptor_logi(ctx, "X! adaptor_hw_power_on(done)");
-		break;
-	default:
-		adaptor_logi(ctx,
-			"X! function not support(%d)\n", ctrl->val);
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-static u32 get_line_d(struct adaptor_ctx *ctx, u64 linetime_in_ns_readout, u64 linetime_in_ns)
-{
-	u32 line_d = 0;
-
-	if (linetime_in_ns > 0) {
-		line_d = ((linetime_in_ns_readout / linetime_in_ns) +
-			(linetime_in_ns_readout % linetime_in_ns > 0 ? 1 : 0));
-	}
-	if (!line_d)
-		line_d = 1;
-
-	adaptor_logd(ctx,
-		"X! %llu|%llu|%u\n",
-		linetime_in_ns_readout,
-		linetime_in_ns,
-		line_d);
-
-	return line_d;
-}
-
-u32 get_mode_vb(struct adaptor_ctx *ctx, const struct sensor_mode *mode)
-{
-	u32 vb, line_d = 1;
-
-	if (mode->linetime_in_ns_readout > mode->linetime_in_ns) {
-		line_d = get_line_d(ctx, mode->linetime_in_ns_readout, mode->linetime_in_ns);
-
-		vb = (mode->fll / line_d) - mode->height;
-	} else {
-		vb = mode->fll - mode->height;
-	}
-
-	adaptor_logd(ctx,
-		"X! vb %u|%llu|%llu|%u|%u\n",
-		vb,
-		mode->linetime_in_ns_readout,
-		mode->linetime_in_ns,
-		mode->fll,
-		line_d);
-
-	return vb;
-}
-
-int get_sof_timeout(struct adaptor_ctx *ctx, const struct sensor_mode *mode)
-{
-	int timeout = 0;
-	u64 tmp = 0;
-
-	if (ctx->shutter_for_timeout > 0) {
-		tmp = mode->linetime_in_ns * ctx->shutter_for_timeout;
-		timeout = tmp / 1000;
-	}
-	if (ctx->framelength_for_timeout > 0) {
-		tmp = mode->linetime_in_ns * ctx->framelength_for_timeout / 1000;
-		timeout = (timeout < tmp) ? tmp : timeout;
-	}
-	if (ctx->subctx.current_fps > 0) {
-		tmp = 10000000 / ctx->subctx.current_fps;
-		timeout = (timeout < tmp) ? tmp : timeout;
-	}
-	if (timeout < 0)
-		timeout = 0;
-
-	adaptor_logi(ctx,
-		"X! sof timeout value in us %llu|%llu|%llu|%d|%d\n",
-		ctx->shutter_for_timeout,
-		ctx->framelength_for_timeout,
-		mode->linetime_in_ns,
-		timeout,
-		ctx->subctx.current_fps > 0 ? 10000000 / ctx->subctx.current_fps : 0);
-
-	return timeout;
-}
 
 static int ext_ctrl(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl, struct sensor_mode *mode)
 {
@@ -1198,14 +405,39 @@ static int ext_ctrl(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl, struct sens
 		return -EINVAL;
 
 	switch (ctrl->id) {
-	case V4L2_CID_MTK_SENSOR_IDX:
-		ctrl->val = ctx->idx;
-		break;
 	case V4L2_CID_MTK_SOF_TIMEOUT_VALUE:
-		ctrl->val = get_sof_timeout(ctx, mode);
+		if (ctx->shutter_for_timeout != 0) {
+			u64 tmp = mode->linetime_in_ns * ctx->shutter_for_timeout;
+
+			ctrl->val = tmp / 1000;
+		}
+		dev_info(ctx->dev, "[%s] sof timeout value %d|%llu|%d|%d\n",
+			__func__,
+			ctx->shutter_for_timeout,
+			mode->linetime_in_ns,
+			ctrl->val,
+			10000000 / mode->max_framerate);
+
+		if (ctrl->val < (10000000 / mode->max_framerate))
+			ctrl->val = 10000000 / mode->max_framerate;
 		break;
 	case V4L2_CID_VBLANK:
-		ctrl->val = get_mode_vb(ctx, mode);
+		if (mode->linetime_in_ns_readout > mode->linetime_in_ns) {
+			ctrl->val = mode->fll - (mode->height *
+				((mode->linetime_in_ns_readout / mode->linetime_in_ns) +
+				(mode->linetime_in_ns_readout % mode->linetime_in_ns > 0 ? 1 : 0)));
+			dev_info(ctx->dev, "[%s] V4L2_CID_VBLANK %d|%d|%d|%d|%d\n",
+				__func__,
+				ctrl->val,
+				mode->linetime_in_ns_readout,
+				mode->linetime_in_ns,
+				mode->fll,
+				(mode->height *
+				((mode->linetime_in_ns_readout / mode->linetime_in_ns) +
+			(mode->linetime_in_ns_readout % mode->linetime_in_ns > 0 ? 1 : 0))));
+		} else {
+			ctrl->val = mode->fll - mode->height;
+		}
 		break;
 	case V4L2_CID_HBLANK:
 		ctrl->val =
@@ -1224,12 +456,8 @@ static int ext_ctrl(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl, struct sens
 	case V4L2_CID_MTK_STAGGER_INFO:
 	{
 		struct mtk_stagger_info *info = ctrl->p_new.p;
-		int ret;
 
-		ret = g_stagger_info(ctx, mode->id, info);
-		if (!ret)
-			adaptor_logi(ctx,
-					"[Error]: V4L2_CID_MTK_STAGGER_INFO fail(%d)\n", ret);
+		g_stagger_info(ctx, mode->id, info);
 	}
 		break;
 	case V4L2_CID_MTK_FRAME_DESC:
@@ -1250,22 +478,8 @@ static int ext_ctrl(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl, struct sens
 			csi_param->dphy_data_settle = mode->csi_param.dphy_data_settle;
 			csi_param->dphy_trail = mode->csi_param.dphy_trail;
 			csi_param->legacy_phy = mode->csi_param.legacy_phy;
-			csi_param->not_fixed_trail_settle =
-				mode->csi_param.not_fixed_trail_settle;
-			csi_param->dphy_csi2_resync_dmy_cycle =
-				mode->csi_param.dphy_csi2_resync_dmy_cycle;
-			if (!mode->csi_param.not_fixed_dphy_settle)
-				csi_param->not_fixed_dphy_settle = 0;
-			else
-				csi_param->not_fixed_dphy_settle =
-					mode->csi_param.not_fixed_dphy_settle;
-			csi_param->dphy_init_deskew_support =
-					mode->csi_param.dphy_init_deskew_support;
-			csi_param->cphy_lrte_support =
-					mode->csi_param.cphy_lrte_support;
-		} else
-			adaptor_logi(ctx,
-				"X! [V4L2_CID_MTK_CSI_PARAM], csi_param = NULL\n");
+			csi_param->not_fixed_trail_settle = mode->csi_param.not_fixed_trail_settle;
+		}
 	}
 		break;
 	case V4L2_CID_MTK_SENSOR_RESET_BY_USER:
@@ -1273,6 +487,36 @@ static int ext_ctrl(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl, struct sens
 		break;
 	case V4L2_CID_MTK_DO_NOT_POWER_ON:
 		ctrl->val = ctx->forbid_idx;
+		break;
+	case V4L2_CID_MTK_SENSOR_MODE_CONFIG_INFO:
+	{
+		struct mtk_sensor_mode_config_info *p_info = ctrl->p_new.p;
+		int i = 0, mode_cnt = 0;
+
+		if (p_info) {
+			memset(p_info, 0, sizeof(struct mtk_sensor_mode_config_info));
+
+			p_info->current_scenario_id = ctx->cur_mode->id;
+			if (!get_sensor_mode_info(ctx, ctx->cur_mode->id,
+						  p_info->seamless_scenario_infos))
+				++mode_cnt;
+
+			for (i = 0; i < SENSOR_SCENARIO_ID_MAX; i++) {
+				if (ctx->seamless_scenarios[i] == SENSOR_SCENARIO_ID_NONE)
+					break;
+				else if (ctx->seamless_scenarios[i] == ctx->cur_mode->id)
+					continue;
+				else if (!get_sensor_mode_info(ctx, ctx->seamless_scenarios[i],
+						p_info->seamless_scenario_infos + mode_cnt))
+					++mode_cnt;
+			}
+
+			p_info->count = mode_cnt;
+		}
+	}
+		break;
+	case V4L2_CID_MTK_SENSOR_IN_RESET:
+		ctrl->val = !!(ctx->is_sensor_reset_stream_off);
 		break;
 	default:
 		break;
@@ -1316,6 +560,13 @@ static int imgsensor_try_ctrl(struct v4l2_ctrl *ctrl)
 		g_max_exposure(ctx, ctx->try_format_mode->id, info);
 	}
 		break;
+	case V4L2_CID_STAGGER_TARGET_SCENARIO:
+	{
+		struct mtk_stagger_target_scenario *info = ctrl->p_new.p;
+
+		g_stagger_scenario(ctx, ctx->try_format_mode->id, info);
+	}
+		break;
 	case V4L2_CID_MTK_SENSOR_STATIC_PARAM:
 	{
 		struct mtk_sensor_static_param *info = ctrl->p_new.p;
@@ -1334,7 +585,13 @@ static int imgsensor_try_ctrl(struct v4l2_ctrl *ctrl)
 
 			info->fps = val / 10;
 
-			info->vblank = get_mode_vb(ctx, mode);
+			if (mode->linetime_in_ns_readout > mode->linetime_in_ns) {
+				info->vblank = mode->fll - mode->height *
+				((mode->linetime_in_ns_readout / mode->linetime_in_ns) +
+				(mode->linetime_in_ns_readout % mode->linetime_in_ns) ? 1 : 0);
+			} else {
+				info->vblank = mode->fll - mode->height;
+			}
 
 			info->hblank =
 				(((mode->linetime_in_ns_readout *
@@ -1345,15 +602,12 @@ static int imgsensor_try_ctrl(struct v4l2_ctrl *ctrl)
 
 			info->pixelrate = mode->mipi_pixel_rate;
 			info->cust_pixelrate = mode->cust_pixel_rate;
-			info->grab_h = mode->height;
-			info->grab_w = mode->width;
 		}
 
-		adaptor_logd(ctx,
-			"X! [scenario %d]:fps: %d vb: %d hb: %d pixelrate: %d cust_pixel_rate: %d, w %d, h %d\n",
-			info->scenario_id, info->fps, info->vblank,
-			info->hblank, info->pixelrate, info->cust_pixelrate,
-			info->grab_w, info->grab_h);
+		dev_dbg(ctx->dev,
+				"%s [scenario %d]:fps: %d vb: %d hb: %d pixelrate: %d cust_pixel_rate: %d\n",
+				__func__, info->scenario_id, info->fps, info->vblank,
+				info->hblank, info->pixelrate, info->cust_pixelrate);
 	}
 		break;
 	default:
@@ -1367,9 +621,7 @@ static int imgsensor_try_ctrl(struct v4l2_ctrl *ctrl)
 #ifdef IMGSENSOR_DEBUG
 static void proc_debug_cmd(struct adaptor_ctx *ctx, char *text)
 {
-	if (!ctx)
-		return;
-	adaptor_logi(ctx, "E! text:%s\n", text);
+	dev_info(ctx->dev, "%s\n", text);
 	if (!strcmp(text, "unregister_subdev"))
 		v4l2_async_unregister_subdev(&ctx->sd);
 }
@@ -1384,43 +636,29 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	int ret = 0;
 	u32 len;
 	int i;
-	bool is_lock = false;
 
-	subdrv_call(ctx, set_ctrl_locker, ctrl->id, &is_lock);
-	if (is_lock) {
-		adaptor_logi(ctx,
-			"X! skip imgsensor set ctrl with ctrl_id_offset(%u),sof_cnt(%u),p_set_ctrl_unlock_flag(%u)\n",
-			ctrl->id - V4L2_CID_USER_MTK_SENSOR_BASE,
-			ctx->subctx.sof_cnt,
-			*ctx->p_set_ctrl_unlock_flag);
-		return ret;
-	}
-
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
 	/*
 	 * Applying V4L2 control value only happens
 	 * when power is up for streaming
 	 */
 	if (pm_runtime_get_if_in_use(dev) == 0)
 		return 0;
-#endif
-
 	ADAPTOR_SYSTRACE_BEGIN("SensorWorker::%s %d", __func__, ctrl->id);
 	switch (ctrl->id) {
 	case V4L2_CID_UPDATE_SOF_CNT:
-		/* update ctx sof cnt */
-		ctx->sof_cnt = ctrl->val;
-		ctx->sys_ts_update_sof_cnt = ktime_get_boottime_ns();
 		subdrv_call(ctx, update_sof_cnt, (u64)ctrl->val);
-		notify_fsync_mgr_update_sof_cnt(ctx, (u32)ctrl->val);
-		/* update timeout value upon vsync*/
-		if (!update_shutter_for_timeout_by_ae_ctrl(ctx, &ctx->ae_memento))
-			update_shutter_for_timeout(ctx);
-		update_framelength_for_timeout(ctx);
 		break;
 	case V4L2_CID_VSYNC_NOTIFY:
+		/* update ctx sof cnt */
+		ctx->sof_cnt = ctrl->val;
+
 		subdrv_call(ctx, vsync_notify, (u64)ctrl->val);
 		notify_fsync_mgr_vsync(ctx);
+
+		/* update timeout value upon vsync*/
+		ctx->shutter_for_timeout = ctx->exposure->val;
+		if (ctx->cur_mode->fine_intg_line)
+			ctx->shutter_for_timeout /= 1000;
 		break;
 	case V4L2_CID_ANALOGUE_GAIN:
 		para.u64[0] = ctrl->val;
@@ -1430,38 +668,40 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_EXPOSURE:
 		{
-			u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
+			u32 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
 
 			para.u64[0] = ctrl->val;
+
 			fsync_exp[0] = (u32)para.u64[0];
-			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-					ctx, fsync_exp, 1)) {
+			ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, fsync_exp, 1);
+			if (!ret) {
 				/* NOT enable frame-sync || using HW sync solution */
 				subdrv_call(ctx, feature_control,
 					SENSOR_FEATURE_SET_ESHUTTER,
 					para.u8, &len);
 			}
-			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
+			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1, ret);
 		}
 		break;
 	case V4L2_CID_MTK_STAGGER_AE_CTRL:
 		{
 			struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
-			ADAPTOR_SYSTRACE_BEGIN("SensorWorker::s_ae_ctrl %d %d %d %d %d %d",
+
+			ADAPTOR_SYSTRACE_BEGIN("SensorWorker::s_ae_ctrl %d %d %d %d %d %ld",
 				ae_ctrl->req_id,
 				ae_ctrl->exposure.le_exposure,
 				ae_ctrl->exposure.me_exposure,
 				ae_ctrl->gain.le_gain,
 				ae_ctrl->gain.me_gain,
-				CALC_LINE_TIME_IN_NS(ctx->subctx.pclk, ctx->subctx.line_length));
+				ctx->cur_mode->linetime_in_ns);
 			s_ae_ctrl(ctrl);
 			ADAPTOR_SYSTRACE_END();
 		}
 		break;
 	case V4L2_CID_EXPOSURE_ABSOLUTE:
 		{
-			u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
-			int fine_integ_time = 0;
+			u32 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
+			__u32 fine_integ_time = 0;
 
 			para.u64[0] = (u64)(ctrl->val) * 100000;
 			do_div(para.u64[0], ctx->cur_mode->linetime_in_ns);
@@ -1469,32 +709,30 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			/* read fine integ time*/
 			fine_integ_time = g_sensor_fine_integ_line(ctx, ctx->cur_mode->id);
 
-			if (fine_integ_time)
+			if (fine_integ_time > 0)
 				para.u64[0] = para.u64[0] * 1000;
 
 			fsync_exp[0] = (u32)para.u64[0];
-			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-					ctx, fsync_exp, 1)) {
+			ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, fsync_exp, 1);
+			if (!ret) {
 				/* NOT enable frame-sync || using HW sync solution */
 				subdrv_call(ctx, feature_control,
 					SENSOR_FEATURE_SET_ESHUTTER,
 					para.u8, &len);
 			}
-			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
+			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1, ret);
 		}
 		break;
 	case V4L2_CID_VBLANK:
 		para.u64[0] = ctx->exposure->val;
-		para.u64[1] = (u32) ((u64)(ctx->cur_mode->height + ctrl->val) *
-			get_line_d(ctx, ctx->cur_mode->linetime_in_ns_readout,
-				   ctx->cur_mode->linetime_in_ns));
+		para.u64[1] = ctx->cur_mode->height + ctrl->val;
 		para.u64[2] = 0;
 		subdrv_call(ctx, feature_control,
 			SENSOR_FEATURE_SET_FRAMELENGTH,
 			para.u8, &len);
 		break;
 	case V4L2_CID_TEST_PATTERN:
-		adaptor_logd(ctx, "E! [V4L2_SET_TEST_PATTERN] (mode:%d)", ctrl->val);
+		// dev_dbg(dev, "V4L2_SET_TEST_PATTERN (mode:%d)", ctrl->val);
 		para.u8[0] = ctrl->val;
 		subdrv_call(ctx, feature_control,
 			SENSOR_FEATURE_SET_TEST_PATTERN,
@@ -1510,44 +748,28 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 
 	case V4L2_CID_FRAME_SYNC:
-		adaptor_logi(ctx,
-			"E! [V4L2_CID_FRAME_SYNC] (set_sync),idx:%d,value:%d(%#x)\n",
+		dev_info(dev,
+			"V4L2_CID_FRAME_SYNC (set_sync), idx:%d, value:%d(%#x)\n",
 			ctx->idx, ctrl->val, ctrl->val);
 
-		ADAPTOR_SYSTRACE_BEGIN(
-			"imgsensor::V4L2_CID_FRAME_SYNC (set_sync), idx:%d, val:%d(%#x)",
-			ctx->idx, ctrl->val, ctrl->val);
 		notify_fsync_mgr_set_sync(ctx, (u64)ctrl->val);
-		ADAPTOR_SYSTRACE_END();
 		break;
 
 	case V4L2_CID_FSYNC_ASYNC_MASTER:
-		adaptor_logi(ctx,
-			"E! [V4L2_CID_FSYNC_ASYNC_MASTER],idx:%d,value:%d\n",
-			ctx->idx, ctrl->val);
-
-		ADAPTOR_SYSTRACE_BEGIN(
-			"imgsensor::V4L2_CID_FSYNC_ASYNC_MASTER, idx:%d, val:%d",
+		dev_info(dev,
+			"V4L2_CID_FSYNC_ASYNC_MASTER, idx:%d, value:%d\n",
 			ctx->idx, ctrl->val);
 		notify_fsync_mgr_set_async_master(ctx, ctrl->val);
-		ADAPTOR_SYSTRACE_END();
 		break;
 
 	case V4L2_CID_FSYNC_MAP_ID:
-		ADAPTOR_SYSTRACE_BEGIN(
-			"imgsensor::V4L2_CID_FSYNC_MAP_ID, idx:%d, val:%d",
-			ctx->idx, ctrl->val);
 		notify_fsync_mgr_update_tg(ctx, (u64)ctrl->val);
-		ADAPTOR_SYSTRACE_END();
 		break;
 
 	case V4L2_CID_FSYNC_LISTEN_TARGET:
-		ADAPTOR_SYSTRACE_BEGIN(
-			"imgsensor::V4L2_CID_FSYNC_LISTEN_TARGET (update_tg), idx:%d, val:%d",
-			ctx->idx, ctrl->val);
 		notify_fsync_mgr_update_target_tg(ctx, (u64)ctrl->val);
-		adaptor_logi(ctx,
-			"E! [V4L2_CID_FSYNC_LISTEN_TARGET] (update_tg),idx:%d,value:%d\n",
+		dev_info(dev,
+			"V4L2_CID_FSYNC_LISTEN_TARGET (update_tg), idx:%d, value:%d\n",
 			ctx->idx, ctrl->val);
 		break;
 
@@ -1569,18 +791,19 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MTK_SHUTTER_GAIN_SYNC:
 		{
 			struct mtk_shutter_gain_sync *info = ctrl->p_new.p;
-			u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
+			u32 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
 
 			para.u64[0] = info->shutter;
+
 			fsync_exp[0] = (u32)para.u64[0];
-			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
-					ctx, fsync_exp, 1)) {
+			ret = chk_s_exp_with_fl_by_fsync_mgr(ctx, fsync_exp, 1);
+			if (!ret) {
 				/* NOT enable frame-sync || using HW sync solution */
 				subdrv_call(ctx, feature_control,
 					SENSOR_FEATURE_SET_ESHUTTER,
 					para.u8, &len);
 			}
-			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
+			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1, ret);
 
 			para.u64[0] = info->gain;
 			subdrv_call(ctx, feature_control,
@@ -1678,6 +901,9 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		{
 			struct mtk_seamless_target_scenarios *info = ctrl->p_new.p;
 
+            dev_info(dev, "V4L2_CID_SEAMLESS_SCENARIOS scenario = %u, count = %u\n",
+                info->scenario_id, info->count);
+
 			/* reset seamless_scenarios */
 			for (i = SENSOR_SCENARIO_ID_MIN; i < SENSOR_SCENARIO_ID_MAX; i++)
 				ctx->seamless_scenarios[i] = SENSOR_SCENARIO_ID_NONE;
@@ -1690,8 +916,8 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			/* returns number of bytes that could not be copied */
 			/* On success, this will be zero */
 			if (ret != 0) {
-				adaptor_logi(ctx,
-					"E! [V4L2_CID_SEAMLESS_SCENARIOS] copy_from_user has some error,ret:%d\n",
+				dev_info(dev,
+					"[V4L2_CID_SEAMLESS_SCENARIOS] copy_from_user has some error, ret:%d\n",
 					ret);
 			}
 		}
@@ -1699,7 +925,7 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_START_SEAMLESS_SWITCH:
 		{
 			struct mtk_seamless_switch_param *info = ctrl->p_new.p;
-			u64 fsync_exp[5] = {0}; /* preventing drv modified exp value */
+			u32 fsync_exp[5] = {0}; /* preventing drv modified exp value */
 			u32 orig_scen_id = ctx->subctx.current_scenario_id;
 			u32 orig_readout_time_us =
 				(ctx->mode[orig_scen_id].height
@@ -1708,12 +934,6 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			u64 time_boot = ktime_get_boottime_ns();
 			u64 time_mono = ktime_get_ns();
 
-			/* first, notify fsync cancel FL restore proc if needed */
-			notify_fsync_mgr_clear_fl_restore_info_if_needed(ctx);
-
-			/* update ctx req id */
-			ctx->req_id = info->ae_ctrl[0].req_id;
-
 			/* copy original input data for fsync using */
 			memcpy(fsync_exp, &info->ae_ctrl[0].exposure.arr, sizeof(fsync_exp));
 
@@ -1721,53 +941,39 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			para.u64[1] = (uintptr_t)&info->ae_ctrl[0];
 			para.u64[2] = (uintptr_t)&info->ae_ctrl[1];
 
-			adaptor_logi(ctx,
-				"E! [inf:%d] idx:%d, req_no:%u, sub_sof_no:%u, seamless scen(%u => %u), [0](req_id:%d s(%llu/%llu/%llu/%llu/%llu) g(%u/%u/%u/%u/%u)), [1](req_id:%d s(%llu/%llu/%llu/%llu/%llu) g(%u/%u/%u/%u/%u)), sys_ts:(%llu/%llu|%llu)\n",
-				ctx->seninf_idx,
-				ctx->idx,
-				ctx->sof_cnt,
-				ctx->subctx.sof_no,
-				orig_scen_id,
-				info->target_scenario_id,
-				info->ae_ctrl[0].req_id,
-				info->ae_ctrl[0].exposure.arr[0],
-				info->ae_ctrl[0].exposure.arr[1],
-				info->ae_ctrl[0].exposure.arr[2],
-				info->ae_ctrl[0].exposure.arr[3],
-				info->ae_ctrl[0].exposure.arr[4],
-				info->ae_ctrl[0].gain.arr[0],
-				info->ae_ctrl[0].gain.arr[1],
-				info->ae_ctrl[0].gain.arr[2],
-				info->ae_ctrl[0].gain.arr[3],
-				info->ae_ctrl[0].gain.arr[4],
-				info->ae_ctrl[1].req_id,
-				info->ae_ctrl[1].exposure.arr[0],
-				info->ae_ctrl[1].exposure.arr[1],
-				info->ae_ctrl[1].exposure.arr[2],
-				info->ae_ctrl[1].exposure.arr[3],
-				info->ae_ctrl[1].exposure.arr[4],
-				info->ae_ctrl[1].gain.arr[0],
-				info->ae_ctrl[1].gain.arr[1],
-				info->ae_ctrl[1].gain.arr[2],
-				info->ae_ctrl[1].gain.arr[3],
-				info->ae_ctrl[1].gain.arr[4],
-				ctx->sys_ts_update_sof_cnt,
-				time_boot,
-				time_mono);
+			dev_info(dev,
+				    "seamless scen(%u => %u) s[%u %u %u %u %u] g[%u %u %u %u %u] s1[%u %u %u %u %u] g1[%u %u %u %u %u] %llu|%llu\n",
+					orig_scen_id,
+					info->target_scenario_id,
+					info->ae_ctrl[0].exposure.arr[0],
+					info->ae_ctrl[0].exposure.arr[1],
+					info->ae_ctrl[0].exposure.arr[2],
+					info->ae_ctrl[0].exposure.arr[3],
+					info->ae_ctrl[0].exposure.arr[4],
+					info->ae_ctrl[0].gain.arr[0],
+					info->ae_ctrl[0].gain.arr[1],
+					info->ae_ctrl[0].gain.arr[2],
+					info->ae_ctrl[0].gain.arr[3],
+					info->ae_ctrl[0].gain.arr[4],
+					info->ae_ctrl[1].exposure.arr[0],
+					info->ae_ctrl[1].exposure.arr[1],
+					info->ae_ctrl[1].exposure.arr[2],
+					info->ae_ctrl[1].exposure.arr[3],
+					info->ae_ctrl[1].exposure.arr[4],
+					info->ae_ctrl[1].gain.arr[0],
+					info->ae_ctrl[1].gain.arr[1],
+					info->ae_ctrl[1].gain.arr[2],
+					info->ae_ctrl[1].gain.arr[3],
+					info->ae_ctrl[1].gain.arr[4],
+					time_boot,
+					time_mono);
 
 			if (info->target_scenario_id == 0 &&
 				info->ae_ctrl[0].exposure.arr[0] == 0 &&
 				info->ae_ctrl[0].gain.arr[0] == 0 &&
 				info->ae_ctrl[1].exposure.arr[0] == 0 &&
 				info->ae_ctrl[1].gain.arr[0] == 0) {
-				adaptor_logi(ctx,
-					"X! [error] %u invalid value\n",
-					info->target_scenario_id);
-				break;
-			}
-			if (info->target_scenario_id >= MODE_MAXCNT) {
-				adaptor_logi(ctx,
-					"X! [error] info->target_scenario_id:%d >= MODE_MAXCNT\n",
+				dev_info(dev, "V4L2_CID_START_SEAMLESS_SWITCH %u invalid value\n",
 					info->target_scenario_id);
 				break;
 			}
@@ -1783,14 +989,20 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			memset(&ctx->ae_memento, 0, sizeof(ctx->ae_memento));
 			memcpy(&ctx->ae_memento, &info->ae_ctrl[0],  sizeof(ctx->ae_memento));
 
-			ctx->cur_mode = &ctx->mode[info->target_scenario_id];
-
-			ctx->exposure->val = FINE_INTEG_CONVERT(info->ae_ctrl[0].exposure.arr[0], ctx->cur_mode->fine_intg_line);
-			ctx->is_sensor_scenario_inited = 1;
-
 			/* update timeout value upon seamless switch*/
-			update_shutter_for_timeout_by_ae_ctrl(ctx, &info->ae_ctrl[0]);
-			ctx->last_framelength = ctx->subctx.frame_length_rg;
+			ctx->exposure->val = info->ae_ctrl[0].exposure.arr[0];
+			ctx->shutter_for_timeout = info->ae_ctrl[0].exposure.arr[0];
+			if (ctx->cur_mode->fine_intg_line)
+				ctx->shutter_for_timeout /= 1000;
+
+			if (info->target_scenario_id < MODE_MAXCNT)
+				ctx->cur_mode = &ctx->mode[info->target_scenario_id];
+			else {
+				dev_info(dev, "[%s] err info->target_scenario_id %d >= MODE_MAXCNT\n",
+					__func__,
+					info->target_scenario_id);
+			}
+
 		}
 		break;
 #ifdef IMGSENSOR_DEBUG
@@ -1799,45 +1011,28 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 #endif
 	case V4L2_CID_MTK_SENSOR_POWER:
-		adaptor_logd(ctx,
-			"E! [V4L2_CID_MTK_SENSOR_POWER] val:%d\n", ctrl->val);
-		if (!ctx || !(ctx->subdrv)) {
-			pr_info("[%s] case V4L2_CID_MTK_SENSOR_POWER,ctx might be null!\n",
-				__func__);
-			return -EINVAL;
-		}
+		dev_dbg(dev, "V4L2_CID_MTK_SENSOR_POWER val = %d\n", ctrl->val);
 		if (ctrl->val)
 			adaptor_hw_power_on(ctx);
 		else
 			adaptor_hw_power_off(ctx);
 		break;
 	case V4L2_CID_MTK_MSTREAM_MODE:
-		adaptor_logi(ctx,
-			"E! [V4L2_CID_MTK_MSTREAM_MODE],idx:%d,value:%d\n",
-			ctx->idx, ctrl->val);
-
-		ADAPTOR_SYSTRACE_BEGIN(
-			"imgsensor::V4L2_CID_MTK_MSTREAM_MODE, idx:%d, val:%d",
+		dev_info(dev,
+			"V4L2_CID_MTK_MSTREAM_MODE, idx:%d, value:%d\n",
 			ctx->idx, ctrl->val);
 		notify_fsync_mgr_mstream_en(ctx, ctrl->val);
-		ADAPTOR_SYSTRACE_END();
 		break;
 	case V4L2_CID_MTK_N_1_MODE:
 		{
 			struct mtk_n_1_mode *info = ctrl->p_new.p;
 
-			adaptor_logi(ctx,
-				"E! [V4L2_CID_MTK_N_1_MODE],idx:%d,n:%u,en:%u\n",
-				ctx->idx, info->n, info->en);
-
-			ADAPTOR_SYSTRACE_BEGIN(
-				"imgsensor::V4L2_CID_MTK_N_1_MODE, idx:%d, n:%u, en:%u",
+			dev_info(dev,
+				"V4L2_CID_MTK_N_1_MODE, idx:%d, n:%u, en:%u\n",
 				ctx->idx, info->n, info->en);
 			notify_fsync_mgr_n_1_en(ctx, info->n, info->en);
-			ADAPTOR_SYSTRACE_END();
 		}
 		break;
-
 	case V4L2_CID_MTK_SENSOR_TEST_PATTERN_DATA:
 		//struct mtk_test_pattern_data *info = ctrl->p_new.p;
 
@@ -1855,12 +1050,7 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT image_window;
 			MSDK_SENSOR_CONFIG_STRUCT sensor_config_data;
 
-			adaptor_logd(ctx, "E! [V4L2_CID_MTK_SENSOR_RESET]\n");
-			if (!ctx || !(ctx->subdrv)) {
-				pr_info("[%s] case V4L2_CID_MTK_SENSOR_RESET,ctx might be null!\n",
-					__func__);
-				return -EINVAL;
-			}
+			//dev_info(dev, "V4L2_CID_MTK_SENSOR_RESET\n");
 			if (adaptor_hw_sensor_reset(ctx) < 0)
 				break;
 
@@ -1872,114 +1062,24 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 					&sensor_config_data);
 
 			restore_ae_ctrl(ctx);
-
-			/* update timeout value after reset*/
-			if (!update_shutter_for_timeout_by_ae_ctrl(ctx, &ctx->ae_memento))
-				update_shutter_for_timeout(ctx);
-			ctx->last_framelength = ctx->subctx.frame_length_rg;
-			update_framelength_for_timeout(ctx);
-
+			//dev_info(dev, "exit V4L2_CID_MTK_SENSOR_RESET\n");
 			_sensor_reset_s_stream(ctrl);
-			adaptor_logd(ctx, "X! [V4L2_CID_MTK_SENSOR_RESET]\n");
+			dev_info(dev, "exit V4L2_CID_MTK_SENSOR_RESET\n");
 		}
 		break;
 	case V4L2_CID_MTK_SENSOR_INIT:
-		adaptor_logd(ctx, "E! [V4L2_CID_MTK_SENSOR_INIT] val:%d\n", ctrl->val);
+		//dev_info(dev, "V4L2_CID_MTK_SENSOR_INIT val = %d\n", ctrl->val);
 		if (ctrl->val)
 			adaptor_sensor_init(ctx);
 		break;
 	case V4L2_CID_MTK_SENSOR_RESET_S_STREAM:
 		_sensor_reset_s_stream(ctrl);
 		break;
-	case V4L2_CID_MTK_AOV_SWITCH_I2C_BUS_SCL_AUX:
-		ret = _aov_switch_i2c_bus_scl_aux(ctrl);
-		if (ret < 0)
-			adaptor_logi(ctx,
-				"X! _aov_switch_i2c_bus_scl_aux(fail),ret(%d)\n", ret);
-		else
-			adaptor_logi(ctx,
-				"X! _aov_switch_i2c_bus_scl_aux(correct),ret(%d)\n", ret);
-		break;
-	case V4L2_CID_MTK_AOV_SWITCH_I2C_BUS_SDA_AUX:
-		ret = _aov_switch_i2c_bus_sda_aux(ctrl);
-		if (ret < 0)
-			adaptor_logi(ctx,
-				"X! _aov_switch_i2c_bus_sda_aux(fail),ret(%d)\n", ret);
-		else
-			adaptor_logi(ctx,
-				"X! _aov_switch_i2c_bus_sda_aux(correct),ret(%d)\n", ret);
-		break;
-	case V4L2_CID_MTK_AOV_SWITCH_RX_PARAM:
-		ret = _aov_switch_rx_param(ctrl);
-		if (ret < 0)
-			adaptor_logi(ctx,
-				"X! _aov_switch_rx_param(fail),ret(%d)\n", ret);
-		else
-			adaptor_logi(ctx,
-				"X! _aov_switch_rx_param(correct),ret(%d)\n", ret);
-		break;
-	case V4L2_CID_MTK_AOV_SWITCH_PM_OPS:
-		ret = _aov_switch_pm_ops(ctrl);
-		if (ret < 0)
-			adaptor_logi(ctx,
-				"X! _aov_switch_pm_ops(fail),ret(%d)\n", ret);
-		else
-			adaptor_logi(ctx,
-				"X! _aov_switch_pm_ops(correct),ret(%d)\n", ret);
-		break;
-	case V4L2_CID_MTK_AOV_SWITCH_MCLK_ULPOSC:
-		adaptor_logi(ctx,
-			"E! [V4L2_CID_MTK_AOV_SWITCH_MCLK_ULPOSC] val(%d)\n",
-			ctrl->val);
-		if (ctrl->val)
-			ctx->aov_mclk_ulposc_flag = 1;
-		else
-			ctx->aov_mclk_ulposc_flag = 0;
-		break;
-	case V4L2_CID_MTK_SENSOR_SET_AOV_MCLK:
-		if (ctx->subctx.s_ctx.mode[ctx->subctx.current_scenario_id].rosc_mode) {
-			if (ctrl->val) {
-				if (ctx->mclk_refcnt == 1) {
-					// enable mclk
-					if (clk_prepare_enable(ctx->clk[CLK1_MCLK1]))
-						dev_info(dev,
-				"			clk_prepare_enable CLK1_MCLK1(fail)\n");
-					else
-						dev_info(dev, "enable aov mclk.\n");
-					ctx->mclk_refcnt --;
-				}
-			} else {
-				if (ctx->mclk_refcnt == 0) {
-					// mclk_driving_current_off
-					ret = pinctrl_select_state(
-						ctx->pinctrl,
-						ctx->state[STATE_MCLK1_OFF]);
-					if (ret < 0) {
-						dev_info(dev,
-							"select(%s)(fail),ret(%d)\n",
-							state_names[STATE_MCLK1_OFF], ret);
-						return ret;
-					}
-					dev_info(dev, "select(%s)(correct)\n", state_names[STATE_MCLK1_OFF]);
-					// disable mclk
-					clk_disable_unprepare(ctx->clk[CLK1_MCLK1]);
-					dev_info(dev, "disable aov mclk.\n");
-					ctx->mclk_refcnt ++;
-				}
-			}
-			dev_info(dev, "V4L2_CID_MTK_SENSOR_SET_AOV_MCLK val = %u mclk_refcnt = %d\n",
-				ctrl->val, ctx->mclk_refcnt);
-		} else {
-			dev_info(dev, "V4L2_CID_MTK_SENSOR_SET_AOV_MCLK not rosc mode\n");
-		}
-		break;
 	}
 
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	pm_runtime_put(dev);
-#endif
-
 	ADAPTOR_SYSTRACE_END();
+	pm_runtime_put(dev);
+
 	return ret;
 }
 
@@ -2046,8 +1146,8 @@ static const struct v4l2_ctrl_config cfg_anti_flicker = {
 	.ops = &ctrl_ops,
 	.id = V4L2_CID_MTK_ANTI_FLICKER,
 	.name = "anti_flicker",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.max = 0x7fffffff,
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
 	.step = 1,
 };
 
@@ -2102,6 +1202,7 @@ static const struct v4l2_ctrl_config cfg_vsync_notify = {
 	.step = 1,
 };
 
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 static const struct v4l2_ctrl_config cfg_update_sof_cnt = {
 	.ops = &ctrl_ops,
 	.id = V4L2_CID_UPDATE_SOF_CNT,
@@ -2111,6 +1212,7 @@ static const struct v4l2_ctrl_config cfg_update_sof_cnt = {
 	.max = 0x7fffffff,
 	.step = 1,
 };
+#endif
 
 static struct v4l2_ctrl_config cfg_ae_ctrl = {
 	.ops = &ctrl_ops,
@@ -2313,6 +1415,17 @@ static const struct v4l2_ctrl_config cfg_stagger_info = {
 	.dims = {sizeof_u32(struct mtk_stagger_info)},
 };
 
+static const struct v4l2_ctrl_config cfg_stagger_scenario = {
+	.ops = &ctrl_ops,
+	.id = V4L2_CID_STAGGER_TARGET_SCENARIO,
+	.name = "stagger scenario",
+	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_VOLATILE,
+	.max = 0xffff,
+	.step = 1,
+	.dims = {sizeof_u32(struct mtk_stagger_target_scenario)},
+};
+
 static const struct v4l2_ctrl_config cfg_stagger_max_exp_time = {
 	.ops = &ctrl_ops,
 	.id = V4L2_CID_MAX_EXP_TIME,
@@ -2442,66 +1555,6 @@ static const struct v4l2_ctrl_config cfg_sensor_reset_by_user = {
 	.step = 1,
 };
 
-static const struct v4l2_ctrl_config cfg_mtkcam_sensor_idx = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_SENSOR_IDX,
-	.name = "sensor idx",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.flags = V4L2_CTRL_FLAG_VOLATILE,
-	.max = 0xffff,
-	.step = 1,
-};
-
-static const struct v4l2_ctrl_config cfg_mtkcam_aov_switch_i2c_bus_scl_aux = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_AOV_SWITCH_I2C_BUS_SCL_AUX,
-	.name = "aov_switch_i2c_bus_scl_aux",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
-	.max = 0xffff,
-	.step = 1,
-};
-
-static const struct v4l2_ctrl_config cfg_mtkcam_aov_switch_i2c_bus_sda_aux = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_AOV_SWITCH_I2C_BUS_SDA_AUX,
-	.name = "aov_switch_i2c_bus_sda_aux",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
-	.max = 0xffff,
-	.step = 1,
-};
-
-static const struct v4l2_ctrl_config cfg_mtkcam_aov_switch_rx_param = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_AOV_SWITCH_RX_PARAM,
-	.name = "aov_switch_rx_param",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
-	.max = 0xffff,
-	.step = 1,
-};
-
-static const struct v4l2_ctrl_config cfg_mtkcam_aov_switch_pm_ops = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_AOV_SWITCH_PM_OPS,
-	.name = "aov_pm_ops",
-	.type = V4L2_CTRL_TYPE_INTEGER,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
-	.max = 0xffff,
-	.step = 1,
-};
-
-static const struct v4l2_ctrl_config cfg_mtkcam_aov_switch_mclk_ulposc = {
-	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_AOV_SWITCH_MCLK_ULPOSC,
-	.name = "aov_switch_mclk_ulposc",
-	.type = V4L2_CTRL_TYPE_BOOLEAN,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
-	.max = 1,
-	.step = 1,
-};
-
 static const struct v4l2_ctrl_config cfg_mtkcam_do_not_power_on = {
 	.ops = &ctrl_ops,
 	.id = V4L2_CID_MTK_DO_NOT_POWER_ON,
@@ -2512,139 +1565,45 @@ static const struct v4l2_ctrl_config cfg_mtkcam_do_not_power_on = {
 	.step = 1,
 };
 
-static const struct v4l2_ctrl_config cfg_sensor_set_aov_mclk = {
+static const struct v4l2_ctrl_config cfg_sensor_mode_config_info = {
 	.ops = &ctrl_ops,
-	.id = V4L2_CID_MTK_SENSOR_SET_AOV_MCLK,
-	.name = "sensor_set_aov_mclk",
+	.id = V4L2_CID_MTK_SENSOR_MODE_CONFIG_INFO,
+	.name = "sensor_mode_config_info",
+	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_VOLATILE,
+	.max = 0xffffffff,
+	.step = 1,
+	.dims = {sizeof_u32(struct mtk_sensor_mode_config_info)},
+};
+
+static const struct v4l2_ctrl_config cfg_sensor_in_reset = {
+	.ops = &ctrl_ops,
+	.id = V4L2_CID_MTK_SENSOR_IN_RESET,
+	.name = "sensor_in_reset",
 	.type = V4L2_CTRL_TYPE_BOOLEAN,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.flags = V4L2_CTRL_FLAG_VOLATILE,
 	.max = 1,
 	.step = 1,
 };
 
 void adaptor_sensor_init(struct adaptor_ctx *ctx)
 {
-	adaptor_logd(ctx, "E!\n");
-
 	if (ctx && !ctx->is_sensor_inited) {
 		subdrv_call(ctx, open);
 		ctx->is_sensor_inited = 1;
 	}
-
-	adaptor_logd(ctx, "X!\n");
 }
 
 void restore_ae_ctrl(struct adaptor_ctx *ctx)
 {
-	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
-
-	hdr_mode = (ctx->subctx.s_ctx.mode == NULL)
-		? HDR_NONE
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].hdr_mode;
-
-	adaptor_logd(ctx, "E!\n");
-
 	if (!ctx->ae_memento.exposure.le_exposure ||
 		!ctx->ae_memento.gain.le_gain) {
 		return;
 	}
 
-	switch (hdr_mode) {
-	case HDR_RAW_DCG_RAW:
-	case HDR_RAW_DCG_COMPOSE:
-		do_set_dcg_ae_ctrl(ctx, &ctx->ae_memento);
-		break;
-	default:
-		do_set_ae_ctrl(ctx, &ctx->ae_memento);
-		break;
-	}
+	//dev_dbg(ctx->dev, "%s\n", __func__);
 
-	adaptor_logd(ctx, "X!\n");
-}
-
-int update_framelength_for_timeout(struct adaptor_ctx *ctx)
-{
-	switch (ctx->subctx.frame_time_delay_frame) {
-	case 3:
-		ctx->framelength_for_timeout = ctx->last_framelength << ctx->subctx.l_shift;
-		ctx->last_framelength = ctx->subctx.frame_length_rg;
-		break;
-	case 2:
-		ctx->last_framelength = ctx->subctx.frame_length_rg;
-		ctx->framelength_for_timeout = ctx->last_framelength << ctx->subctx.l_shift;
-		break;
-	default:
-		return 0;
-	}
-	return 1;
-}
-
-int update_shutter_for_timeout(struct adaptor_ctx *ctx)
-{
-	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
-	u32 exp_cnt;
-	int i;
-
-	hdr_mode = (ctx->subctx.s_ctx.mode == NULL)
-		? HDR_NONE
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].hdr_mode;
-	exp_cnt = (ctx->subctx.s_ctx.mode == NULL)
-		? 1
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].exp_cnt;
-
-	ctx->shutter_for_timeout = ctx->exposure->val;
-
-	if (ctx->subctx.s_ctx.mode != NULL) {
-		switch (hdr_mode) {
-		case HDR_RAW_STAGGER:
-		case HDR_RAW_LBMF:
-			if (exp_cnt <= IMGSENSOR_STAGGER_EXPOSURE_CNT)
-				for (i = IMGSENSOR_STAGGER_EXPOSURE_ME; i < exp_cnt; i++) {
-					ctx->shutter_for_timeout += ctx->subctx.exposure[i];
-				}
-			break;
-		default:
-			break;
-		}
-	}
-	return 1;
-}
-
-int update_shutter_for_timeout_by_ae_ctrl(struct adaptor_ctx *ctx, struct mtk_hdr_ae *ae_ctrl)
-{
-	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
-	u32 exp_cnt;
-	int i;
-
-	hdr_mode = (ctx->subctx.s_ctx.mode == NULL)
-		? HDR_NONE
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].hdr_mode;
-	exp_cnt = (ctx->subctx.s_ctx.mode == NULL)
-		? 1
-		: ctx->subctx.s_ctx.mode[ctx->cur_mode->id].exp_cnt;
-
-	if (ae_ctrl == NULL) {
-		adaptor_logi(ctx, "X! [error] ae_ctrl == NULL\n");
-		return 0;
-	}
-
-	if (!ae_ctrl->exposure.arr[IMGSENSOR_STAGGER_EXPOSURE_LE])
-		return 0;
-
-	ctx->shutter_for_timeout = ae_ctrl->exposure.arr[IMGSENSOR_STAGGER_EXPOSURE_LE];
-	switch (hdr_mode) {
-	case HDR_RAW_STAGGER:
-	case HDR_RAW_LBMF:
-		if (exp_cnt <= IMGSENSOR_STAGGER_EXPOSURE_CNT)
-			for (i = IMGSENSOR_STAGGER_EXPOSURE_ME; i < exp_cnt; i++) {
-				ctx->shutter_for_timeout += ae_ctrl->exposure.arr[i];
-			}
-		break;
-	default:
-		break;
-	}
-	ctx->shutter_for_timeout = FINE_INTEG_CONVERT(ctx->shutter_for_timeout, ctx->cur_mode->fine_intg_line);
-	return 1;
+	do_set_ae_ctrl(ctx, &ctx->ae_memento);
 }
 
 int adaptor_init_ctrls(struct adaptor_ctx *ctx)
@@ -2686,7 +1645,7 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx)
 		ctx->hblank->flags |= V4L2_CTRL_FLAG_VOLATILE;
 
 	/* vblank */
-	min = def = get_mode_vb(ctx, cur_mode);
+	min = def = cur_mode->fll - cur_mode->height;
 	max = ctx->subctx.max_frame_length - cur_mode->height;
 	ctx->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &ctrl_ops,
 				V4L2_CID_VBLANK, min, max, 1, def);
@@ -2866,6 +1825,7 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx)
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_vsync_notify, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_update_sof_cnt, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_stagger_info, NULL);
+	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_stagger_scenario, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_stagger_max_exp_time, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_start_seamless_switch, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_static_param, NULL);
@@ -2874,12 +1834,6 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx)
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_fd_ctrl, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_csi_param_ctrl, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_test_pattern_data, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_sensor_idx, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_aov_switch_i2c_bus_scl_aux, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_aov_switch_i2c_bus_sda_aux, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_aov_switch_rx_param, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_aov_switch_pm_ops, NULL);
-	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_aov_switch_mclk_ulposc, NULL);
 	v4l2_ctrl_new_custom(&ctx->ctrls, &cfg_mtkcam_do_not_power_on, NULL);
 
 #ifdef IMGSENSOR_DEBUG
@@ -2893,11 +1847,12 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx)
 	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_init, NULL);
 	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_reset_s_stream, NULL);
 	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_reset_by_user, NULL);
-	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_set_aov_mclk, NULL);
+	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_mode_config_info, NULL);
+	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_sensor_in_reset, NULL);
 
 	if (ctrl_hdlr->error) {
 		ret = ctrl_hdlr->error;
-		adaptor_logi(ctx, "X! [error] control init failed:%d\n", ret);
+		dev_err(ctx->dev, "control init failed: %d\n", ret);
 		goto error;
 	}
 
