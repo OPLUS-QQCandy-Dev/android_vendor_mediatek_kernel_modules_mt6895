@@ -1258,7 +1258,9 @@ static struct ctl_table app_power_monitor_sysctl_table[] = {
 		.mode = 0644,
 		.proc_handler = proc_app_set_push_alarm_period,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{ }
+#endif
 };
 
 static int  oplus_app_power_monitor_sysctl_init(void)

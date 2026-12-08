@@ -833,7 +833,9 @@ static struct ctl_table oplus_net_hook_sysctl_table[] = {
 		.mode = 0644,
 		.proc_handler = proc_dointvec,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{}
+#endif
 };
 
 static int oplus_dns_hook_sysctl_init(void)

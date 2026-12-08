@@ -607,7 +607,9 @@ static struct ctl_table s_ovnet_dev_sysctl_table[] __read_mostly = {
 		.mode = 0644,
 		.proc_handler = proc_dointvec,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{}
+#endif
 };
 
 static struct ctl_table_header * s_ovnet_table_header = NULL;

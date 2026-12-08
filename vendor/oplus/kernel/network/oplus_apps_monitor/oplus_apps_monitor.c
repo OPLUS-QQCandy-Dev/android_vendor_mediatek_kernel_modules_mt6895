@@ -239,7 +239,9 @@ static struct ctl_table apps_monitor_sysctl_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{ }
+#endif
 };
 
 static void set_monitor_apps_param_default(void)
