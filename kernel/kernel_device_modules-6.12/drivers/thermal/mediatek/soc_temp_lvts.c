@@ -5354,7 +5354,6 @@ enum mt6895_lvts_sensor_enum {
 	MT6895_TS5_0,
 	MT6895_TS5_1,
 	MT6895_TS6_0,
-	MT6895_TS6_1,
 	MT6895_TS6_2,
 	MT6895_TS7_0,
 	MT6895_TS7_1,
@@ -5365,6 +5364,7 @@ enum mt6895_lvts_sensor_enum {
 	MT6895_TS9_0,
 	MT6895_TS9_1,
 	MT6895_TS9_2,
+	MT6895_TS6_1,
 	MT6895_NUM_TS
 
 };

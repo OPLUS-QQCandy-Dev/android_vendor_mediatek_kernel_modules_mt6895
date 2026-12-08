@@ -72,6 +72,7 @@ struct board_ntc_info {
 	void __iomem *data_reg;
 	void __iomem *dbg_reg;
 	void __iomem *en_reg;
+	unsigned int prev_val;
 	struct pmic_auxadc_data *adc_data;
 	int is_tia;
 	struct iio_channel *channel;
@@ -136,6 +137,10 @@ static struct pmic_auxadc_data mt6661_pmic_auxadc_data = {
 static const struct of_device_id board_ntc_of_match[] = {
 	{
 		.compatible = "mediatek,mt6685-tia-ntc",
+		.data = (void *)&mt6685_pmic_auxadc_data,
+	},
+	{
+		.compatible = "mediatek,mt6895-board-ntc",
 		.data = (void *)&mt6685_pmic_auxadc_data,
 	},
 	{
@@ -216,8 +221,28 @@ static int board_ntc_get_temp(struct thermal_zone_device *tz, int *temp)
 		return 0;
 	}
 
-	while (count < READ_TIA_REG_COUNT_MAX) {
+	do {
 		val = readl(ntc_info->data_reg);
+		if (val != 0 || count == READ_TIA_REG_COUNT_MAX)
+			break;
+		mdelay(3);
+		count++;
+	} while (count <= READ_TIA_REG_COUNT_MAX);
+
+	if (val == 0) {
+		if (ntc_info->prev_val == 0) {
+			*temp = 25000;
+			dev_info(ntc_info->dev, "ntc_info->prev_val == 0, temp=25000\n");
+			return 0;
+		}
+		val = ntc_info->prev_val;
+		dev_info(ntc_info->dev, "val = ntc_info->prev_val\n");
+	}
+
+	count = 0;
+	while (count < READ_TIA_REG_COUNT_MAX) {
+		if (count > 0)
+			val = readl(ntc_info->data_reg);
 
 		is_val_valid = is_adc_data_valid(val, tia_param->valid_bit);
 		if (!is_val_valid) {
@@ -271,6 +296,7 @@ RETRY:
 		*temp = THERMAL_TEMP_INVALID;
 	} else {
 		*temp = board_ntc_r_to_temp(ntc_info, r_ntc);
+		ntc_info->prev_val = val;
 	}
 
 	dev_info_ratelimited(ntc_info->dev, "val=0x%x, v_in/r_type/r_ntc/t=%llu/%d/%d/%d\n",
@@ -382,6 +408,7 @@ static int board_ntc_probe(struct platform_device *pdev)
 		return ret;
 
 	ntc_info->dev = &pdev->dev;
+	ntc_info->prev_val = 0;
 	ntc_info->adc_data = (struct pmic_auxadc_data *)
 		of_device_get_match_data(&pdev->dev);
 	if (!ntc_info->adc_data->is_initialized) {

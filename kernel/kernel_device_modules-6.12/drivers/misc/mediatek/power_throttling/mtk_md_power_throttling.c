@@ -326,7 +326,7 @@ static int __used parse_md_limit_table(struct device *dev)
 			ret = md_limit_default_setting(dev, i);
 			if (ret)
 				return ret;
-
+			continue;
 		} else if (num <= 0 || num > pt_info_p->max_lv) {
 			pt_info_p->max_lv = 0;
 			continue;
