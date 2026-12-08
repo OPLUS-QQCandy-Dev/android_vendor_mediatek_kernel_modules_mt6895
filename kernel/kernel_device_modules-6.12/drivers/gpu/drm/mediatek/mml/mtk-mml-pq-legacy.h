@@ -133,10 +133,18 @@ struct mml_pq_legacy_readback_job {
 	struct mml_pq_legacy_param param[MML_MAX_OUTPUTS];
 };
 
+struct mml_pq_legacy_rsz_callback_job {
+	u32 result_job_id;
+	u32 new_job_id;
+	struct mml_pq_legacy_frame_info info;
+	struct mml_pq_legacy_param param[MML_MAX_OUTPUTS];
+};
+
 #define MML_PQ_LEGACY_TILE_INIT _IOWR('W', 0, struct mml_pq_legacy_tile_init_job)
 #define MML_PQ_LEGACY_COMP_CONFIG _IOWR('W', 1, struct mml_pq_legacy_comp_config_job)
 #define MML_PQ_LEGACY_AAL_READBACK _IOWR('W', 2, struct mml_pq_legacy_readback_job)
 #define MML_PQ_LEGACY_HDR_READBACK _IOWR('W', 3, struct mml_pq_legacy_readback_job)
+#define MML_PQ_LEGACY_RSZ_CALLBACK _IOWR('W', 4, struct mml_pq_legacy_rsz_callback_job)
 
 #define MML_PQ_LEGACY_AAL_HIST_WORDS 784
 #define MML_PQ_LEGACY_HDR_HIST_WORDS 58
@@ -145,6 +153,10 @@ static_assert(sizeof(struct mml_pq_legacy_job_input) == 16);
 static_assert(offsetof(struct mml_pq_legacy_tile_init_job, new_job_id) == 16);
 static_assert(offsetof(struct mml_pq_legacy_comp_config_job, new_job_id) == 16);
 static_assert(offsetof(struct mml_pq_legacy_readback_job, new_job_id) == 16);
+static_assert(sizeof(struct mml_pq_legacy_rsz_callback_job) == 0x1c0);
+static_assert(offsetof(struct mml_pq_legacy_rsz_callback_job, new_job_id) == 4);
+static_assert(offsetof(struct mml_pq_legacy_rsz_callback_job, info) == 8);
+static_assert(offsetof(struct mml_pq_legacy_rsz_callback_job, param) == 0x128);
 static_assert(offsetof(struct mml_pq_legacy_frame_data, plane_offset) == 36);
 static_assert(sizeof(struct mml_pq_legacy_frame_info) == 288);
 static_assert(sizeof(struct mml_pq_legacy_param) == 76);
@@ -156,5 +168,6 @@ static_assert(MML_PQ_LEGACY_TILE_INIT == 0xc1e05700UL);
 static_assert(MML_PQ_LEGACY_COMP_CONFIG == 0xc1e05701UL);
 static_assert(MML_PQ_LEGACY_AAL_READBACK == 0xc1d05702UL);
 static_assert(MML_PQ_LEGACY_HDR_READBACK == 0xc1d05703UL);
+static_assert(MML_PQ_LEGACY_RSZ_CALLBACK == 0xc1c05704UL);
 
 #endif /* __MTK_MML_PQ_LEGACY_H__ */

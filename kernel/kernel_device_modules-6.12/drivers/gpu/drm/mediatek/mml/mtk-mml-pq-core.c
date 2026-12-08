@@ -2036,24 +2036,38 @@ static void mml_pq_legacy_param(struct mml_pq_legacy_param *dst,
 	dst->connector_id = src->connector_id;
 }
 
+enum mml_pq_legacy_job_type {
+	MML_PQ_LEGACY_JOB_TILE,
+	MML_PQ_LEGACY_JOB_READBACK,
+	MML_PQ_LEGACY_JOB_RSZ_CALLBACK,
+};
+
 static int mml_pq_legacy_put_job(void __user *user_job,
-			       struct mml_pq_sub_task *sub_task, bool readback)
+			       struct mml_pq_sub_task *sub_task,
+			       enum mml_pq_legacy_job_type job_type)
 {
 	union {
 		struct mml_pq_legacy_tile_init_job tile;
 		struct mml_pq_legacy_readback_job rb;
+		struct mml_pq_legacy_rsz_callback_job rsz;
 	} job = {};
 	struct mml_pq_legacy_frame_info *info;
 	struct mml_pq_legacy_param *param;
 	size_t offset, size;
 	u32 i;
 
-	if (readback) {
+	if (job_type == MML_PQ_LEGACY_JOB_READBACK) {
 		job.rb.new_job_id = sub_task->job_id;
 		info = &job.rb.info;
 		param = job.rb.param;
 		offset = offsetof(struct mml_pq_legacy_readback_job, new_job_id);
 		size = sizeof(job.rb);
+	} else if (job_type == MML_PQ_LEGACY_JOB_RSZ_CALLBACK) {
+		job.rsz.new_job_id = sub_task->job_id;
+		info = &job.rsz.info;
+		param = job.rsz.param;
+		offset = offsetof(struct mml_pq_legacy_rsz_callback_job, new_job_id);
+		size = sizeof(job.rsz);
 	} else {
 		job.tile.new_job_id = sub_task->job_id;
 		info = &job.tile.info;
@@ -2263,7 +2277,8 @@ static int mml_pq_tile_init_ioctl(unsigned long data, bool legacy)
 	new_job_id = new_sub_task->job_id;
 
 	if (legacy) {
-		ret = mml_pq_legacy_put_job(user_job, new_sub_task, false);
+		ret = mml_pq_legacy_put_job(user_job, new_sub_task,
+					    MML_PQ_LEGACY_JOB_TILE);
 		if (ret)
 			goto wake_up_tile_init_task;
 		goto tile_init_copied;
@@ -2717,7 +2732,8 @@ static int mml_pq_comp_config_ioctl(unsigned long data, bool legacy)
 	new_job_id = new_sub_task->job_id;
 
 	if (legacy) {
-		ret = mml_pq_legacy_put_job(user_job, new_sub_task, false);
+		ret = mml_pq_legacy_put_job(user_job, new_sub_task,
+					    MML_PQ_LEGACY_JOB_TILE);
 		if (ret)
 			goto wake_up_comp_config_task;
 		goto comp_config_copied;
@@ -2852,7 +2868,8 @@ static int mml_pq_aal_readback_ioctl(unsigned long data, bool legacy)
 	new_job_id = new_sub_task->job_id;
 
 	if (legacy) {
-		ret = mml_pq_legacy_put_job(user_job, new_sub_task, true);
+		ret = mml_pq_legacy_put_job(user_job, new_sub_task,
+					    MML_PQ_LEGACY_JOB_READBACK);
 		if (ret)
 			goto wake_up_aal_readback_task;
 		goto aal_readback_copied;
@@ -3012,7 +3029,8 @@ static int mml_pq_hdr_readback_ioctl(unsigned long data, bool legacy)
 	new_job_id = new_sub_task->job_id;
 
 	if (legacy) {
-		ret = mml_pq_legacy_put_job(user_job, new_sub_task, true);
+		ret = mml_pq_legacy_put_job(user_job, new_sub_task,
+					    MML_PQ_LEGACY_JOB_READBACK);
 		if (ret)
 			goto wake_up_hdr_readback_task;
 		goto hdr_readback_copied;
@@ -3121,30 +3139,39 @@ wake_up_hdr_readback_task:
 	return ret;
 }
 
-static int mml_pq_wrot_callback_ioctl(unsigned long data)
+static int mml_pq_wrot_callback_ioctl(unsigned long data, bool legacy)
 {
 	struct mml_pq_chan *chan = &pq_mbox->wrot_callback_chan;
 	struct mml_pq_sub_task *new_sub_task = NULL;
 	struct mml_pq_task *new_pq_task = NULL;
-	struct mml_pq_wrot_callback_job *job;
-	struct mml_pq_wrot_callback_job *user_job;
+	struct mml_pq_wrot_callback_job *job = NULL;
+	struct mml_pq_wrot_callback_job *user_job = NULL;
+	void __user *user_ptr = (void __user *)data;
+	u32 legacy_result_job_id;
 	u32 new_job_id;
 	s32 ret = 0;
 
-	mml_pq_msg("%s called chan[%08lx]", __func__, (unsigned long)chan);
-	user_job = (struct mml_pq_wrot_callback_job *)data;
-	if (unlikely(!user_job))
+	mml_pq_msg("%s called chan[%08lx] legacy[%d]", __func__, (unsigned long)chan, legacy);
+	if (unlikely(!user_ptr))
 		return -EINVAL;
 
-	job = kmalloc(sizeof(*job), GFP_KERNEL);
-	if (unlikely(!job))
-		return -ENOMEM;
+	if (legacy) {
+		if (copy_from_user(&legacy_result_job_id, user_ptr, sizeof(u32))) {
+			mml_pq_err("%s legacy copy_from_user failed\n", __func__);
+			return -EINVAL;
+		}
+	} else {
+		user_job = (struct mml_pq_wrot_callback_job *)data;
+		job = kmalloc(sizeof(*job), GFP_KERNEL);
+		if (unlikely(!job))
+			return -ENOMEM;
 
-	ret = copy_from_user(job, user_job, sizeof(*job));
-	if (unlikely(ret)) {
-		mml_pq_err("%s copy_from_user failed: %d\n", __func__, ret);
-		kfree(job);
-		return -EINVAL;
+		ret = copy_from_user(job, user_job, sizeof(*job));
+		if (unlikely(ret)) {
+			mml_pq_err("%s copy_from_user failed: %d\n", __func__, ret);
+			kfree(job);
+			return -EINVAL;
+		}
 	}
 
 	new_sub_task = wait_next_sub_task(chan);
@@ -3157,6 +3184,16 @@ static int mml_pq_wrot_callback_ioctl(unsigned long data)
 
 	new_pq_task = from_wrot_callback(new_sub_task);
 	new_job_id = new_sub_task->job_id;
+
+	if (legacy) {
+		ret = mml_pq_legacy_put_job(user_ptr, new_sub_task,
+					    MML_PQ_LEGACY_JOB_RSZ_CALLBACK);
+		if (ret) {
+			mml_pq_err("%s legacy copy_to_user failed: %d\n", __func__, ret);
+			goto wake_up_wrot_callback_task;
+		}
+		goto wrot_callback_copied;
+	}
 
 	ret = copy_to_user(&user_job->new_job_id, &new_job_id, sizeof(u32));
 
@@ -3183,11 +3220,12 @@ static int mml_pq_wrot_callback_ioctl(unsigned long data)
 		goto wake_up_wrot_callback_task;
 	}
 
+wrot_callback_copied:
 	remove_sub_task(chan, new_sub_task);
 	atomic_dec_if_positive(&new_sub_task->queued);
 	mml_pq_put_pq_task(new_pq_task);
 
-	mml_pq_msg("%s end job_id[%d]\n", __func__, job->new_job_id);
+	mml_pq_msg("%s end job_id[%d]\n", __func__, new_job_id);
 	kfree(job);
 	return 0;
 
@@ -3518,6 +3556,8 @@ static long mml_pq_ioctl(struct file *file, unsigned int cmd,
 		return mml_pq_aal_readback_ioctl(arg, true);
 	case MML_PQ_LEGACY_HDR_READBACK:
 		return mml_pq_hdr_readback_ioctl(arg, true);
+	case MML_PQ_LEGACY_RSZ_CALLBACK:
+		return mml_pq_wrot_callback_ioctl(arg, true);
 	case MML_PQ_IOC_TILE_INIT:
 		return mml_pq_tile_init_ioctl(arg, false);
 	case MML_PQ_IOC_COMP_CONFIG:
@@ -3530,7 +3570,7 @@ static long mml_pq_ioctl(struct file *file, unsigned int cmd,
 	case MML_PQ_IOC_HDR_READBACK:
 		return mml_pq_hdr_readback_ioctl(arg, false);
 	case MML_PQ_IOC_WROT_CALLBACK:
-		return mml_pq_wrot_callback_ioctl(arg);
+		return mml_pq_wrot_callback_ioctl(arg, false);
 	case MML_PQ_IOC_CLARITY_READBACK:
 		return mml_pq_clarity_readback_ioctl(arg);
 	case MML_PQ_IOC_DC_READBACK:

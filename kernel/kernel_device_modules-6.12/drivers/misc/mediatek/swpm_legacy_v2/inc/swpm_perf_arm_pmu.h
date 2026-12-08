@@ -13,8 +13,8 @@ enum swpm_perf_evt_id {
 	DSU_CYCLES_EVT,
 };
 
-extern int swpm_arm_pmu_get_status(void);
-extern int swpm_arm_dsu_pmu_get_status(void);
+extern unsigned int swpm_arm_pmu_get_status(void);
+extern unsigned int swpm_arm_dsu_pmu_get_status(void);
 extern int swpm_arm_pmu_get_idx(unsigned int evt_id,
 				unsigned int cpu);
 extern int swpm_arm_pmu_enable_all(unsigned int enable);
