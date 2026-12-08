@@ -36,7 +36,9 @@
 
 #ifdef CONFIG_MTK_FLASHLIGHT_DLPT
 #include "mtk_pbm.h" /* DLPT */
+#if 0 /* PGZ110 MT6895 does not use mtk_peak_power_budget */
 #include "mtk_peak_power_budget.h"
+#endif
 #endif
 
 #ifndef OPLUS_FEATURE_CAMERA_COMMON
@@ -609,7 +611,7 @@ void flashlight_kicker_pbm_by_device_id(
 	}
 
 	pr_info_ratelimited("kicker ppb (%u)mW", total_mW);
-#if IS_ENABLED(CONFIG_MTK_FLASHLIGHT_PPB)
+#if 0 /* PGZ110 MT6895 does not use mtk_peak_power_budget */
 	kicker_ppb_request_power(KR_FLASHLIGHT, total_mW);
 #endif
 }
