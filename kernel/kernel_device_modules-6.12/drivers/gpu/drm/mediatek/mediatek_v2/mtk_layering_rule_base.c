@@ -5839,7 +5839,9 @@ static inline void copy_lcfg_510_to_612(struct drm_mtk_layer_config *dst,
 	dst->src_offset_y = src->src_offset_y;
 	dst->src_width = src->src_width;
 	dst->src_height = src->src_height;
-	dst->layer_caps = src->layer_caps & ~(MTK_MML_DISP_DIRECT_LINK_LAYER |
+	dst->layer_caps = src->layer_caps & ~(MTK_MML_OVL_LAYER |
+					      MTK_MML_DISP_DIRECT_LINK_LAYER |
+					      MTK_MML_DISP_DIRECT_DECOUPLE_LAYER |
 					      MTK_MML_DISP_DECOUPLE_LAYER |
 					      MTK_MML_DISP_MDP_LAYER);
 	dst->clip = src->clip;

@@ -8801,7 +8801,12 @@ int mtk_drm_get_display_caps_ioctl(struct drm_device *dev, void *data,
 		}
 	}
 
-	if (mtk_drm_helper_get_opt(private->helper_opt, MTK_DRM_OPT_MML_PRIMARY))
+	/*
+	 * PGZ110 5.10 HWC uses legacy 288B mml_frame_info / 544B mml_submit
+	 * structs incompatible with 6.12 MML; omit DRM_DISP_FEATURE_MML_PRIMARY
+	 * so HWC routes video layers natively via /dev/mtk_mdp (DpAsyncBlitStream2).
+	 */
+	if (0 && mtk_drm_helper_get_opt(private->helper_opt, MTK_DRM_OPT_MML_PRIMARY))
 		caps_info->disp_feature_flag |=
 				DRM_DISP_FEATURE_MML_PRIMARY;
 
@@ -10269,6 +10274,21 @@ static int mtk_drm_init_emi_eff_table(struct drm_device *drm_dev)
 }
 
 #if !IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
+static struct mtk_drm_kernel_pm *g_mtk_drm_kernel_pm;
+static atomic_t g_mtk_drm_pm_post_armed = ATOMIC_INIT(0);
+static struct notifier_block mtk_drm_pm_post_nb;
+
+static void mtk_drm_kernel_pm_resume(struct mtk_drm_kernel_pm *kernel_pm, const char *src)
+{
+	if (!kernel_pm)
+		return;
+	if (atomic_cmpxchg(&kernel_pm->status, KERNEL_PM_SUSPEND, KERNEL_PM_RESUME) ==
+	    KERNEL_PM_SUSPEND) {
+		wake_up_interruptible(&kernel_pm->wq);
+		DDPMSG("%s %s status(%d)\n", __func__, src, atomic_read(&kernel_pm->status));
+	}
+}
+
 static int mtk_drm_pm_notifier(struct notifier_block *notifier, unsigned long pm_event, void *unused)
 {
 	struct mtk_drm_kernel_pm *kernel_pm = container_of(notifier, typeof(*kernel_pm), nb);
@@ -10280,16 +10300,36 @@ static int mtk_drm_pm_notifier(struct notifier_block *notifier, unsigned long pm
 			DDPMSG("%s PM_SUSPEND_PREPARE but wakelock is held, interrupt the suspend flow\n", __func__);
 			return NOTIFY_BAD;
 		}
+		if (atomic_read(&kernel_pm->status) == KERNEL_SHUTDOWN)
+			return NOTIFY_DONE;
 		DDPMSG("%s PM_SUSPEND_PREPARE, Disabling CRTC wakelock\n", __func__);
+		atomic_set(&g_mtk_drm_pm_post_armed, 0);
 		atomic_set(&kernel_pm->status, KERNEL_PM_SUSPEND);
 		wake_up_interruptible(&kernel_pm->wq);
 		return NOTIFY_OK;
 	case PM_POST_SUSPEND:
-#if !IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_SUPPORT)
-		atomic_set(&kernel_pm->status, KERNEL_PM_RESUME);
-		wake_up_interruptible(&kernel_pm->wq);
-		DDPMSG("%s PM_POST_SUSPEND status(%d)\n", __func__, atomic_read(&kernel_pm->status));
-#endif
+		/*
+		 * If PM_SUSPEND_PREPARE aborted before mtk_drm_pm_post_nb (priority -1)
+		 * ran, notifier_call_chain_robust() will not invoke mtk_drm_pm_post_nb;
+		 * restore KERNEL_PM_RESUME here. Otherwise mtk_drm_pm_post_nb runs
+		 * strictly after vcp_pm_event (priority 0).
+		 */
+		if (!atomic_read(&g_mtk_drm_pm_post_armed))
+			mtk_drm_kernel_pm_resume(kernel_pm, "PM_POST_SUSPEND(abort)");
+		return NOTIFY_OK;
+	}
+	return NOTIFY_DONE;
+}
+
+static int mtk_drm_pm_post_notifier(struct notifier_block *notifier, unsigned long pm_event, void *unused)
+{
+	switch (pm_event) {
+	case PM_SUSPEND_PREPARE:
+		atomic_set(&g_mtk_drm_pm_post_armed, 1);
+		return NOTIFY_OK;
+	case PM_POST_SUSPEND:
+		atomic_set(&g_mtk_drm_pm_post_armed, 0);
+		mtk_drm_kernel_pm_resume(READ_ONCE(g_mtk_drm_kernel_pm), "PM_POST_SUSPEND(post)");
 		return NOTIFY_OK;
 	}
 	return NOTIFY_DONE;
@@ -10305,9 +10345,7 @@ static int mtk_drm_vcp_notifier(struct notifier_block *vcp_nb, unsigned long vcp
 	case VCP_EVENT_SUSPEND:
 		break;
 	case VCP_EVENT_RESUME:
-		atomic_set(&kernel_pm->status, KERNEL_PM_RESUME);
-		wake_up_interruptible(&kernel_pm->wq);
-		DDPMSG("%s VCP_EVENT_RESUME status(%d)\n", __func__, atomic_read(&kernel_pm->status));
+		mtk_drm_kernel_pm_resume(kernel_pm, "VCP_EVENT_RESUME");
 		break;
 	}
 	return NOTIFY_DONE;
@@ -13372,6 +13410,19 @@ SKIP_MMLSYS_CONFIG:
 	ret = register_pm_notifier(&private->kernel_pm.nb);
 	if (ret)
 		DDPMSG("register_pm_notifier failed %d", ret);
+
+#if !IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
+	WRITE_ONCE(g_mtk_drm_kernel_pm, &private->kernel_pm);
+	if (!mtk_drm_pm_post_nb.notifier_call) {
+		mtk_drm_pm_post_nb.priority = -1;
+		mtk_drm_pm_post_nb.notifier_call = mtk_drm_pm_post_notifier;
+		ret = register_pm_notifier(&mtk_drm_pm_post_nb);
+		if (ret) {
+			mtk_drm_pm_post_nb.notifier_call = NULL;
+			DDPMSG("register_pm_notifier(post) failed %d", ret);
+		}
+	}
+#endif
 
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_VCP_SUPPORT) && !IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
 	private->kernel_pm.vcp_nb.notifier_call = mtk_drm_vcp_notifier;
