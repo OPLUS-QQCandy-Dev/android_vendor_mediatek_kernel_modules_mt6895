@@ -66,9 +66,7 @@ define_mgk_ddk_ko(
 	],
 	hdrs = [
 		"mtk_cm_mgr_common.h",
-	] + glob([
-		"-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/dvfsrc-exp.h",
-	]),
+	],
 	copts = [
 		"-Wall",
 		"-Werror",
@@ -97,9 +95,7 @@ define_mgk_ddk_ko(
 	hdrs = [
 		"mtk_cm_mgr_mt6789.h",
 		"mtk_cm_mgr_reg_mt6789.h",
-	] + glob([
-		"-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/dvfsrc-exp.h",
-	]),
+	],
 	copts = [
 		"-Wall",
 		"-Werror",
@@ -130,9 +126,7 @@ define_mgk_ddk_ko(
 	hdrs = [
 		"mtk_cm_mgr_mt6855.h",
 		"mtk_cm_mgr_reg_mt6855.h",
-	] + glob([
-		"-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/dvfsrc-exp.h",
-	]),
+	],
 	copts = [
 		"-Wall",
 		"-Werror",
@@ -164,9 +158,7 @@ define_mgk_ddk_ko(
 		"mtk_cm_mgr_mt6895.h",
 		"mtk_cm_mgr_reg_mt6895.h",
 		"mtk_cm_mgr_events_mt6895.h"
-	] + glob([
-		"-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/dvfsrc-exp.h",
-	]),
+	],
 	copts = [
 		"-Wall",
 		"-Werror",

@@ -38,7 +38,7 @@
 #include <mtk_heap.h>
 
 #include "gz_main.h"
-#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+#if 0 /* MT6895 PGZ110 has no FF-A; matches stock gz_main_mod.ko */
 #include "gz_ffa.h"
 #include <linux/arm_ffa.h>
 #endif
@@ -1173,7 +1173,7 @@ struct platform_driver gz_main_driver = {
 static int __init gz_main_init(void)
 {
 	int ret = 0;
-#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+#if 0 /* MT6895 PGZ110 has no FF-A; matches stock gz_main_mod.ko */
 	struct ffa_driver *get_ffa_drv;
 #endif
 
@@ -1185,7 +1185,7 @@ static int __init gz_main_init(void)
 
 	// msleep(1000);
 
-#if IS_ENABLED(CONFIG_ARM_FFA_TRANSPORT)
+#if 0 /* MT6895 PGZ110 has no FF-A; matches stock gz_main_mod.ko */
 	/* ffa driver register, init procedure won't stop when register failed */
 	get_ffa_drv = gz_get_ffa_dev();
 	if (!get_ffa_drv)

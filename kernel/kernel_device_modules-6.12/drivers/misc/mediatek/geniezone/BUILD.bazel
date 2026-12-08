@@ -94,11 +94,6 @@ define_mgk_ddk_ko(
 				"mtee_ut/gz_vreg_ut.c",
 			],
 		},
-		"CONFIG_ARM_FFA_TRANSPORT": {
-			True: [
-				"gz_ffa.c",
-			],
-		},
 		"GZ_CHMEM_UT": {
 			True: [
 				"mtee_ut/gz_chmem_ut.c",
@@ -116,7 +111,6 @@ define_mgk_ddk_ko(
 		":gz_tz_system",
 		"{}:gz-trusty".format(gz_trusty_package),
 		"{}:mtk_sec_heap".format(heaps_package),
-		"{}:ffa".format(tmem_package),
 	],
 	local_defines = gz_main_config["local_defines"],
 	copts = gz_main_config["copts"],
