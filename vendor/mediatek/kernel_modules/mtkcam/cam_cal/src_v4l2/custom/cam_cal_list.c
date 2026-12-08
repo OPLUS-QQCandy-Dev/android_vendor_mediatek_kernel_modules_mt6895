@@ -8,6 +8,7 @@
 #include "eeprom_i2c_common_driver.h"
 #include "eeprom_i2c_custom_driver.h"
 #include "kd_imgsensor.h"
+#include "pgz110_21143_sensor_ids.h"
 
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
 #include "oplus_cam_cal_list.h"
@@ -17,6 +18,11 @@
 #define MAX_EEPROM_SIZE_16K 0x4000
 
 struct stCAM_CAL_LIST_STRUCT g_camCalList[] = {
+	/*Below is PGZ110 (21143) sensor */
+	{OV64B_SENSOR_ID_21143, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
+	{IMX355_SENSOR_ID_21143, 0xA2, Common_read_region, MAX_EEPROM_SIZE_16K},
+	{S5K3P9SP_SENSOR_ID_21143, 0xA8, Common_read_region, MAX_EEPROM_SIZE_16K},
+	{GC02M1_SENSOR_ID_21143, 0xA4, Common_read_region, MAX_EEPROM_SIZE_8K},
 	/*Below is commom sensor */
 	{S5KHP9SP_SENSOR_ID, 0xAA, Common_read_region, MAX_EEPROM_SIZE_32K},
 	{OV48B_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},

@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef __PGZ110_21143_SENSOR_IDS_H
+#define __PGZ110_21143_SENSOR_IDS_H
+
+#ifndef OV64B_SENSOR_ID_21143
+#define OV64B_SENSOR_ID_21143     0x566A
+#endif
+#ifndef IMX355_SENSOR_ID_21143
+#define IMX355_SENSOR_ID_21143    0x0359
+#endif
+#ifndef S5K3P9SP_SENSOR_ID_21143
+#define S5K3P9SP_SENSOR_ID_21143  0x5392
+#endif
+#ifndef GC02M1_SENSOR_ID_21143
+#define GC02M1_SENSOR_ID_21143    0xC023
+#endif
+#ifndef MAX_EEPROM_SIZE_8K
+#define MAX_EEPROM_SIZE_8K        0x2000
+#endif
+
+#endif /* __PGZ110_21143_SENSOR_IDS_H */
