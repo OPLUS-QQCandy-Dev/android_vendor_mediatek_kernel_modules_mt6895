@@ -297,6 +297,52 @@ static int mtk_raw_pde_get_ctrl(struct v4l2_ctrl *ctrl)
 	return 0;
 }
 
+static int
+mtk_cam_res_copy_fmt_from_user(struct mtk_raw_pipeline *pipeline,
+			       struct mtk_cam_resource *res_user,
+			       struct v4l2_mbus_framefmt *dest)
+{
+	long bytes;
+	struct device *dev = pipeline->raw->devs[pipeline->id];
+
+	if (!res_user->sink_fmt) {
+		dev_info(dev,
+			 "%s:pipe(%d): sink_fmt can't be NULL for res ctrl\n",
+			 __func__, pipeline->id);
+		return -EINVAL;
+	}
+
+	bytes = copy_from_user(dest, (void *)res_user->sink_fmt,
+			       sizeof(*dest));
+	if (bytes) {
+		dev_info(dev,
+			 "%s:pipe(%d): copy_from_user on sink_fmt failed (%ld)\n",
+			 __func__, pipeline->id, bytes);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int
+mtk_cam_res_copy_fmt_to_user(struct mtk_raw_pipeline *pipeline,
+			     struct mtk_cam_resource *res_user,
+			     struct v4l2_mbus_framefmt *src)
+{
+	long bytes;
+	struct device *dev = pipeline->raw->devs[pipeline->id];
+
+	bytes = copy_to_user((void *)res_user->sink_fmt, src, sizeof(*src));
+	if (bytes) {
+		dev_info(dev,
+			 "%s:pipe(%d): copy_to_user on sink_fmt failed (%ld)\n",
+			 __func__, pipeline->id, bytes);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct mtk_cam_resource *user_res;
@@ -311,6 +357,9 @@ static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
 		user_res = (struct mtk_cam_resource *)ctrl->p_new.p;
 		user_res->sensor_res = pipeline->user_res.sensor_res;
 		user_res->raw_res = pipeline->user_res.raw_res;
+		if (user_res->sink_fmt)
+			ret = mtk_cam_res_copy_fmt_to_user(pipeline, user_res,
+							   &pipeline->res_config.sink_fmt);
 	} else if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE) {
 		ctrl->val = pipeline->sensor_mode_update;
 		dev_info(dev,
@@ -366,10 +415,8 @@ int mtk_cam_raw_res_store(struct mtk_raw_pipeline *pipeline,
 
 	if (log)
 		dev_info(dev,
-			 "%s:%s:pipe(%d): from user: sensor: %d/%d/0x%x/%d/%d/%lld/%lld/%d/%d, raw:%lld/%d/%d/%d/%d/%d/%d/%d/%lld/%lld\n",
+			 "%s:%s:pipe(%d): from user: sensor: %d/%d/%lld/%lld/%d/%d, raw:%lld/%d/%d/%d/%d/%d/%d/%d/%lld/%lld\n",
 			 __func__, dbg_str, pipeline->id,
-			 res_user->sensor_res.width, res_user->sensor_res.height,
-			 res_user->sensor_res.code,
 			 res_user->sensor_res.hblank, res_user->sensor_res.vblank,
 			 res_user->sensor_res.pixel_rate,
 			 res_user->sensor_res.cust_pixel_rate,
@@ -382,10 +429,8 @@ int mtk_cam_raw_res_store(struct mtk_raw_pipeline *pipeline,
 			 res_user->raw_res.throughput, res_user->raw_res.hw_mode);
 	else
 		dev_dbg(dev,
-			"%s:%s:pipe(%d): from user: sensor:%d/%d/0x%x/%d/%d/%lld/%lld/%d/%d, raw:%lld/%d/%d/%d/%d/%d/%d/%d/%lld/%lld\n",
+			"%s:%s:pipe(%d): from user: sensor:%d/%d/%lld/%lld/%d/%d, raw:%lld/%d/%d/%d/%d/%d/%d/%d/%lld/%lld\n",
 			__func__, dbg_str, pipeline->id,
-			res_user->sensor_res.width, res_user->sensor_res.height,
-			res_user->sensor_res.code,
 			res_user->sensor_res.hblank, res_user->sensor_res.vblank,
 			res_user->sensor_res.pixel_rate,
 			res_user->sensor_res.cust_pixel_rate,
@@ -634,9 +679,9 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 		return ret;
 	}
 
-	sink_fmt.width = res_user->sensor_res.width;
-	sink_fmt.height = res_user->sensor_res.height;
-	sink_fmt.code = res_user->sensor_res.code;
+	ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user, &sink_fmt);
+	if (ret)
+		return ret;
 
 	pipeline->res_config.sink_fmt = sink_fmt;
 	ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user,
@@ -782,7 +827,6 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 	struct mtk_raw_pipeline *pipeline;
 	struct mtk_cam_resource *res_user;
 	struct mtk_cam_resource_config res_cfg;
-	struct v4l2_mbus_framefmt sink_fmt;
 	int ret = 0;
 
 	pipeline = mtk_cam_ctrl_handler_to_raw_pipeline(ctrl->handler);
@@ -795,12 +839,14 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 		if (ret)
 			break;
 
-		sink_fmt.width = res_user->sensor_res.width;
-		sink_fmt.height = res_user->sensor_res.height;
-		sink_fmt.code = res_user->sensor_res.code;
+		ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user, &res_cfg.sink_fmt);
+		if (ret) {
+			ret = 0;
+			break;
+		}
 
 		ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user, &res_cfg,
-					       &sink_fmt, "try_ctrl", false);
+					       &res_cfg.sink_fmt, "try_ctrl", false);
 		break;
 	case V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE:
 		dev_info(dev,
@@ -891,6 +937,11 @@ static int mtk_raw_set_ctrl(struct v4l2_ctrl *ctrl)
 
 		ret = 0;
 	}
+		break;
+	case V4L2_CID_MTK_CAM_CAMSYS_VF_RESET:
+		dev_dbg(dev, "%s:pipe(%d): CAMSYS_VF_RESET\n",
+			__func__, pipeline->id);
+		ret = 0;
 		break;
 	case V4L2_CID_MTK_CAM_PDE_INFO:
 		ret = mtk_raw_pde_try_set_ctrl(ctrl, CAM_SET_CTRL);
@@ -1134,6 +1185,17 @@ static const struct v4l2_ctrl_config mtk_camsys_hw_mode = {
 	.max = 0x7FFFFFFF,
 	.step = 1,
 	.def = HW_MODE_DEFAULT,
+};
+
+static const struct v4l2_ctrl_config vf_reset = {
+	.ops = &cam_ctrl_ops,
+	.id = V4L2_CID_MTK_CAM_CAMSYS_VF_RESET,
+	.name = "VF reset",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.min = 0,
+	.max = 100,
+	.step = 1,
+	.def = 0,
 };
 
 static struct v4l2_ctrl_config cfg_frame_sync = {
@@ -6083,6 +6145,8 @@ static void mtk_raw_pipeline_ctrl_setup(struct mtk_raw_pipeline *pipe)
 
 	/* Frame sync */
 	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_frame_sync, NULL);
+
+	v4l2_ctrl_new_custom(ctrl_hdlr, &vf_reset, NULL);
 
 	v4l2_ctrl_new_custom(ctrl_hdlr, &mstream_exposure, NULL);
 	pipe->res_config.hwn_limit_max = hwn_limit.def;
