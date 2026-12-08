@@ -78,6 +78,12 @@ int mtk_can_migrate_task(struct task_struct *p, int dst_cpu)
 /* hooked from kmainline can_migrate_task() */
 void hook_can_migrate_task(void *data, struct task_struct *p, int dst_cpu, int *can_migrate)
 {
+	if (cpu_paused(dst_cpu)) {
+		*can_migrate = false;
+		return;
+	}
+	if (!*can_migrate)
+		return;
 	if (!get_eas_hook())
 		return;
 

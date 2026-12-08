@@ -46,7 +46,7 @@ TRACE_EVENT(find_frame_boost_cpu,
 #ifdef CONFIG_OPLUS_SYSTEM_KERNEL_QCOM
 #define TRACE_INCLUDE_PATH ../../vendor/oplus/kernel/cpu/sched/frame_boost
 #else
-#define TRACE_INCLUDE_PATH ../../kernel_device_modules-6.12/kernel/oplus_cpu/sched/frame_boost
+#define TRACE_INCLUDE_PATH sched/frame_boost
 #endif
 
 #undef TRACE_INCLUDE_FILE

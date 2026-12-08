@@ -13,7 +13,7 @@ def define_oplus_task_sched_local_modules():
                     "//vendor/oplus/kernel/cpu:oplus_bsp_sched_assist"]
         copts = ["-DCONFIG_SCHED_WALT"]
     else :
-        ko_deps = ["//vendor/oplus/kernel/cpu:oplus_bsp_sched_assist"]
+        ko_deps = ["//vendor/oplus/kernel/cpu:oplus_bsp_frame_boost", "//vendor/oplus/kernel/cpu:oplus_bsp_sched_assist"]
         copts = []
 
     define_oplus_ddk_module(

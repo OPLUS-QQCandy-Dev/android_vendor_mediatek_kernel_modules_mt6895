@@ -9,6 +9,7 @@
 #include <linux/cpufreq.h>
 #include <linux/vmalloc.h>
 #include <linux/proc_fs.h>
+#include <linux/namei.h>
 #include <linux/seq_file.h>
 #include <linux/energy_model.h>
 #include "task_cpustats.h"
@@ -276,7 +277,7 @@ static int proc_task_cpustats_init(void)
 	task_info = NULL;
 	task_cpustats = NULL;
 
-	task_info = proc_mkdir(TASK_CPUSTATS_FILE, NULL);
+	{ struct path p_tmp; if (kern_path("/proc/" TASK_CPUSTATS_FILE, LOOKUP_FOLLOW, &p_tmp) == 0) { path_put(&p_tmp); task_info = NULL; } else { task_info = proc_mkdir(TASK_CPUSTATS_FILE, NULL); } }
 
 	if (!task_info)
 		task_cpustats = proc_mkdir(TASK_CPUSTATS_PROC_EXIST_NODE, NULL);

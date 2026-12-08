@@ -6,6 +6,7 @@
 #include <linux/kernel_stat.h>
 #include <linux/vmalloc.h>
 #include <linux/proc_fs.h>
+#include <linux/namei.h>
 #include <linux/seq_file.h>
 #include <../fs/proc/internal.h>
 #include <linux/uaccess.h>
@@ -37,7 +38,7 @@
 #include <linux/compiler_attributes.h>
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_FRAME_BOOST)
-#include <frame_boost/frame_group.h>
+#include "../frame_boost/frame_group.h"
 #endif
 
 #define MAX_CPU_CLUSTER 4
@@ -1349,7 +1350,7 @@ int sched_info_init(void)
 
 	sched_action_init();
 
-	task_info = proc_mkdir(SCHED_INFO_DIR, NULL);
+	{ struct path p_tmp; if (kern_path("/proc/" SCHED_INFO_DIR, LOOKUP_FOLLOW, &p_tmp) == 0) { path_put(&p_tmp); task_info = NULL; } else { task_info = proc_mkdir(SCHED_INFO_DIR, NULL); } }
 
 	if (!task_info)
 		sched_info = proc_mkdir(SCHED_INFO_PROC_EXIST_NODE, NULL);

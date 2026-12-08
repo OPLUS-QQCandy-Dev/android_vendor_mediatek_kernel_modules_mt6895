@@ -15,6 +15,7 @@
 #include <trace/hooks/mm.h>
 #include <linux/swap.h>
 #include <linux/proc_fs.h>
+#include <linux/namei.h>
 #include <linux/mm.h>
 #include <linux/sa_group.h>
 #include <linux/sa_common.h>
@@ -380,7 +381,7 @@ static const struct proc_ops proc_swappiness_para_ops = {
 
 static int __init create_swappiness_para_proc(void)
 {
-	struct proc_dir_entry *root_dir_entry = proc_mkdir("oplus_mem", NULL);
+	struct proc_dir_entry *root_dir_entry = NULL; { struct path p_tmp; if (kern_path("/proc/oplus_mem", LOOKUP_FOLLOW, &p_tmp) == 0) { path_put(&p_tmp); } else { root_dir_entry = proc_mkdir("oplus_mem", NULL); } }
 
 	para_entry = proc_create((root_dir_entry ?
 				"swappiness_para" : "oplus_mem/swappiness_para"),

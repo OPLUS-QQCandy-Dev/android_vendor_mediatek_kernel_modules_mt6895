@@ -51,10 +51,16 @@ define_mgk_ddk_ko(
         "**/**/*.h",
         "**/*.h",
     ]),
-    includes = glob([
-        "**/**",
-        "**",
-    ]),
+    includes = [
+        ".",
+        "mt-plat",
+        "base/include",
+        "composer/include",
+        "fbt/include",
+        "fbt/platform",
+        "fstb",
+        "fstb/include",
+    ],
     ko_deps = [
         "//kernel_device_modules-{}/drivers/misc/mediatek/performance:mtk_perf_ioctl".format(kernel_version),
         "//kernel_device_modules-{}/drivers/misc/mediatek/performance:mtk_perf_ioctl_magt".format(kernel_version),
@@ -63,7 +69,7 @@ define_mgk_ddk_ko(
         "//kernel_device_modules-{}/drivers/misc/mediatek/sched:scheduler".format(kernel_version),
         "//kernel_device_modules-{}/drivers/misc/mediatek/sched:cpufreq_sugov_ext".format(kernel_version),
         "//kernel_device_modules-{}/drivers/misc/mediatek/irq_monitor:irq_monitor".format(kernel_version),
-        "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2/v1:mediatek_drm_v1".format(kernel_version),
+        "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:mediatek-drm".format(kernel_version),
         "//kernel_device_modules-{}/drivers/misc/mediatek/cache-auditor:cpuqos_v3".format(kernel_version),
         "//kernel_device_modules-{}/drivers/gpu/mediatek/ged:ged".format(kernel_version),
         "//vendor/oplus/kernel/cpu:oplus_bsp_sched_assist",
@@ -82,13 +88,6 @@ define_mgk_ddk_ko(
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/perf_ioctl/",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/powerhal_cpu_ctrl/",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/game/kernel_core_ctrl/",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/mt-plat",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/base/include",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/composer/include",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/fbt/include",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/fstb/",
-        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v8/fstb/include",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/base/power/include/",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/base/power/$(MTK_PLATFORM)/",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/cm_mgr/",
@@ -101,5 +100,22 @@ define_mgk_ddk_ko(
         "-I$(DEVICE_MODULES_PATH)/drivers/gpu/mediatek/ged/include",
         "-I$(DEVICE_MODULES_PATH)/drivers/thermal/mediatek/",
 
+    ],
+)
+ddk_headers(
+    name = "fpsgo_v8_all_headers",
+    hdrs = glob([
+        "**/**/*.h",
+        "**/*.h",
+    ]),
+    includes = [
+        ".",
+        "mt-plat",
+        "base/include",
+        "composer/include",
+        "fbt/include",
+        "fbt/platform",
+        "fstb",
+        "fstb/include",
     ],
 )

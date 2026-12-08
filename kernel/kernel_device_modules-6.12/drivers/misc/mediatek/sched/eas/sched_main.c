@@ -421,6 +421,16 @@ static void sched_irq_mon_init(void)
 }
 #endif
 
+static void sched_enqueue_task_hook(void *unused, struct rq *rq, struct task_struct *p, int flags)
+{
+	sched_queue_task_hook(&enqueue, rq, p, flags);
+}
+
+static void sched_dequeue_task_hook(void *unused, struct rq *rq, struct task_struct *p, int flags)
+{
+	sched_queue_task_hook(&dequeue, rq, p, flags);
+}
+
 static void mtk_sched_trace_init(void)
 {
 	int ret = 0;
@@ -428,10 +438,10 @@ static void mtk_sched_trace_init(void)
 	enqueue = 1;
 	dequeue = -1;
 
-	ret = register_trace_android_rvh_enqueue_task(sched_queue_task_hook, &enqueue);
+	ret = register_trace_android_rvh_enqueue_task(sched_enqueue_task_hook, NULL);
 	if (ret)
 		pr_info("register android_rvh_enqueue_task failed!\n");
-	ret = register_trace_android_rvh_dequeue_task(sched_queue_task_hook, &dequeue);
+	ret = register_trace_android_rvh_dequeue_task(sched_dequeue_task_hook, NULL);
 	if (ret)
 		pr_info("register android_rvh_dequeue_task failed!\n");
 	enable_sched_assist(OPLUS_UX_HOOK_DEQUEUE);
