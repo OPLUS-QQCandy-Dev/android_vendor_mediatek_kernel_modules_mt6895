@@ -952,8 +952,17 @@ struct DOMAIN_INFO_ENTRY arSupportedRegDomains[] = {
 			{121, BAND_NULL, 0, 0, 0, FALSE}
 			,	/* CH_SET_UNII_WW_NA */
 			{125, BAND_5G, CHNL_SPAN_20, 149, 5, FALSE}
-			,	/* CH_SET_UNII_UPPER_149_165 */
+				/* CH_SET_UNII_UPPER_149_165 */
+#if (CFG_SUPPORT_WIFI_6G == 1)
+			,
+			{131, BAND_6G, CHNL_SPAN_20, 1, 59, FALSE}
+			,	/* 6G_CH_1_233 */
+			{136, BAND_6G, CHNL_SPAN_20, 2, 1, FALSE}
+				/* 6G_CH_2 */
+#else
+			,
 			{0, BAND_NULL, 0, 0, 0, FALSE}
+#endif
 		},
  		REG_CAT_ETSI
 	}

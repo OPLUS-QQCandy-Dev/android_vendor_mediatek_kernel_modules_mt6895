@@ -86,7 +86,7 @@ const struct ieee80211_regdomain regdom_ca = {
 };
 
 const struct ieee80211_regdomain regdom_cn = {
-	.n_reg_rules = 4,
+	.n_reg_rules = 5,
 	.dfs_region = NL80211_DFS_FCC,
 	.reg_rules = {
 	/* channels 1..13 */
@@ -96,7 +96,9 @@ const struct ieee80211_regdomain regdom_cn = {
 	/* channels 52..64 */
 	REG_RULE_LIGHT(5260-10, 5320+10, 80, KAL_RRF_DFS | KAL_RRF_AUTO_BW),
 	/* channels 149..165 */
-	REG_RULE_LIGHT(5745-10, 5825+10, 80, 0) }
+	REG_RULE_LIGHT(5745-10, 5825+10, 80, 0),
+	/* channels 2..233 */
+	REG_RULE_LIGHT(5935-10, 7115+10, 320, 0) }
 };
 
 const struct ieee80211_regdomain regdom_cz_nl = {
