@@ -51,7 +51,7 @@ struct init_info {
 	struct sensor_info sensor;
 	uint32_t sec_tag;
 	#if !SMVR_DECOUPLE
-            uint8_t  is_smvr;
+            uint32_t is_smvr;
 	#else
 	#endif
 };

@@ -52,7 +52,7 @@
 
 #define MTK_CCU_SRAM_LOG_OFFSET	 (0x1000)
 #define MTK_CCU_DRAM_LOG_BUF_CNT (4)
-#define MTK_CCU_DRAM_LOG_BUF_SIZE (128 * 1024) //1MB
+#define MTK_CCU_DRAM_LOG_BUF_SIZE (1024 * 1024) //1MB
 #define MTK_CCU_SRAM_LOG_INDRAM_BUF_SIZE (16 * 1024)
 #define MTK_CCU_REG_LOG_INDRAM_BUF_SIZE (8 * 1024)
 #define MTK_CCU_DRAM_LOG_DBG_BUF_SIZE ((2 * MTK_CCU_DRAM_LOG_BUF_SIZE) + \
@@ -159,8 +159,8 @@ struct mtk_ccu_mailbox_compact {
 struct ap2ccu_ipc {
 	uint32_t write_cnt;
 	uint32_t read_cnt;
-	uint32_t ack;
 	struct mtk_ccu_msg msg;
+	uint32_t ack;
 };
 
 struct ap2ccu_ipc_compact {
