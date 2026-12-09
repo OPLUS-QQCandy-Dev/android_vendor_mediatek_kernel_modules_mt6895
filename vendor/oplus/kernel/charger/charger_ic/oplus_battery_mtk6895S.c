@@ -3906,7 +3906,7 @@ int notify_adapter_event(struct notifier_block *notifier,
 	chr_err("%s %d\n", __func__, evt);
 
 	pinfo = container_of(notifier,
-		struct mtk_charger, pd_nb);
+		struct mtk_charger, adapter_nb);
 
 	switch (evt) {
 	case  MTK_PD_CONNECT_NONE:
@@ -8462,11 +8462,11 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	info->pd_adapter = get_adapter_by_name("pd_adapter");
 	if (!info->pd_adapter)
-		chr_err("%s: No pd adapter found\n");
+		chr_err("%s: No pd adapter found\n", __func__);
 	else {
-		info->pd_nb.notifier_call = notify_adapter_event;
+		info->adapter_nb.notifier_call = notify_adapter_event;
 		register_adapter_device_notifier(info->pd_adapter,
-						 &info->pd_nb);
+						 &info->adapter_nb);
 	}
 
 	info->sc.daemo_nl_sk = netlink_kernel_create(&init_net, NETLINK_CHG, &cfg);

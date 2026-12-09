@@ -336,6 +336,7 @@ struct mtk_charger {
 	struct power_supply  *chg_psy;
 	struct power_supply  *bat_psy;
 	struct adapter_device *pd_adapter;
+	struct notifier_block adapter_nb;
 	struct notifier_block pd_nb;
 	struct mutex pd_lock;
 	int pd_type;

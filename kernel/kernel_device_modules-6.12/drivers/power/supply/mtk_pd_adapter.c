@@ -710,7 +710,7 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 		}
 	}
 
-	info->force_cv = of_property_read_bool(np, "force-cv");
+	info->force_cv = of_property_read_bool(np, "force-cv") || of_property_read_bool(np, "force_cv");
 
 	ret = of_property_read_string(np, "adapter-name", &adapter_name);
 	if (ret < 0) {
