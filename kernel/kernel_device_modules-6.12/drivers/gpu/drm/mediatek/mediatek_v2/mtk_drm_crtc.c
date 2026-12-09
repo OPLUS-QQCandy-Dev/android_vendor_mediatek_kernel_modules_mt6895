@@ -17902,7 +17902,9 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 	mtk_crtc_divide_default_path_by_rsz(mtk_crtc);
 
 	output_comp = mtk_ddp_comp_request_output(mtk_crtc);
-	if (output_comp)
+	if (output_comp &&
+	    !(priv->data->mmsys_id == MMSYS_MT6895 &&
+	      !mtk_crtc_is_frame_trigger_mode(crtc)))
 		mtk_ddp_comp_io_cmd(output_comp, NULL, SET_MMCLK_BY_DATARATE, &en);
 
 	/*Need to move here to prevent cmdq time for first config*/

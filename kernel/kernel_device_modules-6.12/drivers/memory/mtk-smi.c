@@ -669,8 +669,28 @@ void mtk_smi_init_power_off(void)
 		is_larb = of_device_is_compatible(smi->dev->of_node, "mediatek,smi-larb");
 		if (is_larb) {
 			larb = dev_get_drvdata(smi->dev);
-			larb_gen = larb->larb_gen;
-			larb_gen->config_port(smi->dev);
+			if (of_device_is_compatible(smi->dev->of_node,
+						    "mediatek,mt6895-smi-larb")) {
+				if (larb->mmu) {
+					int port;
+					u32 reg;
+
+					for_each_set_bit(port, (unsigned long *)larb->mmu, 32) {
+						reg = readl_relaxed(larb->base +
+								    SMI_LARB_NONSEC_CON(port));
+						if (!(reg & F_MMU_EN)) {
+							reg |= F_MMU_EN;
+							reg |= BANK_SEL(larb->bank[port]);
+							writel(reg, larb->base +
+								    SMI_LARB_NONSEC_CON(port));
+						}
+					}
+					wmb();
+				}
+			} else {
+				larb_gen = larb->larb_gen;
+				larb_gen->config_port(smi->dev);
+			}
 		}
 		pm_runtime_put_sync(smi->dev);
 	}
@@ -5598,8 +5618,6 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6879 = {
 static const struct mtk_smi_common_plat mtk_smi_common_mt6895 = {
 	.gen      = MTK_SMI_GEN3,
 	.has_gals = true,
-	.bus_sel  = F_MMU1_LARB(1) | F_MMU1_LARB(2) | F_MMU1_LARB(4) |
-		    F_MMU1_LARB(5) | F_MMU1_LARB(7),
 	.has_bwl  = true,
 	.bwl      = (u32 *)mtk_smi_common_mt6895_bwl,
 	.misc     = (struct mtk_smi_reg_pair *)mtk_smi_common_mt6895_misc,
@@ -5988,7 +6006,9 @@ static int mtk_smi_common_probe(struct platform_device *pdev)
 	if (of_property_read_bool(dev->of_node, "skip-rpm-cb"))
 		common->skip_rpm_cb = true;
 
-	if (of_property_read_bool(dev->of_node, "init-power-on") &&
+	if ((of_property_read_bool(dev->of_node, "init-power-on") ||
+	     (common->plat == &mtk_smi_common_mt6895 &&
+	      (common->commid == 0 || common->commid == 1))) &&
 						(common->ctrl_type == PM_CTRL)) {
 		dev_notice(dev, "%s: init power on\n", __func__);
 		ret = pm_runtime_get_sync(dev);
@@ -6069,11 +6089,17 @@ static int __maybe_unused mtk_smi_common_resume(struct device *dev, enum smi_ctr
 			writel_relaxed(
 				common->plat->bwl[common->commid * SMI_COMMON_LARB_NR_MAX + i],
 				common->base + SMI_L1ARB(i));
-		for (i = 0; i < SMI_COMMON_MISC_NR; i++)
-			writel_relaxed(common->plat->misc[
-				common->commid * SMI_COMMON_MISC_NR + i].value,
-				common->base + common->plat->misc[
-				common->commid * SMI_COMMON_MISC_NR + i].offset);
+		for (i = 0; i < SMI_COMMON_MISC_NR; i++) {
+			u32 offset = common->plat->misc[
+				common->commid * SMI_COMMON_MISC_NR + i].offset;
+			u32 val = common->plat->misc[
+				common->commid * SMI_COMMON_MISC_NR + i].value;
+
+			if (offset == SMI_BUS_SEL &&
+			    readl_relaxed(common->base + offset) == val)
+				continue;
+			writel_relaxed(val, common->base + offset);
+		}
 
 	} else {
 		for (i = 0; i < SMI_COMMON_LARB_NR_MAX; i++)
