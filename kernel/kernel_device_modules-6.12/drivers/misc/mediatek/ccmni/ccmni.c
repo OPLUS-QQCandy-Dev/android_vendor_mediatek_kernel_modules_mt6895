@@ -114,7 +114,9 @@ static struct ctl_table tcp_pacing_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{}
+#endif
 };
 
 static int ccmni_rx_callback(unsigned int ccmni_idx, struct sk_buff *skb,

@@ -6,6 +6,7 @@
 #include <linux/list.h>
 #include <linux/device.h>
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/kernel.h>
 #include <linux/err.h>
 #include <linux/kdev_t.h>
@@ -70,7 +71,9 @@ static struct ctl_table devalloc_threshold_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
 	},
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	{}
+#endif
 };
 
 static struct ctl_table_header *sysctl_header;
