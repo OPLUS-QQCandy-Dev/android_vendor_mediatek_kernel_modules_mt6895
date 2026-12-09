@@ -63,7 +63,7 @@ int oplus_plat_gauge_is_support(void)
 
 int oplus_gauge_get_plat_batt_mvolts(void)
 {
-	if (!g_plat_gauge_ops) {
+	if (!g_plat_gauge_ops || !g_plat_gauge_ops->get_plat_battery_mvolts) {
 		return 0;
 	} else {
 		if (gauge_dbg_vbat != 0) {
@@ -77,7 +77,7 @@ int oplus_gauge_get_plat_batt_mvolts(void)
 
 int oplus_gauge_get_plat_batt_current(void)
 {
-	if (!g_plat_gauge_ops) {
+	if (!g_plat_gauge_ops || !g_plat_gauge_ops->get_plat_battery_current) {
 		return 0;
 	} else {
 		return g_plat_gauge_ops->get_plat_battery_current();
@@ -90,7 +90,7 @@ noinline
 #endif
 int oplus_gauge_get_batt_mvolts(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_mvolts) {
 		return 3800;
 	} else {
 		if (gauge_dbg_vbat != 0) {
@@ -223,7 +223,8 @@ noinline
 #endif
 int oplus_gauge_get_batt_mvolts_2cell_max(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_battery_mvolts_2cell_max) {
 		return 3800;
 	} else {
 		if (gauge_dbg_vbat != 0) {
@@ -239,7 +240,8 @@ noinline
 #endif
 int oplus_gauge_get_batt_mvolts_2cell_min(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_battery_mvolts_2cell_min) {
 		return 3800;
 	} else {
 		if (gauge_dbg_vbat != 0) {
@@ -253,7 +255,8 @@ int oplus_gauge_get_batt_mvolts_2cell_min(void)
 int oplus_gauge_get_batt_temperature(void)
 {
 	int batt_temp = 0;
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_battery_temperature) {
 		return 250;
 	} else {
 		if (gauge_dbg_tbat != 0 || sub_gauge_dbg_tbat != 0) {
@@ -319,7 +322,7 @@ int oplus_gauge_get_batt_soc(void)
 	int soc_remainder;
 	struct oplus_chg_chip *chip = oplus_chg_get_chg_struct();
 
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_soc) {
 		return -1;
 	} else {
 		if (gauge_dbg_soc != 0) {
@@ -353,7 +356,7 @@ noinline
 #endif
 int oplus_gauge_get_batt_current(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_average_current) {
 		return 100;
 	} else {
 		if (gauge_dbg_ibat != 0) {
@@ -370,7 +373,7 @@ noinline
 #endif
 int oplus_gauge_get_sub_current(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops) {
 		return 100;
 	} else {
 		if (!g_gauge_chip->gauge_ops->get_sub_current) {
@@ -383,7 +386,7 @@ int oplus_gauge_get_sub_current(void)
 
 int oplus_gauge_get_remaining_capacity(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_batt_remaining_capacity) {
 		return 0;
 	} else {
 		if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops ||
@@ -416,7 +419,7 @@ int oplus_gauge_get_device_type_for_vooc(void)
 
 int oplus_gauge_get_batt_fcc(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_fcc) {
 		return 0;
 	} else {
 		if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops ||
@@ -434,7 +437,7 @@ int oplus_gauge_get_batt_cc(void)
 	int batt_cc;
 	int sub_batt_cc;
 
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_cc) {
 		return 0;
 	} else {
 		if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops || !g_sub_gauge_chip->gauge_ops->get_battery_cc) {
@@ -462,7 +465,7 @@ int oplus_gauge_get_batt_soh(void)
 	int batt_soh = 0;
 	int sub_batt_soh = 0;
 
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_soh) {
 		return 0;
 	} else {
 		if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops ||
@@ -488,7 +491,7 @@ int oplus_gauge_get_batt_soh(void)
 
 bool oplus_gauge_get_batt_hmac(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops) {
 		return false;
 	} else if (!g_gauge_chip->gauge_ops->get_battery_hmac) {
 		return true;
@@ -544,7 +547,7 @@ int oplus_gauge_get_external_hmac_status(int *status, int *fail_count, int *tota
 
 bool oplus_gauge_get_batt_authenticate(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_authenticate) {
 		return false;
 	} else {
 		return g_gauge_chip->gauge_ops->get_battery_authenticate();
@@ -564,14 +567,14 @@ bool oplus_gauge_set_power_sel(int sel)
 
 void oplus_gauge_set_float_uv_ma(int iterm_ma, int float_volt_uv)
 {
-	if (g_gauge_chip) {
+	if (g_gauge_chip && g_gauge_chip->gauge_ops && g_gauge_chip->gauge_ops->set_float_uv_ma) {
 		g_gauge_chip->gauge_ops->set_float_uv_ma(iterm_ma, float_volt_uv);
 	}
 }
 
 void oplus_gauge_set_batt_full(bool full)
 {
-	if (g_gauge_chip) {
+	if (g_gauge_chip && g_gauge_chip->gauge_ops && g_gauge_chip->gauge_ops->set_battery_full) {
 		g_gauge_chip->gauge_ops->set_battery_full(full);
 	}
 }
@@ -615,7 +618,7 @@ void oplus_sub_gauge_init(struct oplus_gauge_chip *chip)
 
 int oplus_gauge_get_prev_batt_mvolts(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_prev_battery_mvolts)
 		return 3800;
 	else {
 		if (gauge_dbg_vbat != 0) {
@@ -645,7 +648,8 @@ noinline
 #endif
 int oplus_gauge_get_prev_batt_mvolts_2cell_max(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_prev_battery_mvolts_2cell_max)
 		return 3800;
 	else {
 		if (gauge_dbg_vbat != 0) {
@@ -661,7 +665,8 @@ noinline
 #endif
 int oplus_gauge_get_prev_batt_mvolts_2cell_min(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_prev_battery_mvolts_2cell_min)
 		return 3800;
 	else {
 		if (gauge_dbg_vbat != 0) {
@@ -675,7 +680,8 @@ int oplus_gauge_get_prev_batt_mvolts_2cell_min(void)
 int oplus_gauge_get_prev_batt_temperature(void)
 {
 	int batt_temp = 0;
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops ||
+	    !g_gauge_chip->gauge_ops->get_prev_battery_temperature)
 		return 250;
 	else {
 		if (gauge_dbg_tbat != 0) {
@@ -702,7 +708,7 @@ noinline
 #endif
 int oplus_gauge_get_prev_batt_soc(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_prev_battery_soc)
 		return 50;
 	else
 		return g_gauge_chip->gauge_ops->get_prev_battery_soc();
@@ -713,7 +719,7 @@ noinline
 #endif
 int oplus_gauge_get_prev_batt_current(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_prev_average_current)
 		return 100;
 	else {
 		if (gauge_dbg_ibat != 0) {
@@ -726,7 +732,7 @@ int oplus_gauge_get_prev_batt_current(void)
 
 int oplus_gauge_get_prev_remaining_capacity(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_prev_batt_remaining_capacity) {
 		return 0;
 	} else {
 		if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops ||
@@ -744,7 +750,7 @@ int oplus_gauge_get_prev_remaining_capacity(void)
 
 int oplus_gauge_update_battery_dod0(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->update_battery_dod0)
 		return 0;
 	else
 		return g_gauge_chip->gauge_ops->update_battery_dod0();
@@ -752,12 +758,12 @@ int oplus_gauge_update_battery_dod0(void)
 
 int oplus_gauge_update_soc_smooth_parameter(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->update_soc_smooth_parameter)
 		return 0;
 	else {
 		if (oplus_switching_support_parallel_chg()) {
-			if (!g_sub_gauge_chip || !g_sub_gauge_chip->gauge_ops ||
-			    !g_sub_gauge_chip->gauge_ops->update_soc_smooth_parameter) {
+			if (g_sub_gauge_chip && g_sub_gauge_chip->gauge_ops &&
+			    g_sub_gauge_chip->gauge_ops->update_soc_smooth_parameter) {
 				g_sub_gauge_chip->gauge_ops->update_soc_smooth_parameter();
 			}
 		}
@@ -767,7 +773,7 @@ int oplus_gauge_update_soc_smooth_parameter(void)
 
 int oplus_gauge_get_battery_cb_status(void)
 {
-	if (!g_gauge_chip)
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_cb_status)
 		return 0;
 	else
 		return g_gauge_chip->gauge_ops->get_battery_cb_status();
@@ -893,7 +899,7 @@ int oplus_gauge_get_sub_batt_current(void)
 
 int oplus_gauge_get_main_batt_soc(void)
 {
-	if (!g_gauge_chip) {
+	if (!g_gauge_chip || !g_gauge_chip->gauge_ops || !g_gauge_chip->gauge_ops->get_battery_soc) {
 		return -1;
 	} else {
 		if (gauge_dbg_soc != 0) {

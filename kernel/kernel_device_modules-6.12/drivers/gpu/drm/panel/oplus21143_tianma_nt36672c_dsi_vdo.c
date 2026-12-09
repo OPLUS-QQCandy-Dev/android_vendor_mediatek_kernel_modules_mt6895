@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_graph.h>
@@ -31,7 +32,11 @@
 
 /* Touch control payload values from touchpanel_common.h. */
 #define QQCANDY_LCD_CTL_TP_LOAD_FW 0x10
+#define QQCANDY_LCD_CTL_RST_OFF 0x12
 #define QQCANDY_LCD_CTL_CS_ON 0x19
+#define QQCANDY_LCD_CTL_CS_OFF 0x1a
+
+extern int (*tp_gesture_enable_notifier)(unsigned int tp_index);
 
 struct qqcandy_panel {
 	struct drm_panel panel;
@@ -41,6 +46,7 @@ struct qqcandy_panel {
 	struct gpio_desc *bias_pos;
 	struct gpio_desc *bias_neg;
 	bool powered;
+	bool shutting_down;
 	int transfer_error;
 };
 
@@ -525,13 +531,31 @@ static void qqcandy_panel_init(struct qqcandy_panel *ctx)
 	usleep_range(45000, 45100);
 }
 
-static int qqcandy_power_off(struct drm_panel *panel)
+static bool qqcandy_keep_power_for_gesture(struct qqcandy_panel *ctx)
 {
-	struct qqcandy_panel *ctx = to_qqcandy_panel(panel);
+	int (*gesture_enabled)(unsigned int) = READ_ONCE(tp_gesture_enable_notifier);
+
+	if (ctx->shutting_down || system_state != SYSTEM_RUNNING)
+		return false;
+	return gesture_enabled && gesture_enabled(0);
+}
+
+static int qqcandy_power_off_rails(struct qqcandy_panel *ctx, bool notify_touch)
+{
+	int blank;
 	int ret;
 
 	if (!ctx->powered)
 		return 0;
+
+	if (notify_touch) {
+		blank = QQCANDY_LCD_CTL_RST_OFF;
+		mtk_disp_notifier_call_chain(MTK_DISP_EVENT_FOR_TOUCH, &blank);
+		blank = QQCANDY_LCD_CTL_CS_OFF;
+		mtk_disp_notifier_call_chain(MTK_DISP_EVENT_FOR_TOUCH, &blank);
+		gpiod_set_value_cansleep(ctx->reset, 0);
+		usleep_range(5000, 5100);
+	}
 
 	gpiod_set_value_cansleep(ctx->bias_neg, 0);
 	usleep_range(5000, 5100);
@@ -542,6 +566,19 @@ static int qqcandy_power_off(struct drm_panel *panel)
 		ctx->powered = false;
 	usleep_range(70000, 70100);
 	return ret;
+}
+
+static int qqcandy_power_off(struct drm_panel *panel)
+{
+	struct qqcandy_panel *ctx = to_qqcandy_panel(panel);
+
+	if (!ctx->powered)
+		return 0;
+
+	if (qqcandy_keep_power_for_gesture(ctx))
+		return 0;
+
+	return qqcandy_power_off_rails(ctx, true);
 }
 
 static void qqcandy_release_supply(void *data)
@@ -573,7 +610,7 @@ static int qqcandy_power_on(struct drm_panel *panel)
 	usleep_range(5000, 5100);
 	ret = qqcandy_bias_configure();
 	if (ret) {
-		qqcandy_power_off(panel);
+		qqcandy_power_off_rails(ctx, false);
 		return ret;
 	}
 	usleep_range(5000, 5100);
@@ -615,7 +652,7 @@ static int qqcandy_prepare(struct drm_panel *panel)
 	ret = ctx->transfer_error;
 	if (ret) {
 		gpiod_set_value_cansleep(ctx->reset, 0);
-		qqcandy_power_off(panel);
+		qqcandy_power_off_rails(ctx, false);
 	}
 	return ret;
 }
@@ -629,8 +666,10 @@ static int qqcandy_unprepare(struct drm_panel *panel)
 	usleep_range(25000, 25100);
 	qqcandy_dsi_write_seq(ctx, MIPI_DCS_ENTER_SLEEP_MODE);
 	usleep_range(70000, 70100);
-	gpiod_set_value_cansleep(ctx->reset, 0);
-	usleep_range(5000, 5100);
+	if (!qqcandy_keep_power_for_gesture(ctx)) {
+		gpiod_set_value_cansleep(ctx->reset, 0);
+		usleep_range(5000, 5100);
+	}
 
 	/* The DSI host disables link clocks before calling panel_poweroff. */
 	return 0;
@@ -1143,6 +1182,14 @@ static void qqcandy_dsi_remove(struct mipi_dsi_device *dsi)
 	mtk_panel_remove(ext);
 }
 
+static void qqcandy_dsi_shutdown(struct mipi_dsi_device *dsi)
+{
+	struct qqcandy_panel *ctx = mipi_dsi_get_drvdata(dsi);
+
+	if (ctx)
+		ctx->shutting_down = true;
+}
+
 static const struct of_device_id qqcandy_dsi_of_match[] = {
 	{ .compatible = "oplus21143,tianma,nt36672c,vdo" },
 	{ }
@@ -1152,6 +1199,7 @@ MODULE_DEVICE_TABLE(of, qqcandy_dsi_of_match);
 static struct mipi_dsi_driver qqcandy_dsi_driver = {
 	.probe = qqcandy_dsi_probe,
 	.remove = qqcandy_dsi_remove,
+	.shutdown = qqcandy_dsi_shutdown,
 	.driver = {
 		.name = "oplus21143_tianma_nt36672c_dsi_vdo",
 		.of_match_table = qqcandy_dsi_of_match,
