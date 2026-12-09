@@ -2580,9 +2580,6 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	if (dsi->driver_data->need_bypass_shadow)
 		mtk_dsi_mask(dsi, DSI_SHADOW_DEBUG(dsi->driver_data),
 			DSI_BYPASS_SHADOW, DSI_BYPASS_SHADOW);
-	else
-		mtk_dsi_mask(dsi, 0,
-			DSI_BYPASS_SHADOW, DSI_BYPASS_SHADOW);
 
 	DDPDBG("%s-\n", __func__);
 

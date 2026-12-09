@@ -3383,7 +3383,8 @@ int mtk_drm_setbacklight(struct drm_crtc *crtc, unsigned int level,
 			level);
 
 #ifdef OPLUS_FEATURE_DISPLAY
-	oplus_panel_init(crtc);
+	if (mtk_crtc_is_frame_trigger_mode(crtc))
+		oplus_panel_init(crtc);
 #endif /* OPLUS_FEATURE_DISPLAY */
 #ifdef OPLUS_FEATURE_DISPLAY_APOLLO
 	if (level == 0) {
@@ -17444,6 +17445,24 @@ void mtk_drm_crtc_init_para(struct drm_crtc *crtc)
 #endif /* OPLUS_FEATURE_DISPLAY_APOLLO */
 }
 
+static bool mtk_crtc_skip_vdo_first_cfg(struct mtk_drm_crtc *mtk_crtc,
+					struct mtk_ddp_comp *comp)
+{
+	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
+	enum mtk_ddp_comp_type type;
+
+	if (priv->data->mmsys_id != MMSYS_MT6895 ||
+	    mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base))
+		return false;
+
+	type = mtk_ddp_comp_get_type(comp->id);
+	return type == MTK_DISP_OVL ||
+	       type == MTK_DISP_POSTMASK ||
+	       type == MTK_DISP_CCORR ||
+	       type == MTK_DISP_GAMMA ||
+	       type == MTK_DISP_DITHER;
+}
+
 void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc = &mtk_crtc->base;
@@ -17742,7 +17761,8 @@ void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 			cmdq_handle, PMQOS_UPDATE_BW, NULL);
 	}
 	for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
-		mtk_ddp_comp_first_cfg(comp, &cfg, cmdq_handle);
+		if (!mtk_crtc_skip_vdo_first_cfg(mtk_crtc, comp))
+			mtk_ddp_comp_first_cfg(comp, &cfg, cmdq_handle);
 		if (!mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_USE_PQ)) {
 			mtk_crtc->pq_data->opt_bypass_pq = true;
 			mtk_ddp_comp_bypass(comp, 1, PQ_FEATURE_KRN_OPT_USE_PQ, cmdq_handle);
@@ -17776,7 +17796,8 @@ void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 		}
 
 		for_each_comp_in_dual_pipe(comp, mtk_crtc, i, j) {
-			mtk_ddp_comp_first_cfg(comp, &cfg, cmdq_handle);
+			if (!mtk_crtc_skip_vdo_first_cfg(mtk_crtc, comp))
+				mtk_ddp_comp_first_cfg(comp, &cfg, cmdq_handle);
 			if (!mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_USE_PQ)) {
 				mtk_crtc->pq_data->opt_bypass_pq = true;
 				mtk_ddp_comp_bypass(comp, 1, PQ_FEATURE_KRN_OPT_USE_PQ, cmdq_handle);
