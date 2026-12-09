@@ -15904,7 +15904,8 @@ void mtk_crtc_all_layer_off(struct mtk_drm_crtc *mtk_crtc, struct cmdq_pkt *cmdq
 		for_each_comp_in_dual_pipe(comp, mtk_crtc, i, j) {
 			mtk_ddp_comp_io_cmd(comp, cmdq_handle,
 				OVL_ALL_LAYER_OFF, &keep_first_layer);
-			keep_first_layer = false;
+			if (mtk_crtc->last_blender && comp == mtk_crtc->first_blender)
+				keep_first_layer = false;
 		}
 	}
 }

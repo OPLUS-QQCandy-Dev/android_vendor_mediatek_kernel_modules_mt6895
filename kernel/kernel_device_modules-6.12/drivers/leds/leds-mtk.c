@@ -756,8 +756,11 @@ int mt_leds_classdev_register(struct device *parent,
 	led_dat->conf.flags = LED_MT_BRIGHTNESS_CHANGED;
 	led_dat->conf.cdev.brightness_set_blocking = mtk_set_brightness;
 #ifdef OPLUS_FEATURE_DISPLAY_APOLLO
-	if (!(oplus_apollo_unsupported()))
+	if (!(oplus_apollo_unsupported())) {
+		if (led_dat->conf.cdev.brightness > 0)
+			mBrightnessValue = led_dat->conf.cdev.brightness;
 		led_dat->conf.cdev.brightness_get = apollo_get_brightness;
+	}
 #endif /* OPLUS_FEATURE_DISPLAY_APOLLO */
     if (oplus_brightness2_supported()) {
         led_dat->conf.cdev.brightness_get = get_brightness2;
@@ -793,11 +796,7 @@ int mt_leds_classdev_register(struct device *parent,
 	led_dat->last_brightness = led_dat->conf.cdev.brightness;
 	led_dat->last_percent = 100;
 
-	if (!(oplus_apollo_unsupported())) {
-		mtk_set_hw_brightness(led_dat,
-			brightness_maptolevel(&led_dat->conf, led_dat->conf.cdev.brightness),
-			0, 1 << SET_BACKLIGHT_LEVEL);
-	}
+	/* Keep LK boot backlight untouched during probe (matches 5.10 Oplus behavior). */
 
 	pr_info("%s devm_led_classdev_register end! ", led_dat->conf.cdev.name);
 
