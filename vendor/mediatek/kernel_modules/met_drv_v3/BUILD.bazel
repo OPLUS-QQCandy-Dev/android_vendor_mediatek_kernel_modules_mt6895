@@ -15,7 +15,7 @@ FEATURE_SSPM = "y"
 FEATURE_MCUPM = "y"
 FEATURE_GPUEB = "y"
 FEATURE_PTPOD = "y"
-FEATURE_SMMU_PMU = "y"
+FEATURE_SMMU_PMU = "n"
 
 package(
     default_visibility = [
@@ -77,7 +77,6 @@ define_mgk_ddk_ko(
          "MET_BACKLIGHT",
          "MET_PTPOD",
          "MET_EVENT_POWER",
-         "MET_SMMU_PMU",
          "SMI_MASTER_8BIT",
     ],
 
@@ -161,7 +160,6 @@ define_mgk_ddk_ko(
     "//kernel_device_modules-{}/drivers/misc/mediatek/tinysys_scmi:tinysys-scmi".format(kernel_version),
     "//kernel_device_modules-{}/drivers/misc/mediatek/sspm/v3:sspm_v3".format(kernel_version),
     "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/v2:mcupm".format(kernel_version),
-    "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/v3:mcupm".format(kernel_version),
     "//kernel_device_modules-{}/drivers/gpu/mediatek/gpueb:mtk_gpueb".format(kernel_version),
     ],
 

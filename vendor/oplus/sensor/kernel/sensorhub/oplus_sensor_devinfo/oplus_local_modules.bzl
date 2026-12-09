@@ -24,13 +24,11 @@ def define_oplus_local_modules():
             "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:mtk_disp_notify".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/scp/rv:scp".format(kernel_version),
             "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:mediatek-drm".format(kernel_version),
-            "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2/v1:mediatek_drm_v1".format(kernel_version),
         ]
         oplus_mtk_header_deps = [
             "//kernel_device_modules-{}/drivers/misc/mediatek/scp/include:scp_public_headers".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/sensor/2.0/sensorhub:ddk_public_headers".format(kernel_version),
             "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:ddk_public_headers".format(kernel_version),
-            "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2/v1:ddk_public_headers".format(kernel_version),
         ]
     else :
         oplus_mtk_copts = []
