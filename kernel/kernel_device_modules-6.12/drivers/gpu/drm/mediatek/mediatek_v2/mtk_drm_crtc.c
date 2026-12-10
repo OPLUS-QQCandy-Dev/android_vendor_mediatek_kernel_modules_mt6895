@@ -17456,11 +17456,8 @@ static bool mtk_crtc_skip_vdo_first_cfg(struct mtk_drm_crtc *mtk_crtc,
 		return false;
 
 	type = mtk_ddp_comp_get_type(comp->id);
-	return type == MTK_DISP_OVL ||
-	       type == MTK_DISP_POSTMASK ||
-	       type == MTK_DISP_CCORR ||
-	       type == MTK_DISP_GAMMA ||
-	       type == MTK_DISP_DITHER;
+	/* Keep LK overlay state and initialize both pipes' PQ blocks. */
+	return type == MTK_DISP_OVL;
 }
 
 /* Keep the LK scanout rate until the first real modeset takes over. */
