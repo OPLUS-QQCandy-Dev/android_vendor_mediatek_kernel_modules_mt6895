@@ -928,46 +928,33 @@ err:
 bool is_pq_frame_cfg_need_wait_done(struct mtk_drm_crtc *mtk_crtc,
 			struct mtk_drm_pq_param *requests, unsigned int cmds_len)
 {
-	bool ret = false;
-	bool found = false;
-	bool is_gamma_frame_cfg = false, is_c3d_frame_cfg = false;
-	int index;
-	unsigned int i,j;
 	struct mtk_ddp_comp *comp;
+	unsigned int i, j, k;
 
-	for (index = 0; index < cmds_len; index++) {
-		unsigned int cmd = requests[index].cmd & 0xffff;
+	for (k = 0; k < cmds_len; k++) {
+		unsigned int cmd = requests[k].cmd & 0xffff;
+		unsigned int pq_type = requests[k].cmd >> 16;
 
-		if (cmd == PQ_C3D_SET_LUT || cmd == PQ_GAMMA_SET_12BIT_GAMMALUT) {
-			found = true;
-			if (cmd == PQ_GAMMA_SET_12BIT_GAMMALUT)
-				is_gamma_frame_cfg = true;
-			if (cmd == PQ_C3D_SET_LUT)
-				is_c3d_frame_cfg = true;
-			break;
-		}
-	}
+		if (!requests[k].size || pq_type >= MTK_DISP_PQ_TYPE_MAX ||
+		    (cmd != PQ_C3D_SET_LUT && cmd != PQ_GAMMA_SET_12BIT_GAMMALUT))
+			continue;
 
-	if (found) {
 		for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
-			if (mtk_ddp_comp_get_type(comp->id) == MTK_DISP_GAMMA) {
-				struct mtk_disp_gamma *gamma_data = comp_to_gamma(comp);
+			enum mtk_ddp_comp_type type = mtk_ddp_comp_get_type(comp->id);
 
-				if ((gamma_data->auto_flip == 0) && is_gamma_frame_cfg)
-					ret = true;
-				break;
-			}
-			if (mtk_ddp_comp_get_type(comp->id) == MTK_DISP_C3D) {
-				struct mtk_disp_c3d *c3d_data = comp_to_c3d(comp);
+			if (!disp_pq_is_comp_for_pq_type(pq_type, comp))
+				continue;
 
-				if ((c3d_data->auto_flip == 0) && is_c3d_frame_cfg)
-					ret = true;
-				break;
-			}
+			if (cmd == PQ_GAMMA_SET_12BIT_GAMMALUT && type == MTK_DISP_GAMMA &&
+			    !comp_to_gamma(comp)->auto_flip)
+				return true;
+			if (cmd == PQ_C3D_SET_LUT && type == MTK_DISP_C3D &&
+			    !comp_to_c3d(comp)->auto_flip)
+				return true;
 		}
 	}
 
-	return ret;
+	return false;
 }
 
 int mtk_drm_ioctl_pq_frame_config(struct drm_device *dev, void *data,
