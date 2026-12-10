@@ -17463,12 +17463,35 @@ static bool mtk_crtc_skip_vdo_first_cfg(struct mtk_drm_crtc *mtk_crtc,
 	       type == MTK_DISP_DITHER;
 }
 
+/* Keep the LK scanout rate until the first real modeset takes over. */
+static unsigned int mtk_crtc_mt6895_lk_vrefresh(struct mtk_drm_crtc *mtk_crtc,
+		struct mtk_ddp_comp *output_comp)
+{
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	unsigned int vramsize, fps;
+	phys_addr_t fb_base;
+
+	if (priv->data->mmsys_id != MMSYS_MT6895 || drm_crtc_index(crtc) != 0 ||
+	    !output_comp || output_comp->id != DDP_COMPONENT_DSI0 ||
+	    !mtk_crtc->is_dual_pipe || mtk_crtc_is_frame_trigger_mode(crtc))
+		return 0;
+
+	if (_parse_tag_videolfb(&vramsize, &fb_base, &fps) < 0 ||
+	    !fb_base || !vramsize || fps < 100 || fps > 24000)
+		return 0;
+
+	/* LK reports hundredths of a Hz. Round up for RDMA bandwidth. */
+	return DIV_ROUND_UP(fps, 100);
+}
+
 void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc = &mtk_crtc->base;
 	struct cmdq_pkt *cmdq_handle;
 	struct mtk_ddp_comp *comp;
 	struct mtk_ddp_config cfg = {0};
+	struct golden_setting_context lk_gs_ctx;
 	int i, j;
 	struct mtk_ddp_comp *output_comp;
 	struct mtk_drm_private *priv = mtk_crtc->base.dev->dev_private;
@@ -17497,6 +17520,12 @@ void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 	}
 	cfg.p_golden_setting_context =
 			__get_golden_setting_context(mtk_crtc);
+	cfg.vrefresh = mtk_crtc_mt6895_lk_vrefresh(mtk_crtc, output_comp);
+	if (cfg.vrefresh) {
+		lk_gs_ctx = *cfg.p_golden_setting_context;
+		lk_gs_ctx.vrefresh = cfg.vrefresh;
+		cfg.p_golden_setting_context = &lk_gs_ctx;
+	}
 
 #ifndef DRM_CMDQ_DISABLE
 	if (priv->data->mmsys_id == MMSYS_MT6985 ||
