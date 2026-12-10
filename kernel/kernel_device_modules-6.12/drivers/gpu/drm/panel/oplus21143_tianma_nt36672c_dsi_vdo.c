@@ -1139,11 +1139,7 @@ static int qqcandy_dsi_probe(struct mipi_dsi_device *dsi)
 		if (ret)
 			return dev_err_probe(dev, ret, "failed to keep vufsldo enabled\n");
 		ctx->powered = true;
-		ret = qqcandy_bias_configure();
-		if (ret) {
-			regulator_disable(ctx->vufsldo);
-			return dev_err_probe(dev, ret, "failed to configure LCD bias\n");
-		}
+		/* LK has already configured the bias rails for this scanout. */
 		ctx->panel.prepared = true;
 		ctx->panel.enabled = true;
 	}
