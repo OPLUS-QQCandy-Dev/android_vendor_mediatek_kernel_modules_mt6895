@@ -22,6 +22,7 @@
 #include <linux/of_address.h>
 #include <linux/of_device.h>
 #include <linux/of_irq.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/scatterlist.h>
@@ -2833,6 +2834,40 @@ static int mtk_i2c_runtime_resume(struct device *dev)
 	return ret;
 }
 
+/* Diagnostic for the MT6895 LK display handoff. */
+static int mtk_i2c_check_mt6895_scpsys(struct device *dev)
+{
+	struct platform_device *scpsys;
+	struct device_node *node;
+	bool bound = false;
+
+	if (!of_machine_is_compatible("mediatek,MT6895") ||
+	    !of_device_is_compatible(dev->of_node, "mediatek,mt6983-i2c"))
+		return 0;
+
+	node = of_find_compatible_node(NULL, NULL, "mediatek,mt6895-scpsys");
+	if (!of_device_is_available(node)) {
+		of_node_put(node);
+		return 0;
+	}
+
+	scpsys = of_find_device_by_node(node);
+	of_node_put(node);
+	if (scpsys) {
+		device_lock(&scpsys->dev);
+		bound = device_is_bound(&scpsys->dev);
+		device_unlock(&scpsys->dev);
+		put_device(&scpsys->dev);
+	}
+
+	if (!bound)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "waiting for MT6895 SCPSYS binding\n");
+
+	dev_info(dev, "MT6895 SCPSYS bound before I2C hardware initialization\n");
+	return 0;
+}
+
 static int mtk_i2c_probe(struct platform_device *pdev)
 {
 	int ret = 0;
@@ -2840,6 +2875,10 @@ static int mtk_i2c_probe(struct platform_device *pdev)
 	struct clk *clk;
 	struct resource *res;
 	int irq;
+
+	ret = mtk_i2c_check_mt6895_scpsys(&pdev->dev);
+	if (ret)
+		return ret;
 
 	i2c = devm_kzalloc(&pdev->dev, sizeof(*i2c), GFP_KERNEL);
 	if (!i2c)
