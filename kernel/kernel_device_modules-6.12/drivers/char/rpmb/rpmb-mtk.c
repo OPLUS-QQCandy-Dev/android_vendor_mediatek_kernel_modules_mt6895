@@ -519,17 +519,28 @@ out:
 #endif
 
 #if IS_ENABLED(CONFIG_DEVICE_MODULES_SCSI_UFS_MEDIATEK)
+static int rpmb_ufs_cmd_req(struct rpmb_data *rpmbd, u8 region)
+{
+	struct rpmb_dev *rdev;
+
+#ifdef __RPMB_KERNEL_NL_SUPPORT
+	/* MT6895 stock firmware uses the in-kernel UFS RPMB transport. */
+	if (!of_machine_is_compatible("mediatek,MT6895"))
+		return nl_rpmb_cmd_req(rpmbd, region);
+#endif
+	rdev = ufs_mtk_rpmb_get_raw_dev();
+	if (!rdev)
+		return -ENODEV;
+
+	return rpmb_mtk_cmd_req(rdev, rpmbd, region);
+}
+
 static int rpmb_req_get_wc_ufs(u8 region, u8 *keybytes, u32 *wc, u8 *frame)
 {
 	struct rpmb_data rpmbdata;
 	u8 nonce[RPMB_SZ_NONCE] = {0};
 	u8 hmac[RPMB_SZ_MAC] = {0};
 	int ret, i;
-#ifndef __RPMB_KERNEL_NL_SUPPORT
-	struct rpmb_dev *rawdev_ufs_rpmb;
-
-	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
-#endif
 	do {
 		/*
 		 * Initial frame buffers
@@ -585,14 +596,10 @@ static int rpmb_req_get_wc_ufs(u8 region, u8 *keybytes, u32 *wc, u8 *frame)
 
 		rpmbdata.ocmd.nframes = 1;
 
-#ifdef __RPMB_KERNEL_NL_SUPPORT
-		ret = nl_rpmb_cmd_req(&rpmbdata, region);
-#else
-		ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, region);
-#endif
+		ret = rpmb_ufs_cmd_req(&rpmbdata, region);
 
 		if (ret) {
-			MSG(ERR, "%s, nl_rpmb_cmd_req IO error!!!(0x%x)\n",
+			MSG(ERR, "%s, rpmb_ufs_cmd_req IO error!!!(0x%x)\n",
 				__func__, ret);
 			break;
 		}
@@ -743,11 +750,6 @@ static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
 {
 	struct rpmb_data rpmbdata;
 	int ret;
-#ifndef __RPMB_KERNEL_NL_SUPPORT
-	struct rpmb_dev *rawdev_ufs_rpmb;
-
-	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
-#endif
 	MSG(DBG_INFO, "%s: blk_cnt: %d\n", __func__, blk_cnt);
 
 	rpmbdata.req_type = RPMB_READ_DATA;
@@ -763,14 +765,10 @@ static int rpmb_req_read_data_ufs(u8 *frame, u32 blk_cnt)
 	rpmbdata.ocmd.nframes = blk_cnt;
 	rpmbdata.ocmd.frames = (struct rpmb_frame *)frame;
 
-#ifdef __RPMB_KERNEL_NL_SUPPORT
-	ret = nl_rpmb_cmd_req(&rpmbdata, 0);
-#else
-	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
-#endif
+	ret = rpmb_ufs_cmd_req(&rpmbdata, 0);
 
 	if (ret)
-		MSG(ERR, "%s: nl_rpmb_cmd_req IO error, ret %d (0x%x)\n",
+		MSG(ERR, "%s: rpmb_ufs_cmd_req IO error, ret %d (0x%x)\n",
 			__func__, ret, ret);
 
 	MSG(DBG_INFO, "%s: result 0x%x\n", __func__,
@@ -785,11 +783,6 @@ static int rpmb_req_write_data_ufs(u8 *frame, u32 blk_cnt)
 	int ret;
 #ifdef __RPMB_MTK_DEBUG_HMAC_VERIFY
 	u8 *key_mac;
-#endif
-#ifndef __RPMB_KERNEL_NL_SUPPORT
-	struct rpmb_dev *rawdev_ufs_rpmb;
-
-	rawdev_ufs_rpmb = ufs_mtk_rpmb_get_raw_dev();
 #endif
 	MSG(DBG_INFO, "%s: blk_cnt: %d\n", __func__, blk_cnt);
 
@@ -825,14 +818,10 @@ static int rpmb_req_write_data_ufs(u8 *frame, u32 blk_cnt)
 	kfree(key_mac);
 #endif
 
-#ifdef __RPMB_KERNEL_NL_SUPPORT
-	ret = nl_rpmb_cmd_req(&rpmbdata, 0);
-#else
-	ret = rpmb_mtk_cmd_req(rawdev_ufs_rpmb, &rpmbdata, 0);
-#endif
+	ret = rpmb_ufs_cmd_req(&rpmbdata, 0);
 
 	if (ret)
-		MSG(ERR, "%s: nl_rpmb_cmd_req IO error, ret %d (0x%x)\n",
+		MSG(ERR, "%s: rpmb_ufs_cmd_req IO error, ret %d (0x%x)\n",
 			__func__, ret, ret);
 
 	/*
