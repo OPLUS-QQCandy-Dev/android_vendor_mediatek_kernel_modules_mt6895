@@ -102,6 +102,7 @@ enum led_enable {
  * @pdata: platform data
  * @regmap: reg. map for i2c
  * @lock: muxtex for serial access.
+ * @shutting_down: reject requests that could re-enable the flash.
  * @led_mode: V4L2 LED mode
  * @ctrls_led: V4L2 controls
  * @subdev_led: V4L2 subdev
@@ -111,6 +112,7 @@ struct aw36515_flash {
 	struct aw36515_platform_data *pdata;
 	struct regmap *regmap;
 	struct mutex lock;
+	bool shutting_down;
 
 	enum v4l2_flash_led_mode led_mode;
 	struct v4l2_ctrl_handler ctrls_led[AW36515_LED_MAX];
@@ -186,12 +188,12 @@ static int aw36515_pinctrl_set(struct aw36515_flash *flash, int pin, int state)
 	case AW36515_PINCTRL_PIN_HWEN:
 		if (state == AW36515_PINCTRL_PINSTATE_LOW &&
 				!IS_ERR(flash->aw36515_hwen_low))
-			pinctrl_select_state(flash->aw36515_hwen_pinctrl,
-					flash->aw36515_hwen_low);
+			ret = pinctrl_select_state(flash->aw36515_hwen_pinctrl,
+						   flash->aw36515_hwen_low);
 		else if (state == AW36515_PINCTRL_PINSTATE_HIGH &&
 				!IS_ERR(flash->aw36515_hwen_high))
-			pinctrl_select_state(flash->aw36515_hwen_pinctrl,
-					flash->aw36515_hwen_high);
+			ret = pinctrl_select_state(flash->aw36515_hwen_pinctrl,
+						   flash->aw36515_hwen_high);
 		else
 			pr_info("set err, pin(%d) state(%d)\n", pin, state);
 		break;
@@ -351,10 +353,14 @@ static int aw36515_set_ctrl(struct v4l2_ctrl *ctrl, enum aw36515_led_id led_no)
 	int rval = -EINVAL;
 	unsigned int boost_reg_val;
 
-	rval= regmap_read(flash->regmap, 0x0b, &boost_reg_val);
-	pr_info("%s led_no: %d, ID: %d, boost_reg_val: %d", __func__, led_no, ctrl->id, boost_reg_val);
-
 	mutex_lock(&flash->lock);
+	if (flash->shutting_down) {
+		rval = -ESHUTDOWN;
+		goto err_out;
+	}
+
+	rval = regmap_read(flash->regmap, 0x0b, &boost_reg_val);
+	pr_info("%s led_no: %d, ID: %d, boost_reg_val: %d", __func__, led_no, ctrl->id, boost_reg_val);
 
 	switch (ctrl->id) {
 	case V4L2_CID_FLASH_LED_MODE:
@@ -667,77 +673,107 @@ static int aw36515_flash_release(void)
 
 static int aw36515_ioctl(unsigned int cmd, unsigned long arg)
 {
+	struct aw36515_flash *flash = aw36515_flash_data;
 	struct flashlight_dev_arg *fl_arg;
 	int channel;
+	int ret = 0;
 
 	fl_arg = (struct flashlight_dev_arg *)arg;
 	channel = fl_arg->channel;
+
+	mutex_lock(&flash->lock);
+	if (flash->shutting_down) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
 
 	switch (cmd) {
 	case FLASH_IOC_SET_ONOFF:
 		pr_info("FLASH_IOC_SET_ONOFF(%d): %d\n",
 				channel, (int)fl_arg->arg);
 		if ((int)fl_arg->arg) {
-			aw36515_torch_brt_ctrl(aw36515_flash_data, channel, 25000);
-			aw36515_flash_data->led_mode = V4L2_FLASH_LED_MODE_TORCH;
-			aw36515_mode_ctrl(aw36515_flash_data);
+			aw36515_torch_brt_ctrl(flash, channel, 25000);
+			flash->led_mode = V4L2_FLASH_LED_MODE_TORCH;
+			aw36515_mode_ctrl(flash);
 		} else {
-			aw36515_flash_data->led_mode = V4L2_FLASH_LED_MODE_NONE;
-			aw36515_mode_ctrl(aw36515_flash_data);
-			aw36515_enable_ctrl(aw36515_flash_data, channel, false);
+			flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
+			aw36515_mode_ctrl(flash);
+			aw36515_enable_ctrl(flash, channel, false);
 		}
 		break;
 	default:
 		pr_info("No such command and arg(%d): (%d, %d)\n",
 				channel, _IOC_NR(cmd), (int)fl_arg->arg);
-		return -ENOTTY;
+		ret = -ENOTTY;
 	}
 
-	return 0;
+out:
+	mutex_unlock(&flash->lock);
+	return ret;
 }
 
 static int aw36515_set_driver(int set)
 {
+	struct aw36515_flash *flash = aw36515_flash_data;
 	int ret = 0;
 
-	/* set chip and usage count */
-	//mutex_lock(&aw36515_mutex);
+	mutex_lock(&flash->lock);
+	if (flash->shutting_down) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
+
 	if (set) {
 		if (!use_count)
-			ret = aw36515_init(aw36515_flash_data);
+			aw36515_init(flash);
 		use_count++;
 		pr_debug("Set driver: %d\n", use_count);
 	} else {
 		use_count--;
 		if (!use_count)
-			ret = aw36515_uninit(aw36515_flash_data);
+			aw36515_uninit(flash);
 		if (use_count < 0)
 			use_count = 0;
 		pr_debug("Unset driver: %d\n", use_count);
 	}
-	//mutex_unlock(&aw36515_mutex);
 
-	return 0;
+out:
+	mutex_unlock(&flash->lock);
+	return ret;
 }
 
 static ssize_t aw36515_strobe_store(struct flashlight_arg arg)
 {
-	aw36515_set_driver(1);
-	//aw36515_set_level(arg.channel, arg.level);
-	//aw36515_timeout_ms[arg.channel] = 0;
-	//aw36515_enable(arg.channel);
-	aw36515_torch_brt_ctrl(aw36515_flash_data, arg.channel,
-				arg.level * 25000);
-	aw36515_flash_data->led_mode = V4L2_FLASH_LED_MODE_TORCH;
-	aw36515_mode_ctrl(aw36515_flash_data);
-	aw36515_enable_ctrl(aw36515_flash_data, arg.channel, true);
+	struct aw36515_flash *flash = aw36515_flash_data;
+	int ret;
+
+	ret = aw36515_set_driver(1);
+	if (ret)
+		return ret;
+
+	mutex_lock(&flash->lock);
+	if (flash->shutting_down)
+		goto shutdown;
+	aw36515_torch_brt_ctrl(flash, arg.channel, arg.level * 25000);
+	flash->led_mode = V4L2_FLASH_LED_MODE_TORCH;
+	aw36515_mode_ctrl(flash);
+	aw36515_enable_ctrl(flash, arg.channel, true);
+	mutex_unlock(&flash->lock);
+
 	msleep(arg.dur);
-	//aw36515_disable(arg.channel);
-	aw36515_flash_data->led_mode = V4L2_FLASH_LED_MODE_NONE;
-	aw36515_mode_ctrl(aw36515_flash_data);
-	aw36515_enable_ctrl(aw36515_flash_data, arg.channel, false);
-	aw36515_set_driver(0);
-	return 0;
+
+	mutex_lock(&flash->lock);
+	if (flash->shutting_down)
+		goto shutdown;
+	flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
+	aw36515_mode_ctrl(flash);
+	aw36515_enable_ctrl(flash, arg.channel, false);
+	mutex_unlock(&flash->lock);
+	return aw36515_set_driver(0);
+
+shutdown:
+	mutex_unlock(&flash->lock);
+	return -ESHUTDOWN;
 }
 
 static struct flashlight_operations aw36515_flash_ops = {
@@ -834,6 +870,16 @@ static int aw36515_probe(struct i2c_client *client)
 	if (rval < 0)
 		return rval;
 
+	/* Clear output enables left by an earlier boot, if powered. */
+	rval = regmap_write(flash->regmap, REG_ENABLE, MODE_SHDN);
+	if (rval) {
+		dev_dbg(flash->dev, "initial standby write failed: %d\n", rval);
+		rval = aw36515_pinctrl_set(flash, AW36515_PINCTRL_PIN_HWEN,
+					   AW36515_PINCTRL_PINSTATE_LOW);
+		if (rval)
+			dev_warn(flash->dev, "failed to set initial HWEN low: %d\n", rval);
+	}
+
 	rval = aw36515_subdev_init(flash, AW36515_LED0, "aw36515-led0");
 	if (rval < 0)
 		return rval;
@@ -866,6 +912,27 @@ static void aw36515_remove(struct i2c_client *client)
 	pm_runtime_disable(&client->dev);
 
 	pm_runtime_set_suspended(&client->dev);
+}
+
+static void aw36515_shutdown(struct i2c_client *client)
+{
+	struct aw36515_flash *flash = i2c_get_clientdata(client);
+	int ret, pin_ret;
+
+	mutex_lock(&flash->lock);
+	flash->shutting_down = true;
+	flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
+	ret = regmap_write(flash->regmap, REG_ENABLE, MODE_SHDN);
+	pin_ret = aw36515_pinctrl_set(flash, AW36515_PINCTRL_PIN_HWEN,
+				      AW36515_PINCTRL_PINSTATE_LOW);
+	mutex_unlock(&flash->lock);
+
+	if (ret && pin_ret)
+		dev_err(flash->dev, "failed to disable flash: standby=%d HWEN=%d\n",
+			ret, pin_ret);
+	else
+		dev_info(flash->dev, "flash shutdown: standby=%d HWEN=%d\n",
+			 ret, pin_ret);
 }
 
 static int __maybe_unused aw36515_suspend(struct device *dev)
@@ -915,6 +982,7 @@ static struct i2c_driver aw36515_i2c_driver = {
 		   },
 	.probe = aw36515_probe,
 	.remove = aw36515_remove,
+	.shutdown = aw36515_shutdown,
 	.id_table = aw36515_id_table,
 };
 
