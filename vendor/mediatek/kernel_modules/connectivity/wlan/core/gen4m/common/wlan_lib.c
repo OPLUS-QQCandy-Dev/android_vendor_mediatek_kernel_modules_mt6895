@@ -7829,7 +7829,7 @@ void wlanInitFeatureOptionImpl(struct ADAPTER *prAdapter, uint8_t *pucKey)
 #endif
 
 	INIT_UINT(prWifiVar->ucRegP2pMode,
-		"RegP2pMode", RUNNING_P2P_NO_GROUP_MODE, FEATURE_TO_CUSTOMER);
+		"RegP2pMode", CFG_DEFAULT_REG_P2P_MODE, FEATURE_TO_CUSTOMER);
 	INIT_UINT(prWifiVar->ucP2pShareMacAddr,
 		"P2pShareMacAddr", FEATURE_DISABLED, FEATURE_DEBUG_ONLY);
 
