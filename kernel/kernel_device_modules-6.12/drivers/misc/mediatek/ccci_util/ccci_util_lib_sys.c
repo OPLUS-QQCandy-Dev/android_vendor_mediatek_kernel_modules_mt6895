@@ -8,6 +8,7 @@
 #include <linux/slab.h>
 #include <linux/kobject.h>
 #include "ccci_util_log.h"
+#include "ccci_util_lib_main.h"
 #include "ccci_util_lib_sys.h"
 
 #define CCCI_KOBJ_NAME "ccci"
@@ -235,6 +236,7 @@ CCCI_ATTR(ft_info, 0444, &ccci_ft_inf_show, NULL);
 static ssize_t kcfg_setting_show(char *buf)
 {
 	unsigned int curr = 0;
+	unsigned int ap_platform = 0;
 	int actual_write = 0;
 	char md_en;
 	char c_en;
@@ -257,9 +259,18 @@ static ssize_t kcfg_setting_show(char *buf)
 	} else if (actual_write >= 4096 - 16 - curr)
 		actual_write = 4096 - 16 - curr - 1;
 	curr += actual_write;
-	/* Reserve 16 byte to store size info */
-	actual_write = snprintf(&buf[curr], 4096 - 16 - curr,
-		"[modem en]:%c\n", md_en);
+	/*
+	 * MT6895 ccci_mdinit consumes five enable flags even for one modem.
+	 * Keep the 5.10 layout so the absent MD3 cannot claim MD1's FS port.
+	 */
+	if (mtk_ccci_find_args_val("ap_platform", (unsigned char *)&ap_platform,
+				   sizeof(ap_platform)) == sizeof(ap_platform) &&
+	    ap_platform == 6895)
+		actual_write = snprintf(&buf[curr], 4096 - 16 - curr,
+					"[modem en]:%c-0-0-0-0\n", md_en);
+	else
+		actual_write = snprintf(&buf[curr], 4096 - 16 - curr,
+					"[modem en]:%c\n", md_en);
 	if (actual_write < 0) {
 		CCCI_UTIL_ERR_MSG(
 			"%s-%d:snprintf fail,actual_write=%d\n",
