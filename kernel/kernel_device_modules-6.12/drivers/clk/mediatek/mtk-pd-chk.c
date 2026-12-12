@@ -22,16 +22,19 @@
 #define TAG			"[pdchk] "
 #define MAX_PD_NUM		128
 #define MAX_BUF_LEN		512
-#define POWER_ON_STA		1
-#define POWER_OFF_STA		0
 #define ENABLE_PD_CHK_CG	0
 #define DEVN_LEN		20
 #define PD_SUSPEND_ALLOW	0
 
+struct pd_transition {
+	bool target_on;
+	bool pending;
+};
+
 static struct platform_device *pd_pdev[MAX_PD_NUM];
 static struct generic_pm_domain *pds[MAX_PD_NUM];
 static struct notifier_block mtk_pd_notifier[MAX_PD_NUM];
-static bool pd_evt[MAX_PD_NUM];
+static struct pd_transition pd_evt[MAX_PD_NUM];
 
 static const struct pdchk_ops *pdchk_ops;
 static bool bug_on_stat;
@@ -483,49 +486,47 @@ static void pdchk_trace_power_event(unsigned int id, unsigned int pwr_sta)
 static int mtk_pd_dbg_dump(struct notifier_block *nb,
 			unsigned long flags, void *data)
 {
+	unsigned int id = nb->priority;
+	struct pd_transition *event = &pd_evt[id];
+	struct generic_pm_domain *pd = pds[id];
+	unsigned int pwr_sta;
+	bool on;
+
 	switch (flags) {
 	case GENPD_NOTIFY_PRE_ON:
-		pd_evt[nb->priority] = POWER_ON_STA;
-		if (atomic_read(&check_enabled)
-				&& pdchk_suspend_is_in_usage(pds[nb->priority])) {
-			dump_stack();
-			pdchk_dump_enabled_power_domain(pds[nb->priority]);
-		}
-		break;
 	case GENPD_NOTIFY_PRE_OFF:
-		pd_evt[nb->priority] = POWER_OFF_STA;
+		event->target_on = flags == GENPD_NOTIFY_PRE_ON;
+		event->pending = true;
 #if ENABLE_PD_CHK_CG
-		mtk_check_subsys_swcg(nb->priority);
+		if (!event->target_on)
+			mtk_check_subsys_swcg(id);
 #endif
-		if (atomic_read(&check_enabled)
-				&& pdchk_suspend_is_in_usage(pds[nb->priority])) {
+		if (atomic_read(&check_enabled) && pdchk_suspend_is_in_usage(pd)) {
 			dump_stack();
-			pdchk_dump_enabled_power_domain(pds[nb->priority]);
+			pdchk_dump_enabled_power_domain(pd);
 		}
 		break;
 	case GENPD_NOTIFY_ON:
-		if (pd_evt[nb->priority] == POWER_OFF_STA) {
-			/* dump devicelist belongs to current power domain */
-			pdchk_dump_enabled_power_domain(pds[nb->priority]);
-			pd_debug_dump(nb->priority, PD_PWR_ON);
-		}
-		if (pd_evt[nb->priority] == POWER_ON_STA)
-			pd_log_dump(nb->priority, PD_PWR_ON);
-
-		pdchk_trace_power_event(nb->priority, POWER_ON_STA);
-
-		break;
 	case GENPD_NOTIFY_OFF:
-		if (pd_evt[nb->priority] == POWER_ON_STA) {
-			/* dump devicelist belongs to current power domain */
-			pdchk_dump_enabled_power_domain(pds[nb->priority]);
-			pd_debug_dump(nb->priority, PD_PWR_OFF);
+		on = flags == GENPD_NOTIFY_ON;
+		pwr_sta = on ? PD_PWR_ON : PD_PWR_OFF;
+		/*
+		 * genpd sends the original state to unwind a vetoed or failed
+		 * transition. It updates pd->status only after notification.
+		 */
+		if (event->target_on == on) {
+			pd_log_dump(id, pwr_sta);
+		} else if (event->pending &&
+			   pd->status == (on ? GENPD_STATE_ON : GENPD_STATE_OFF)) {
+			pr_notice_ratelimited(TAG "%s: power-%s cancelled\n",
+					      pd->name, on ? "off" : "on");
+			event->target_on = on;
+		} else {
+			pdchk_dump_enabled_power_domain(pd);
+			pd_debug_dump(id, pwr_sta);
 		}
-		if (pd_evt[nb->priority] == POWER_OFF_STA)
-			pd_log_dump(nb->priority, PD_PWR_OFF);
-
-		pdchk_trace_power_event(nb->priority, POWER_OFF_STA);
-
+		event->pending = false;
+		pdchk_trace_power_event(id, pwr_sta);
 		break;
 	default:
 		pr_notice("cannot get flags identify\n");
